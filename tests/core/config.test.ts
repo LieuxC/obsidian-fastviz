@@ -99,6 +99,50 @@ describe("plot3d config", () => {
     expect(styled.spec.colormap).toBe("viridis");
     expect(plot3dToYamlObject(styled.spec)).toEqual({ z: "x+y", style: "academic" });
   });
+
+  it("parses and round-trips multi-surface styling, 3D curves, and 3D points", () => {
+    const yamlObj = {
+      z: { expr: "a*(x^2+y^2)", opacity: 0.78, label: "抛物面" },
+      x: [-1, 1],
+      y: [-1, 1],
+      zRange: [0, 2.2],
+      parametric: [
+        { x: "x0+0.3*u", y: "y0+0.3*v", z: 0, u: [0, 1], v: [0, 1], color: "sky", opacity: 0.45, resolution: 6, label: "微元" },
+      ],
+      curves: [
+        { x: "x0", y: "y0", z: "t*a*(x0^2+y0^2)", t: [0, 1], color: "#f43f5e", dashed: true },
+      ],
+      points: [
+        { x: "x0", y: "y0", z: "a*(x0^2+y0^2)", color: "rose", size: 5, label: "P" },
+      ],
+      params: {
+        a: { min: 0.2, max: 1.4, value: 0.8, step: 0.05 },
+        x0: [-0.6, 0.6, 0.4],
+        y0: [-0.6, 0.6, 0.4],
+      },
+      style: "fresh",
+    };
+    const parsed = parsePlot3D("z: a*(x^2+y^2)", parseYamlStub(yamlObj));
+    expect(parsed.spec.surfaces).toHaveLength(2);
+    expect(parsed.spec.surfaces[0]).toMatchObject({ type: "explicit", z: "a*(x^2+y^2)", opacity: 0.78, label: "抛物面" });
+    expect(parsed.spec.surfaces[1]).toMatchObject({
+      type: "parametric",
+      z: "0",
+      color: "#0ea5e9",
+      opacity: 0.45,
+      resolution: 6,
+      label: "微元",
+    });
+    expect(parsed.curves).toHaveLength(1);
+    expect(parsed.points).toHaveLength(1);
+
+    const serialized = plot3dToYamlObject(parsed.spec);
+    expect(serialized).toMatchObject({
+      z: { expr: "a*(x^2+y^2)", opacity: 0.78, label: "抛物面" },
+      curves: { x: "x0", y: "y0", z: "t*a*(x0^2+y0^2)", t: [0, 1], color: "#f43f5e", dashed: true },
+      points: { x: "x0", y: "y0", z: "a*(x0^2+y0^2)", color: "#f43f5e", size: 5, label: "P" },
+    });
+  });
 });
 
 describe("plot2d config", () => {

@@ -124,17 +124,20 @@ height: 400
 
 | 字段 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `z` | `string \| string[]` | — | 显式曲面 `z = f(x, y)`，变量为 `x, y` 及参数 |
-| `parametric` | `object \| object[]` | — | 参数曲面 `{ x, y, z, u: [min, max], v: [min, max] }`，变量为 `u, v` 及参数（曲面总数 ≤ 4） |
+| `z` | `string \| object \| Array` | — | 显式曲面 `z = f(x, y)`；写成对象 `{ expr, color?, opacity?, resolution?, wireframe?, label? }` 可单独定制外观 |
+| `parametric` | `object \| object[]` | — | 参数曲面 `{ x, y, z, u, v, color?, opacity?, resolution?, wireframe?, label? }`（曲面总数 ≤ 4） |
+| `curves` | `object \| object[]` | — | 3D 空间参数曲线 `{ x, y, z, t: [min, max], color?, dashed?, width?, label? }`（≤ 8 条，适合画投影垂线、交线或轨迹） |
+| `points` | `object \| object[]` | — | 3D 空间特征点 `{ x, y, z, color?, size?, label? }`（≤ 16 个，适合标注切点、极值点） |
 | `x`, `y` | `[min, max]` | `[-5, 5]` | 显式曲面的采样区间，支持 `"pi/2"` 等常量表达式 |
-| `zRange` | `[min, max]` | 自动 | 固定 Z 轴色带与坐标框范围；省略时自动过滤奇点尖峰 |
-| `params` | `Record<string, ...>` | `{}` | 参数滑块定义，写法同 `plot` |
-| `resolution` | `number` | `64` | 网格细分度（`10`–`200`）；拖动滑块时会自动降采样保证帧率，松手后恢复全精度 |
+| `zRange` | `[min, max]` | 自动 | 固定 Z 轴色带与坐标框范围；省略时自动过滤奇点尖峰，并在含参数滑块时锁定包络量纲防止跳动 |
+| `params` | `Record<string, ...>` | `{}` | 参数滑块定义，支持 `[min, max, value?]` 或 `{ min, max, value?, step? }`（≤ 6 个） |
+| `resolution` | `number` | `80` | 全局网格细分度（`10`–`200`）；微元贴片可在各自曲面内单独写 `resolution: 6` |
 | `style` | `string` | 跟随设置 | 视觉风格预设（见下表） |
 | `colormap` | `string` | 跟随风格 | 色带：`fresh` / `ocean` / `sunset` / `viridis` / `coolwarm` / `plasma` / `ink` |
-| `wireframe` | `boolean` | `false` | 是否叠加完整网格线（也可在工具栏直接切换） |
-| `view` | `{ yaw, pitch, distance }` | `{-45, 28, 3.2}` | 相机方位角（度）、俯仰角（`-89`～`89`）、归一化距离（`1.2`–`10`） |
-| `height` | `number` | `360` | 舞台高度（`200`–`1200` 像素） |
+| `opacity` | `number` | 单面 `1` / 多面 `0.8` | 主显式曲面透明度（`0.05`–`1`），便于透视观察切平面或底面投影 |
+| `wireframe` | `boolean` | `false` | 是否加密显示等参网格线（无三角剖分对角线干扰，也可在工具栏直接切换） |
+| `view` | `{ yaw, pitch, distance }` | `{-45, 30, 2.6}` | 相机方位角（度）、俯仰角（`-89`～`89`）、归一化距离（`1.2`–`10`） |
+| `height` | `number` | `420` | 舞台高度（`200`–`1200` 像素） |
 | `title` | `string` | `null` | 标题（≤ 100 字符） |
 
 ---

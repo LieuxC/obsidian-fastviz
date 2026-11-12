@@ -1,6 +1,6 @@
 import { FastVizError } from "../errors";
 import type { CompiledExpression } from "../expr";
-import type { Range } from "../types";
+import type { Curve3DData, Point3DData, Range } from "../types";
 import { LIMITS } from "./limits";
 
 export interface RawSurface {
@@ -17,9 +17,9 @@ function assertRange(range: Range, label: string): void {
   }
 }
 
-function assertResolution(resolution: number): void {
-  if (!Number.isFinite(resolution) || resolution < 10 || resolution > LIMITS.maxResolution3D) {
-    throw new FastVizError("CONFIG_LIMIT", `resolution 必须在 10 到 ${LIMITS.maxResolution3D} 之间。`);
+function assertResolution(resolution: number, minResolution = 10): void {
+  if (!Number.isFinite(resolution) || resolution < minResolution || resolution > LIMITS.maxResolution3D) {
+    throw new FastVizError("CONFIG_LIMIT", `resolution 必须在 ${minResolution} 到 ${LIMITS.maxResolution3D} 之间。`);
   }
   if (!Number.isInteger(resolution)) {
     throw new FastVizError("CONFIG_INVALID", "resolution 必须是整数。");
@@ -47,10 +47,11 @@ export function sampleExplicit(
   y: Range,
   resolution: number,
   paramValues: number[],
+  minResolution = 10,
 ): RawSurface {
   assertRange(x, "x");
   assertRange(y, "y");
-  assertResolution(resolution);
+  assertResolution(resolution, minResolution);
 
   const surface = allocateSurface(resolution);
   const vars = new Float64Array(2 + paramValues.length);
@@ -85,10 +86,11 @@ export function sampleParametric(
   v: Range,
   resolution: number,
   paramValues: number[],
+  minResolution = 10,
 ): RawSurface {
   assertRange(u, "u");
   assertRange(v, "v");
-  assertResolution(resolution);
+  assertResolution(resolution, minResolution);
 
   const surface = allocateSurface(resolution);
   const vars = new Float64Array(2 + paramValues.length);
@@ -109,12 +111,82 @@ export function sampleParametric(
         surface.positions[offset + 2] = z;
         surface.valid[vertex] = 1;
       } else {
-        surface.positions[offset] = 0;
         surface.positions[offset + 1] = 0;
+        surface.positions[offset] = 0;
         surface.positions[offset + 2] = 0;
         surface.valid[vertex] = 0;
       }
     }
   }
   return surface;
+}
+
+export function sampleCurve3D(
+  xExpr: CompiledExpression,
+  yExpr: CompiledExpression,
+  zExpr: CompiledExpression,
+  t: Range,
+  paramValues: number[],
+  samples: number = LIMITS.curveSamples3D,
+): Curve3DData {
+  assertRange(t, "t");
+  const count = Math.max(2, Math.min(512, Math.floor(samples)));
+  const positions = new Float32Array(count * 3);
+  const valid = new Uint8Array(count);
+  const vars = new Float64Array(1 + paramValues.length);
+  for (let p = 0; p < paramValues.length; p += 1) vars[p + 1] = paramValues[p] ?? Number.NaN;
+
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  let minZ = Number.POSITIVE_INFINITY;
+  let maxZ = Number.NEGATIVE_INFINITY;
+
+  for (let i = 0; i < count; i += 1) {
+    vars[0] = t.min + (t.max - t.min) * (i / (count - 1));
+    const x = xExpr.evaluate(vars);
+    const y = yExpr.evaluate(vars);
+    const z = zExpr.evaluate(vars);
+    const offset = i * 3;
+    if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+      positions[offset] = x;
+      positions[offset + 1] = y;
+      positions[offset + 2] = z;
+      valid[i] = 1;
+      minX = Math.min(minX, x);
+      maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+      minZ = Math.min(minZ, z);
+      maxZ = Math.max(maxZ, z);
+    }
+  }
+
+  return {
+    positions,
+    valid,
+    bounds: {
+      x: Number.isFinite(minX) && Number.isFinite(maxX) ? { min: minX, max: maxX } : { min: -1, max: 1 },
+      y: Number.isFinite(minY) && Number.isFinite(maxY) ? { min: minY, max: maxY } : { min: -1, max: 1 },
+      z: Number.isFinite(minZ) && Number.isFinite(maxZ) ? { min: minZ, max: maxZ } : { min: -1, max: 1 },
+    },
+  };
+}
+
+export function samplePoint3D(
+  xExpr: CompiledExpression,
+  yExpr: CompiledExpression,
+  zExpr: CompiledExpression,
+  paramValues: number[],
+): Point3DData {
+  const vars = new Float64Array(paramValues.length);
+  for (let p = 0; p < paramValues.length; p += 1) vars[p] = paramValues[p] ?? Number.NaN;
+  const x = xExpr.evaluate(vars);
+  const y = yExpr.evaluate(vars);
+  const z = zExpr.evaluate(vars);
+  if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+    return { x, y, z, valid: true };
+  }
+  return { x: 0, y: 0, z: 0, valid: false };
 }

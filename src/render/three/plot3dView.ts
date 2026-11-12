@@ -5,18 +5,26 @@ import {
   resolvePlot3DColormap,
   resolvePlot3DStyle,
   samplePlot3D,
+  samplePlot3DExtras,
   type Plot3DModel,
 } from "../../core/runtime/plotModel";
 import { ResourceBag } from "../../core/runtime/resourceBag";
 import type { Colormap, PlotStyle, Range, ThemeInfo, View3D } from "../../core/types";
 import type { Services } from "../../main";
 import { colormapCssGradient } from "../colormap";
-import { getPlotStylePreset } from "../styles";
+import { getPlotStylePreset, resolveSurfaceAppearance } from "../styles";
 import { createSvgElement, setSvgAttributes } from "../svg/svgUtil";
 import type { PlotContainerElements } from "../ui/container";
 import { createAxes3D, type Axes3D } from "./axes3d";
 import { loadThree, type ThreeModules } from "./loadThree";
-import { buildSurfaceGeometry, disposeSurfaceGeometry, updateSurfaceGeometry } from "./surfaceGeometry";
+import {
+  buildCurve3DGeometry,
+  buildSurfaceBorderGeometry,
+  buildSurfaceGeometry,
+  buildSurfaceGridGeometry,
+  disposeSurfaceGeometry,
+  updateSurfaceGeometry,
+} from "./surfaceGeometry";
 
 type ThreeNamespace = typeof import("three");
 type ControllerState = "STATIC" | "ACTIVATING" | "LIVE" | "DISPOSED";
@@ -40,6 +48,30 @@ interface GizmoAxisElements {
   group: SVGGElement;
 }
 
+interface SurfaceRuntimeEntry {
+  solidGeometry: import("three").BufferGeometry;
+  gridGeometry: import("three").BufferGeometry;
+  borderGeometry: import("three").BufferGeometry | null;
+  solidMaterial: import("three").MeshPhongMaterial;
+  gridMaterial: import("three").LineBasicMaterial;
+  borderMaterial: import("three").LineBasicMaterial | null;
+  solidMesh: import("three").Mesh;
+  gridLines: import("three").LineSegments;
+  borderLines: import("three").LineSegments | null;
+}
+
+interface CurveRuntimeEntry {
+  geometry: import("three").BufferGeometry;
+  material: import("three").LineBasicMaterial;
+  lines: import("three").LineSegments;
+}
+
+interface PointRuntimeEntry {
+  texture: import("three").CanvasTexture;
+  material: import("three").SpriteMaterial;
+  sprite: import("three").Sprite;
+}
+
 function unionRange(ranges: Range[]): Range {
   if (ranges.length === 0) return { min: -1, max: 1 };
   return {
@@ -49,15 +81,32 @@ function unionRange(ranges: Range[]): Range {
 }
 
 function zRangeForModel(model: Plot3DModel): Range {
-  return model.data[0]?.zRange ?? model.compiled.spec.z ?? { min: -1, max: 1 };
+  return model.data[0]?.zRange ?? model.baseZRange ?? model.compiled.spec.z ?? { min: -1, max: 1 };
 }
 
 function rangesForModel(model: Plot3DModel): { x: Range; y: Range; z: Range } {
+  const xSpec = model.compiled.spec.x;
+  const ySpec = model.compiled.spec.y;
+  const surfaceX = model.data.map((surface) => surface.bounds.x);
+  const surfaceY = model.data.map((surface) => surface.bounds.y);
   return {
-    x: unionRange(model.data.map((surface) => surface.bounds.x)),
-    y: unionRange(model.data.map((surface) => surface.bounds.y)),
+    x: surfaceX.length > 0 ? unionRange([xSpec, ...surfaceX]) : { ...xSpec },
+    y: surfaceY.length > 0 ? unionRange([ySpec, ...surfaceY]) : { ...ySpec },
     z: zRangeForModel(model),
   };
+}
+
+function rangesApproximatelyEqual(
+  a: { x: Range; y: Range; z: Range },
+  b: { x: Range; y: Range; z: Range },
+): boolean {
+  const eps = 1e-6;
+  return Math.abs(a.x.min - b.x.min) < eps
+    && Math.abs(a.x.max - b.x.max) < eps
+    && Math.abs(a.y.min - b.y.min) < eps
+    && Math.abs(a.y.max - b.y.max) < eps
+    && Math.abs(a.z.min - b.z.min) < eps
+    && Math.abs(a.z.max - b.z.max) < eps;
 }
 
 function resizeObserverFor(win: Window): typeof ResizeObserver | null {
@@ -107,11 +156,11 @@ export class Plot3DController {
   private controlsChangeCleanup: (() => void) | null = null;
   private axes: Axes3D | null = null;
   private canvas: HTMLCanvasElement | null = null;
-  private surfaceGeometries: import("three").BufferGeometry[] = [];
-  private surfaceMeshes: Array<{ solid: import("three").Mesh; wire: import("three").Mesh }> = [];
-  private materials: import("three").Material[] = [];
-  private surfaceMaterial: import("three").MeshPhongMaterial | null = null;
-  private wireMaterial: import("three").MeshBasicMaterial | null = null;
+  private surfaceEntries: SurfaceRuntimeEntry[] = [];
+  private curveEntries: CurveRuntimeEntry[] = [];
+  private pointEntries: PointRuntimeEntry[] = [];
+  private legendElement: HTMLDivElement | null = null;
+  private legendChips: Array<{ chip: HTMLButtonElement; dot: HTMLSpanElement; index: number }> = [];
   private hudElement: HTMLDivElement | null = null;
   private gizmoAxes: GizmoAxisElements[] = [];
   private gizmoRootGroup: SVGGElement | null = null;
@@ -135,6 +184,7 @@ export class Plot3DController {
     this.ranges = rangesForModel(options.model);
     try {
       this.buildHud();
+      this.buildLegend();
       this.registerEvents();
       this.registerVisibility();
       this.resources.add(options.services.theme.subscribe((theme) => this.handleTheme(theme)));
@@ -162,8 +212,11 @@ export class Plot3DController {
     this.resources.dispose();
     this.hudElement?.remove();
     this.colorbarElement?.remove();
+    this.legendElement?.remove();
     this.hudElement = null;
     this.colorbarElement = null;
+    this.legendElement = null;
+    this.legendChips = [];
   }
 
   renderFrame(): void {
@@ -181,11 +234,16 @@ export class Plot3DController {
     });
     this.options.model.paramValues = paramValues;
     clearLiveSnapshot(this.options.model);
+    this.touchLease();
     this.pendingParamUpdate = {
       values: paramValues,
       resolution: fullResolution ? spec.resolution : Math.max(20, Math.floor(spec.resolution / 2)),
     };
+    if (this.state === "STATIC") {
+      void this.activate("user");
+    }
     this.options.services.scheduler.request(this);
+    this.scheduleIdleRelease();
   }
 
   resetView(): void {
@@ -203,7 +261,7 @@ export class Plot3DController {
     this.options.model.wireframe = enabled;
     clearLiveSnapshot(this.options.model);
     if (this.state === "LIVE") {
-      this.syncWireMaterial();
+      this.updateRuntimeData(true);
       this.options.services.scheduler.request(this);
     } else {
       this.drawStaticSafely();
@@ -260,35 +318,17 @@ export class Plot3DController {
   }
 
   private refreshAppearance(): void {
-    const theme = this.options.services.theme.current;
     const style = this.activeStyle();
     this.options.elements.root.dataset.plotStyle = style;
     this.updateColorbar();
+    this.updateLegendAppearance();
     if (this.state === "LIVE") {
-      const preset = getPlotStylePreset(style, theme);
-      if (this.surfaceMaterial !== null) {
-        this.surfaceMaterial.shininess = preset.shininess;
-        this.surfaceMaterial.specular.setHex(preset.specularColor);
-        this.surfaceMaterial.needsUpdate = true;
-      }
-      this.syncWireMaterial();
-      this.updateRuntimeData();
+      this.syncRuntimeMaterials();
+      this.updateRuntimeData(false);
+      this.rebuildPointEntries();
       this.options.services.scheduler.request(this);
     } else {
       this.drawStaticSafely();
-    }
-  }
-
-  private syncWireMaterial(): void {
-    if (this.wireMaterial === null) return;
-    const theme = this.options.services.theme.current;
-    const preset = getPlotStylePreset(this.activeStyle(), theme);
-    const wireframe = this.options.model.wireframe;
-    const visible = wireframe || preset.contourOpacity > 0;
-    this.wireMaterial.color.set(wireframe ? theme.mutedColor : preset.contourColor);
-    this.wireMaterial.opacity = wireframe ? 0.38 : preset.contourOpacity;
-    for (const pair of this.surfaceMeshes) {
-      pair.wire.visible = visible;
     }
   }
 
@@ -478,8 +518,104 @@ export class Plot3DController {
     this.colorbarMaxLabel.textContent = formatTick(zRange.max, step);
   }
 
-  private registerEvents(): void {
+  private buildLegend(): void {
     const { stage } = this.options.elements;
+    const spec = this.options.model.compiled.spec;
+    this.legendElement?.remove();
+    this.legendElement = null;
+    this.legendChips = [];
+    if (spec.surfaces.length <= 1) {
+      return;
+    }
+
+    const doc = stage.ownerDocument;
+    const legend = doc.createElement("div");
+    legend.className = "fastviz-legend";
+    const theme = this.options.services.theme.current;
+    const preset = getPlotStylePreset(this.activeStyle(), theme);
+    stage.append(legend);
+    this.legendElement = legend;
+
+    spec.surfaces.forEach((_, index) => {
+      const visual = resolveSurfaceAppearance(spec, index, preset);
+      const chip = doc.createElement("button");
+      chip.type = "button";
+      chip.className = "fastviz-legend-chip";
+      const hidden = this.options.model.hiddenSurfaces.has(index);
+      if (hidden) chip.classList.add("is-muted");
+      chip.setAttribute("aria-pressed", String(!hidden));
+      chip.title = "点击显示/隐藏该曲面";
+
+      const dot = doc.createElement("span");
+      dot.className = "fastviz-legend-dot";
+      dot.style.backgroundColor = visual.legendColor;
+
+      const label = doc.createElement("span");
+      label.textContent = visual.label;
+      chip.append(dot, label);
+
+      this.resources.listen(chip, "click", (event) => {
+        event.stopPropagation();
+        const hiddenSet = this.options.model.hiddenSurfaces;
+        if (hiddenSet.has(index)) {
+          hiddenSet.delete(index);
+        } else if (hiddenSet.size < spec.surfaces.length - 1) {
+          hiddenSet.add(index);
+        } else {
+          return;
+        }
+        const nowHidden = hiddenSet.has(index);
+        chip.classList.toggle("is-muted", nowHidden);
+        chip.setAttribute("aria-pressed", String(!nowHidden));
+        clearLiveSnapshot(this.options.model);
+        if (this.state === "LIVE") {
+          this.syncSurfaceVisibility();
+          this.options.services.scheduler.request(this);
+        } else {
+          this.drawStaticSafely();
+        }
+      });
+
+      this.resources.listen(chip, "pointerdown", (event) => {
+        event.stopPropagation();
+      });
+
+      legend.append(chip);
+      this.legendChips.push({ chip, dot, index });
+    });
+  }
+
+  private updateLegendAppearance(): void {
+    if (this.legendChips.length === 0) return;
+    const spec = this.options.model.compiled.spec;
+    const preset = getPlotStylePreset(this.activeStyle(), this.options.services.theme.current);
+    for (const item of this.legendChips) {
+      const visual = resolveSurfaceAppearance(spec, item.index, preset);
+      item.dot.style.backgroundColor = visual.legendColor;
+    }
+  }
+
+  private syncSurfaceVisibility(): void {
+    const theme = this.options.services.theme.current;
+    const preset = getPlotStylePreset(this.activeStyle(), theme);
+    const spec = this.options.model.compiled.spec;
+    const hidden = this.options.model.hiddenSurfaces;
+
+    this.surfaceEntries.forEach((entry, index) => {
+      const surfaceVisible = !hidden.has(index);
+      const visual = resolveSurfaceAppearance(spec, index, preset);
+      const effectiveWire = spec.surfaces[index]?.wireframe ?? this.options.model.wireframe;
+      const showGrid = surfaceVisible && (effectiveWire || preset.contourOpacity > 0);
+      entry.solidMesh.visible = surfaceVisible;
+      entry.gridLines.visible = showGrid;
+      if (entry.borderLines !== null) {
+        entry.borderLines.visible = surfaceVisible && visual.emphasizeBorder;
+      }
+    });
+  }
+
+  private registerEvents(): void {
+    const { stage, params } = this.options.elements;
     this.resources.listen(stage, "pointerenter", () => {
       this.pointerInside = true;
       this.clearIdleTimer();
@@ -509,6 +645,24 @@ export class Plot3DController {
       this.resetView();
     }) as EventListener);
     this.resources.listen(stage, "keydown", ((event: KeyboardEvent) => this.handleKeyDown(event)) as EventListener);
+
+    // Keep WebGL active and responsive while interacting with parameter sliders / play buttons
+    this.resources.listen(params, "pointerenter", () => {
+      this.pointerInside = true;
+      this.clearIdleTimer();
+      this.touchLease();
+      void this.activate("user");
+    });
+    this.resources.listen(params, "pointerdown", () => {
+      this.pointerInside = true;
+      this.clearIdleTimer();
+      this.touchLease();
+      void this.activate("user");
+    });
+    this.resources.listen(params, "pointerleave", () => {
+      this.pointerInside = false;
+      this.scheduleIdleRelease();
+    });
   }
 
   private registerVisibility(): void {
@@ -613,64 +767,16 @@ export class Plot3DController {
     camera.lookAt(0, 0, 0);
     this.camera = camera;
 
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x334155, 0.92));
-    const keyLight = new THREE.DirectionalLight(0xffffff, 0.62);
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x334155, 0.94));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 0.64);
     keyLight.position.set(0.55, 0.95, 1.15);
-    const fillLight = new THREE.DirectionalLight(0xe0f2fe, 0.22);
+    const fillLight = new THREE.DirectionalLight(0xe0f2fe, 0.24);
     fillLight.position.set(-0.8, -0.6, 0.4);
     camera.add(keyLight);
     camera.add(fillLight);
     scene.add(camera);
 
     const theme = this.options.services.theme.current;
-    const style = this.activeStyle();
-    const colormap = this.activeColormap();
-    const preset = getPlotStylePreset(style, theme);
-    const wireframe = this.options.model.wireframe;
-
-    const surfaceMaterial = new THREE.MeshPhongMaterial({
-      vertexColors: true,
-      side: THREE.DoubleSide,
-      shininess: preset.shininess,
-      specular: new THREE.Color(preset.specularColor),
-      polygonOffset: true,
-      polygonOffsetFactor: 1,
-      polygonOffsetUnits: 1,
-    });
-    this.surfaceMaterial = surfaceMaterial;
-    this.materials.push(surfaceMaterial);
-
-    const wireMaterial = new THREE.MeshBasicMaterial({
-      wireframe: true,
-      color: wireframe ? theme.mutedColor : preset.contourColor,
-      transparent: true,
-      opacity: wireframe ? 0.38 : preset.contourOpacity,
-      depthWrite: false,
-    });
-    this.materials.push(wireMaterial);
-    this.wireMaterial = wireMaterial;
-
-    const box = makeBoxTransform(this.ranges);
-    const zRange = zRangeForModel(this.options.model);
-    const showWire = wireframe || preset.contourOpacity > 0;
-    for (const surface of this.options.model.data) {
-      const geometry = buildSurfaceGeometry(
-        THREE,
-        surface,
-        box,
-        zRange,
-        colormap,
-        this.options.services.diagnostics,
-      );
-      this.surfaceGeometries.push(geometry);
-      const solid = new THREE.Mesh(geometry, surfaceMaterial);
-      const wire = new THREE.Mesh(geometry, wireMaterial);
-      wire.visible = showWire;
-      this.surfaceMeshes.push({ solid, wire });
-      scene.add(solid);
-      scene.add(wire);
-    }
-
     this.axes = createAxes3D(
       THREE,
       this.ranges,
@@ -678,7 +784,10 @@ export class Plot3DController {
       doc,
       this.options.services.diagnostics,
     );
+    this.axes.object.renderOrder = 0;
     scene.add(this.axes.object);
+
+    this.buildSceneObjects();
 
     const controls = new OrbitControlsCtor(camera, canvas);
     this.controls = controls;
@@ -691,6 +800,249 @@ export class Plot3DController {
     controls.update();
     controls.addEventListener("change", onChange);
     this.controlsChangeCleanup = () => controls.removeEventListener("change", onChange);
+  }
+
+  private buildSceneObjects(): void {
+    const THREE = this.THREE;
+    const scene = this.scene;
+    if (THREE === null || scene === null) return;
+
+    const theme = this.options.services.theme.current;
+    const style = this.activeStyle();
+    const colormap = this.activeColormap();
+    const preset = getPlotStylePreset(style, theme);
+    const spec = this.options.model.compiled.spec;
+    const box = makeBoxTransform(this.ranges);
+    const zRange = zRangeForModel(this.options.model);
+    const diagnostics = this.options.services.diagnostics;
+
+    this.options.model.data.forEach((surface, index) => {
+      const visual = resolveSurfaceAppearance(spec, index, preset);
+      const effectiveWire = spec.surfaces[index]?.wireframe ?? this.options.model.wireframe;
+      const solidRgb = visual.useColormap ? null : visual.solidRgb;
+      const isTranslucent = visual.opacity < 0.995;
+
+      const solidGeometry = buildSurfaceGeometry(THREE, surface, box, zRange, colormap, diagnostics, solidRgb);
+      const gridGeometry = buildSurfaceGridGeometry(THREE, surface, box, effectiveWire, diagnostics);
+      const borderGeometry = visual.emphasizeBorder
+        ? buildSurfaceBorderGeometry(THREE, surface, box, diagnostics)
+        : null;
+
+      const solidMaterial = new THREE.MeshPhongMaterial({
+        vertexColors: true,
+        side: THREE.DoubleSide,
+        shininess: preset.shininess,
+        specular: new THREE.Color(preset.specularColor),
+        transparent: isTranslucent,
+        opacity: visual.opacity,
+        // Sheer floor patches (<0.72) skip depthWrite so floor grid shows through;
+        // auxiliary solid/semi-solid patches render before translucent primary surface so both above & below blend cleanly.
+        depthWrite: index === 0 ? true : visual.opacity >= 0.72,
+        polygonOffset: true,
+        polygonOffsetFactor: index === 0 ? 1.5 : 0.4 - index * 0.5,
+        polygonOffsetUnits: index === 0 ? 2 : -index * 2,
+      });
+
+      const gridMaterial = new THREE.LineBasicMaterial({
+        color: effectiveWire ? theme.mutedColor : preset.contourColor,
+        transparent: true,
+        opacity: (effectiveWire ? 0.36 : preset.contourOpacity) * Math.min(1, visual.opacity + 0.15),
+        depthWrite: false,
+      });
+
+      const borderMaterial = borderGeometry !== null
+        ? new THREE.LineBasicMaterial({
+          color: visual.solidHex,
+          transparent: true,
+          opacity: 0.95,
+          depthWrite: false,
+        })
+        : null;
+
+      const solidMesh = new THREE.Mesh(solidGeometry, solidMaterial);
+      solidMesh.renderOrder = index === 0
+        ? (isTranslucent ? 8 : 1)
+        : (visual.opacity >= 0.72 ? 2 : 4);
+
+      const gridLines = new THREE.LineSegments(gridGeometry, gridMaterial);
+      gridLines.renderOrder = 9;
+
+      const borderLines = borderGeometry !== null && borderMaterial !== null
+        ? new THREE.LineSegments(borderGeometry, borderMaterial)
+        : null;
+      if (borderLines !== null) {
+        borderLines.renderOrder = 10;
+      }
+
+      scene.add(solidMesh);
+      scene.add(gridLines);
+      if (borderLines !== null) scene.add(borderLines);
+
+      this.surfaceEntries.push({
+        solidGeometry,
+        gridGeometry,
+        borderGeometry,
+        solidMaterial,
+        gridMaterial,
+        borderMaterial,
+        solidMesh,
+        gridLines,
+        borderLines,
+      });
+    });
+
+    this.syncSurfaceVisibility();
+
+    const curvesSpec = spec.curves ?? [];
+    this.options.model.curvesData.forEach((curve, index) => {
+      const curveSpec = curvesSpec[index];
+      const stroke = curveSpec?.color ?? preset.curveColors[(index + 2) % preset.curveColors.length] ?? theme.accentColor;
+      const geometry = buildCurve3DGeometry(THREE, curve, box, curveSpec?.dashed === true, diagnostics);
+      const material = new THREE.LineBasicMaterial({
+        color: stroke,
+        transparent: true,
+        opacity: 0.95,
+        depthWrite: false,
+      });
+      const lines = new THREE.LineSegments(geometry, material);
+      lines.renderOrder = 3;
+      scene.add(lines);
+      this.curveEntries.push({ geometry, material, lines });
+    });
+
+    this.rebuildPointEntries();
+  }
+
+  private rebuildPointEntries(): void {
+    const THREE = this.THREE;
+    const scene = this.scene;
+    this.disposePointEntries();
+    if (THREE === null || scene === null) return;
+
+    const spec = this.options.model.compiled.spec;
+    const pointsSpec = spec.points ?? [];
+    if (pointsSpec.length === 0) return;
+
+    const doc = this.options.elements.stage.ownerDocument;
+    const theme = this.options.services.theme.current;
+    const preset = getPlotStylePreset(this.activeStyle(), theme);
+    const box = makeBoxTransform(this.ranges);
+    const diagnostics = this.options.services.diagnostics;
+    const posBuf = new Float32Array(3);
+
+    this.options.model.pointsData.forEach((point, index) => {
+      const ptSpec = pointsSpec[index];
+      const color = ptSpec?.color ?? preset.curveColors[(index + 2) % preset.curveColors.length] ?? "#f43f5e";
+      const radiusPx = Math.round((ptSpec?.size ?? 5) * 2.8);
+      const labelText = ptSpec?.label;
+
+      const canvas = doc.createElement("canvas");
+      const ctx = canvas.getContext("2d");
+      if (ctx === null) return;
+
+      const dotPad = 32;
+      const heightPx = 64;
+      const fontSpec = `600 24px ${theme.fontFamily || "sans-serif"}`;
+      let textWidth = 0;
+      if (labelText !== undefined) {
+        ctx.font = fontSpec;
+        textWidth = Math.ceil(ctx.measureText(labelText).width);
+      }
+      canvas.height = heightPx;
+      canvas.width = labelText !== undefined ? dotPad * 2 + textWidth + 24 : dotPad * 2;
+
+      const drawCtx = canvas.getContext("2d");
+      if (drawCtx === null) return;
+      const cx = dotPad;
+      const cy = heightPx / 2;
+
+      // Soft outer halo
+      drawCtx.beginPath();
+      drawCtx.arc(cx, cy, radiusPx + 7, 0, Math.PI * 2);
+      drawCtx.fillStyle = color;
+      drawCtx.globalAlpha = 0.26;
+      drawCtx.fill();
+
+      // Crisp solid dot + background contrast ring
+      drawCtx.globalAlpha = 1;
+      drawCtx.beginPath();
+      drawCtx.arc(cx, cy, radiusPx, 0, Math.PI * 2);
+      drawCtx.fillStyle = color;
+      drawCtx.fill();
+      drawCtx.lineWidth = 4;
+      drawCtx.strokeStyle = theme.backgroundColor;
+      drawCtx.stroke();
+
+      if (labelText !== undefined) {
+        drawCtx.font = fontSpec;
+        drawCtx.textAlign = "left";
+        drawCtx.textBaseline = "middle";
+        drawCtx.lineWidth = 5;
+        drawCtx.strokeStyle = theme.backgroundColor;
+        drawCtx.strokeText(labelText, cx + radiusPx + 10, cy);
+        drawCtx.fillStyle = theme.textColor;
+        drawCtx.fillText(labelText, cx + radiusPx + 10, cy);
+      }
+
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.needsUpdate = true;
+      diagnostics.inc("textures");
+
+      const material = new THREE.SpriteMaterial({
+        map: texture,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(material);
+      const worldHeight = 0.115;
+      sprite.scale.set((canvas.width / canvas.height) * worldHeight, worldHeight, 1);
+      sprite.center.set(cx / canvas.width, 0.5);
+      sprite.renderOrder = 12;
+
+      if (point.valid) {
+        box.apply(point.x, point.y, point.z, posBuf, 0);
+        sprite.position.set(posBuf[0] ?? 0, posBuf[1] ?? 0, posBuf[2] ?? 0);
+        sprite.visible = true;
+      } else {
+        sprite.visible = false;
+      }
+
+      scene.add(sprite);
+      this.pointEntries.push({ texture, material, sprite });
+    });
+  }
+
+  private syncRuntimeMaterials(): void {
+    const theme = this.options.services.theme.current;
+    const preset = getPlotStylePreset(this.activeStyle(), theme);
+    const spec = this.options.model.compiled.spec;
+
+    this.surfaceEntries.forEach((entry, index) => {
+      const visual = resolveSurfaceAppearance(spec, index, preset);
+      const effectiveWire = spec.surfaces[index]?.wireframe ?? this.options.model.wireframe;
+      entry.solidMaterial.shininess = preset.shininess;
+      entry.solidMaterial.specular.setHex(preset.specularColor);
+      entry.solidMaterial.opacity = visual.opacity;
+      entry.solidMaterial.transparent = visual.opacity < 0.995;
+      entry.solidMaterial.needsUpdate = true;
+
+      entry.gridMaterial.color.set(effectiveWire ? theme.mutedColor : preset.contourColor);
+      entry.gridMaterial.opacity = (effectiveWire ? 0.36 : preset.contourOpacity) * Math.min(1, visual.opacity + 0.15);
+      if (entry.borderMaterial !== null) {
+        entry.borderMaterial.color.set(visual.solidHex);
+      }
+    });
+
+    const curvesSpec = spec.curves ?? [];
+    this.curveEntries.forEach((entry, index) => {
+      const curveSpec = curvesSpec[index];
+      const stroke = curveSpec?.color ?? preset.curveColors[(index + 2) % preset.curveColors.length] ?? theme.accentColor;
+      entry.material.color.set(stroke);
+    });
+
+    this.syncSurfaceVisibility();
   }
 
   private handleControlsChange(): void {
@@ -771,71 +1123,132 @@ export class Plot3DController {
     this.pendingParamUpdate = null;
     try {
       if (__FASTVIZ_DEV__) console.debug(`[FastViz] sample ${this.options.model.key}`);
-      this.options.model.data = samplePlot3D(
-        this.options.model.compiled,
+      const model = this.options.model;
+      model.data = samplePlot3D(
+        model.compiled,
         pending.values,
         pending.resolution,
+        model.baseZRange,
       );
-      this.options.model.dataResolution = pending.resolution;
-      this.ranges = rangesForModel(this.options.model);
+      const extras = samplePlot3DExtras(model.compiled, pending.values);
+      model.curvesData = extras.curves;
+      model.pointsData = extras.points;
+      model.dataResolution = pending.resolution;
+
+      const nextRanges = rangesForModel(model);
+      const rangesChanged = !rangesApproximatelyEqual(this.ranges, nextRanges);
+      this.ranges = nextRanges;
+
       this.updateColorbar();
-      this.updateRuntimeData();
-      this.options.drawStatic(this.options.services.theme.current);
+      this.updateRuntimeData(rangesChanged);
+      if (this.state !== "LIVE") {
+        this.options.drawStatic(this.options.services.theme.current);
+      }
     } catch (error) {
       console.error("[FastViz] parameter resampling failed", error);
     }
   }
 
-  private updateRuntimeData(): void {
+  private updateRuntimeData(rebuildAxes: boolean): void {
     const THREE = this.THREE;
     const scene = this.scene;
     if (THREE === null || scene === null) return;
     const box = makeBoxTransform(this.ranges);
     const zRange = zRangeForModel(this.options.model);
     const colormap = this.activeColormap();
+    const theme = this.options.services.theme.current;
+    const preset = getPlotStylePreset(this.activeStyle(), theme);
+    const spec = this.options.model.compiled.spec;
+    const diagnostics = this.options.services.diagnostics;
 
     for (let index = 0; index < this.options.model.data.length; index += 1) {
       const surface = this.options.model.data[index];
-      const geometry = this.surfaceGeometries[index];
-      const meshes = this.surfaceMeshes[index];
-      if (surface === undefined || geometry === undefined || meshes === undefined) continue;
-      const updated = updateSurfaceGeometry(
+      const entry = this.surfaceEntries[index];
+      if (surface === undefined || entry === undefined) continue;
+
+      const visual = resolveSurfaceAppearance(spec, index, preset);
+      const effectiveWire = spec.surfaces[index]?.wireframe ?? this.options.model.wireframe;
+      const solidRgb = visual.useColormap ? null : visual.solidRgb;
+
+      const updatedSolid = updateSurfaceGeometry(
         THREE,
-        geometry,
+        entry.solidGeometry,
         surface,
         box,
         zRange,
         colormap,
-        this.options.services.diagnostics,
+        diagnostics,
+        solidRgb,
       );
-      if (updated !== geometry) {
-        this.surfaceGeometries[index] = updated;
-        meshes.solid.geometry = updated;
-        meshes.wire.geometry = updated;
+      if (updatedSolid !== entry.solidGeometry) {
+        entry.solidGeometry = updatedSolid;
+        entry.solidMesh.geometry = updatedSolid;
+      }
+
+      const nextGrid = buildSurfaceGridGeometry(THREE, surface, box, effectiveWire, diagnostics);
+      disposeSurfaceGeometry(entry.gridGeometry, diagnostics);
+      entry.gridGeometry = nextGrid;
+      entry.gridLines.geometry = nextGrid;
+
+      if (entry.borderLines !== null && entry.borderGeometry !== null) {
+        const nextBorder = buildSurfaceBorderGeometry(THREE, surface, box, diagnostics);
+        disposeSurfaceGeometry(entry.borderGeometry, diagnostics);
+        entry.borderGeometry = nextBorder;
+        entry.borderLines.geometry = nextBorder;
       }
     }
 
-    if (this.axes !== null) {
+    const curvesSpec = spec.curves ?? [];
+    for (let index = 0; index < this.options.model.curvesData.length; index += 1) {
+      const curve = this.options.model.curvesData[index];
+      const entry = this.curveEntries[index];
+      if (curve === undefined || entry === undefined) continue;
+      const nextGeo = buildCurve3DGeometry(THREE, curve, box, curvesSpec[index]?.dashed === true, diagnostics);
+      disposeSurfaceGeometry(entry.geometry, diagnostics);
+      entry.geometry = nextGeo;
+      entry.lines.geometry = nextGeo;
+    }
+
+    const posBuf = new Float32Array(3);
+    for (let index = 0; index < this.options.model.pointsData.length; index += 1) {
+      const pt = this.options.model.pointsData[index];
+      const entry = this.pointEntries[index];
+      if (pt === undefined || entry === undefined) continue;
+      if (pt.valid) {
+        box.apply(pt.x, pt.y, pt.z, posBuf, 0);
+        entry.sprite.position.set(posBuf[0] ?? 0, posBuf[1] ?? 0, posBuf[2] ?? 0);
+        entry.sprite.visible = true;
+      } else {
+        entry.sprite.visible = false;
+      }
+    }
+
+    this.syncRuntimeMaterials();
+
+    if (rebuildAxes && this.axes !== null) {
       scene.remove(this.axes.object);
       this.axes.dispose();
       this.axes = createAxes3D(
         THREE,
         this.ranges,
-        this.options.services.theme.current,
+        theme,
         this.options.elements.stage.ownerDocument,
-        this.options.services.diagnostics,
+        diagnostics,
       );
+      this.axes.object.renderOrder = 0;
       scene.add(this.axes.object);
     }
   }
 
   private handleTheme(theme: ThemeInfo): void {
     if (this.axes !== null) this.axes.updateTheme(theme);
+    this.updateLegendAppearance();
     if (this.options.model.liveSnapshot !== null && this.options.model.liveSnapshot.mode !== theme.mode) {
       clearLiveSnapshot(this.options.model);
     }
     if (this.state === "LIVE") {
-      this.syncWireMaterial();
+      this.syncRuntimeMaterials();
+      this.rebuildPointEntries();
       this.options.services.scheduler.request(this);
     }
   }
@@ -846,6 +1259,47 @@ export class Plot3DController {
     clearLiveSnapshot(this.options.model);
     this.release(false);
   };
+
+  private disposePointEntries(): void {
+    const scene = this.scene;
+    const diagnostics = this.options.services.diagnostics;
+    for (const entry of this.pointEntries) {
+      scene?.remove(entry.sprite);
+      this.runCleanup(() => entry.material.dispose(), "3D point material disposal failed");
+      this.runCleanup(() => {
+        entry.texture.dispose();
+        diagnostics.dec("textures");
+      }, "3D point texture disposal failed");
+    }
+    this.pointEntries = [];
+  }
+
+  private disposeSceneContent(): void {
+    const diagnostics = this.options.services.diagnostics;
+    for (const entry of this.surfaceEntries) {
+      this.runCleanup(() => disposeSurfaceGeometry(entry.solidGeometry, diagnostics), "3D solid geometry disposal failed");
+      this.runCleanup(() => disposeSurfaceGeometry(entry.gridGeometry, diagnostics), "3D grid geometry disposal failed");
+      if (entry.borderGeometry !== null) {
+        this.runCleanup(() => {
+          if (entry.borderGeometry !== null) disposeSurfaceGeometry(entry.borderGeometry, diagnostics);
+        }, "3D border geometry disposal failed");
+      }
+      this.runCleanup(() => entry.solidMaterial.dispose(), "3D solid material disposal failed");
+      this.runCleanup(() => entry.gridMaterial.dispose(), "3D grid material disposal failed");
+      if (entry.borderMaterial !== null) {
+        this.runCleanup(() => entry.borderMaterial?.dispose(), "3D border material disposal failed");
+      }
+    }
+    this.surfaceEntries = [];
+
+    for (const entry of this.curveEntries) {
+      this.runCleanup(() => disposeSurfaceGeometry(entry.geometry, diagnostics), "3D curve geometry disposal failed");
+      this.runCleanup(() => entry.material.dispose(), "3D curve material disposal failed");
+    }
+    this.curveEntries = [];
+
+    this.disposePointEntries();
+  }
 
   private release(captureSnapshot: boolean): void {
     if (this.state === "DISPOSED") return;
@@ -887,12 +1341,7 @@ export class Plot3DController {
     }
     if (this.axes !== null) this.runCleanup(() => this.axes?.dispose(), "3D axes disposal failed");
     this.axes = null;
-    for (const geometry of this.surfaceGeometries) {
-      this.runCleanup(() => disposeSurfaceGeometry(geometry, this.options.services.diagnostics), "3D geometry disposal failed");
-    }
-    this.surfaceGeometries = [];
-    for (const material of this.materials) this.runCleanup(() => material.dispose(), "3D material disposal failed");
-    this.materials = [];
+    this.disposeSceneContent();
     if (this.renderer !== null) this.runCleanup(() => this.renderer?.dispose(), "WebGL renderer disposal failed");
     if (this.renderer !== null) {
       this.suppressContextLoss = true;
@@ -903,10 +1352,7 @@ export class Plot3DController {
     this.scene = null;
     this.camera = null;
     this.THREE = null;
-    this.surfaceMaterial = null;
-    this.wireMaterial = null;
     this.canvas = null;
-    this.surfaceMeshes = [];
     this.options.elements.liveLayer.replaceChildren();
     this.options.elements.liveLayer.hidden = true;
     this.options.elements.staticLayer.hidden = false;

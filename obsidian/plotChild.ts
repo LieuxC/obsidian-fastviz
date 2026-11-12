@@ -5,9 +5,11 @@ import type { YamlParser } from "../src/core/config/plot3dConfig";
 import { parsePlot3D } from "../src/core/config/plot3dConfig";
 import {
   clearLiveSnapshot,
+  computeStablePlot3DZRange,
   resolvePlot3DColormap,
   resolvePlot3DStyle,
   samplePlot3D,
+  samplePlot3DExtras,
   type Plot3DModel,
 } from "../src/core/runtime/plotModel";
 import type { PlotStyle } from "../src/core/types";
@@ -196,7 +198,10 @@ export class PlotChild extends MarkdownRenderChild {
     });
     clearLiveSnapshot(model);
     const resolution = fullResolution ? spec.resolution : Math.max(20, Math.floor(spec.resolution / 2));
-    model.data = samplePlot3D(model.compiled, model.paramValues, resolution);
+    model.data = samplePlot3D(model.compiled, model.paramValues, resolution, model.baseZRange);
+    const extras = samplePlot3DExtras(model.compiled, model.paramValues);
+    model.curvesData = extras.curves;
+    model.pointsData = extras.points;
     model.dataResolution = resolution;
     this.drawStatic(this.options.services.theme.current);
   }
@@ -239,7 +244,7 @@ export class PlotChild extends MarkdownRenderChild {
 
     const spec = this.model.compiled.spec;
     const width = this.container.stage.clientWidth || this.container.root.clientWidth || 640;
-    const zRange = this.model.data[0]?.zRange ?? spec.z ?? { min: -1, max: 1 };
+    const zRange = this.model.data[0]?.zRange ?? this.model.baseZRange ?? spec.z ?? { min: -1, max: 1 };
     paintSurfaces(
       this.canvasContext,
       width,
@@ -251,6 +256,12 @@ export class PlotChild extends MarkdownRenderChild {
       activeColormap,
       this.model.wireframe,
       activeStyle,
+      {
+        spec,
+        hiddenSurfaces: this.model.hiddenSurfaces,
+        curvesData: this.model.curvesData,
+        pointsData: this.model.pointsData,
+      },
     );
   }
 
@@ -258,6 +269,8 @@ export class PlotChild extends MarkdownRenderChild {
     const compiled = parsePlot3D(this.options.source, this.options.parseYaml);
     const spec = compiled.spec;
     const paramValues = spec.params.map((param) => param.value);
+    const baseZRange = computeStablePlot3DZRange(compiled);
+    const extras = samplePlot3DExtras(compiled, paramValues);
     if (__FASTVIZ_DEV__) console.debug(`[FastViz] sample ${key}`);
     return {
       kind: "plot3d",
@@ -268,7 +281,11 @@ export class PlotChild extends MarkdownRenderChild {
       view: { ...spec.view },
       wireframe: spec.wireframe,
       styleOverride: null,
-      data: samplePlot3D(compiled, paramValues, spec.resolution),
+      hiddenSurfaces: new Set<number>(),
+      baseZRange,
+      data: samplePlot3D(compiled, paramValues, spec.resolution, baseZRange),
+      curvesData: extras.curves,
+      pointsData: extras.points,
       dataResolution: spec.resolution,
       liveSnapshot: null,
     };

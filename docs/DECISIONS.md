@@ -34,3 +34,12 @@
 ## D06：模块依赖边界收敛（`ThemeSource`）
 
 `src/core/state/timeline.ts` 不再反向引用 `src/templates/pipeline/schema.ts`，`src/templates/pipeline/*` 改为依赖 `src/core/types.ts` 中的纯接口 `ThemeSource`，并在 `.eslintrc.cjs` 中收紧跨层级相对路径匹配（`**/obsidian/*` 等），确保 `core`、`render`、`sandbox`、`templates` 边界由静态检查严格闭环。
+
+## D07：3D 多曲面微积分场景增强（分层着色、自适应等参网格、空间曲线与特征点、稳定参数包络）
+
+针对多曲面几何演示（如主曲面叠加切平面微元、定义域投影块）暴露出的视觉混淆与 Z-fighting 问题，在保持 L1/L2 原语法完全兼容的前提下做如下扩展：
+
+- **单曲面与多曲面外观增强**：`plot3d` 顶层新增可选 `opacity`；`z`（对象形式 `{ expr, ... }`）与 `parametric` 曲面项支持可选 `color`（`#RGB`、`#RRGGBB`、`colormap` 或语义色名 `sky`、`teal`、`emerald`、`amber`、`rose` 等）、`opacity`、`wireframe`、`resolution`（`2`–`200`）与 `label`。未手动配置时，多曲面场景默认对主曲面启用 `0.8` 半透明渐变，对次级贴片自动分配高对比强调色、锐利外边界轮廓及分层 `polygonOffset` / `renderOrder`，消除相切处的深度闪烁并提供左上角图例显隐开关。
+- **自适应无斜杠等参线框**：将原先基于三角剖分的 `MeshBasicMaterial({ wireframe: true })` 替换为无对角线的 `(u, v)` 等参网格线 `LineSegments`，并根据曲面在归一化盒内的几何尺度自适应抽稀网格线数，避免小尺寸微元贴片在高采样率下糊成黑斑。
+- **3D 空间曲线与特征点**：`plot3d` 新增可选 `curves`（`{ x, y, z, t, color?, dashed?, width?, label? }`）与 `points`（`{ x, y, z, color?, size?, label? }`），用于绘制投影垂线、空间轨迹及切点标记，并在 WebGL 与 Canvas 2D 静态渲染器中同步支持。
+- **参数包络稳定 `zRange` 与交互保活**：未显式指定 `zRange` 且含参数滑块时，初始化阶段对代表性参数极值做低分辨率探测以锁定交互过程中的 `zRange` 量纲；同时在参数控制栏交互期间自动激活并保活 WebGL 上下文。

@@ -1,4 +1,10 @@
-import { STYLE_DEFAULT_COLORMAP, type Colormap, type PlotStyle, type ThemeInfo } from "../core/types";
+import {
+  STYLE_DEFAULT_COLORMAP,
+  type Colormap,
+  type Plot3DSpec,
+  type PlotStyle,
+  type ThemeInfo,
+} from "../core/types";
 
 export interface PlotStylePreset {
   readonly id: PlotStyle;
@@ -136,5 +142,86 @@ export function getPlotStylePreset(style: PlotStyle, theme: ThemeInfo): PlotStyl
         specularColor: 0x222222,
       };
   }
+}
+
+export interface ResolvedSurfaceAppearance {
+  useColormap: boolean;
+  solidHex: string;
+  solidRgb: [number, number, number];
+  opacity: number;
+  wireframe: boolean;
+  emphasizeBorder: boolean;
+  legendColor: string;
+  label: string;
+}
+
+export function hexToRgb01(hex: string): [number, number, number] {
+  const cleaned = hex.trim().replace(/^#/, "");
+  if (cleaned.length === 3) {
+    const r = Number.parseInt(`${cleaned[0] ?? "0"}${cleaned[0] ?? "0"}`, 16);
+    const g = Number.parseInt(`${cleaned[1] ?? "0"}${cleaned[1] ?? "0"}`, 16);
+    const b = Number.parseInt(`${cleaned[2] ?? "0"}${cleaned[2] ?? "0"}`, 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return [r / 255, g / 255, b / 255];
+    }
+  } else if (cleaned.length === 6) {
+    const r = Number.parseInt(cleaned.slice(0, 2), 16);
+    const g = Number.parseInt(cleaned.slice(2, 4), 16);
+    const b = Number.parseInt(cleaned.slice(4, 6), 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return [r / 255, g / 255, b / 255];
+    }
+  }
+  return [0.055, 0.647, 0.914];
+}
+
+function defaultSurfaceLabel(spec: Plot3DSpec, index: number): string {
+  const surface = spec.surfaces[index];
+  if (surface === undefined) return `曲面 ${index + 1}`;
+  if (surface.label !== undefined) return surface.label;
+  if (surface.type === "explicit") {
+    const expr = `z = ${surface.z}`;
+    return expr.length > 24 ? `${expr.slice(0, 22)}…` : expr;
+  }
+  const zExpr = surface.z;
+  const compact = `z = ${zExpr}`;
+  return compact.length > 22 ? `参数面 ${index + 1}` : compact;
+}
+
+export function resolveSurfaceAppearance(
+  spec: Plot3DSpec,
+  index: number,
+  preset: PlotStylePreset,
+): ResolvedSurfaceAppearance {
+  const surface = spec.surfaces[index];
+  const multiSurface = spec.surfaces.length > 1;
+  const explicitColor = surface?.color;
+  const useColormap = explicitColor === "colormap"
+    ? true
+    : explicitColor !== undefined
+      ? false
+      : index === 0;
+  const fallbackHex = preset.curveColors[index % preset.curveColors.length] ?? "#0ea5e9";
+  const solidHex = explicitColor !== undefined && explicitColor !== "colormap"
+    ? explicitColor
+    : fallbackHex;
+  const opacity = surface?.opacity !== undefined
+    ? surface.opacity
+    : index === 0
+      ? (spec.opacity ?? (multiSurface ? 0.8 : 1))
+      : 0.9;
+  const wireframe = surface?.wireframe ?? spec.wireframe;
+  const emphasizeBorder = !useColormap || (multiSurface && index > 0);
+  const legendColor = useColormap ? (preset.curveColors[0] ?? "#0284c7") : solidHex;
+  return {
+    useColormap,
+    solidHex,
+    solidRgb: hexToRgb01(solidHex),
+    opacity,
+    wireframe,
+    emphasizeBorder,
+    legendColor,
+    label: defaultSurfaceLabel(spec, index),
+  };
 }
 

@@ -1,4 +1,13 @@
-import { STYLE_DEFAULT_COLORMAP, type ParamSpec, type Plot2DSpec, type Plot3DSpec, type PlotStyle, type Range, type View3D } from "../types";
+import {
+  STYLE_DEFAULT_COLORMAP,
+  type ParamSpec,
+  type Plot2DSpec,
+  type Plot3DSpec,
+  type PlotStyle,
+  type Range,
+  type SurfaceAppearance,
+  type View3D,
+} from "../types";
 
 const DEFAULT_VIEW: View3D = { yaw: -45, pitch: 30, distance: 2.6 };
 const DEFAULT_RANGE_3D: Range = { min: -5, max: 5 };
@@ -50,6 +59,24 @@ function serializeParams(specs: ParamSpec[], overrides: Record<string, number> |
   return output;
 }
 
+function hasSurfaceAppearance(surface: SurfaceAppearance): boolean {
+  return surface.color !== undefined
+    || surface.opacity !== undefined
+    || surface.wireframe !== undefined
+    || surface.resolution !== undefined
+    || surface.label !== undefined;
+}
+
+function serializeSurfaceAppearance(surface: SurfaceAppearance): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (surface.color !== undefined) out.color = surface.color;
+  if (surface.opacity !== undefined) out.opacity = roundNumber(surface.opacity);
+  if (surface.wireframe !== undefined) out.wireframe = surface.wireframe;
+  if (surface.resolution !== undefined) out.resolution = roundNumber(surface.resolution);
+  if (surface.label !== undefined) out.label = surface.label;
+  return out;
+}
+
 export function plot3dToYamlObject(
   spec: Plot3DSpec,
   overrides: {
@@ -60,7 +87,11 @@ export function plot3dToYamlObject(
   } = {},
 ): Record<string, unknown> {
   const output: Record<string, unknown> = {};
-  const explicit = spec.surfaces.filter((surface) => surface.type === "explicit");
+  const explicit = spec.surfaces
+    .filter((surface): surface is Extract<Plot3DSpec["surfaces"][number], { type: "explicit" }> => surface.type === "explicit")
+    .map((surface) => hasSurfaceAppearance(surface)
+      ? { expr: surface.z, ...serializeSurfaceAppearance(surface) }
+      : surface.z);
   const parametric = spec.surfaces.flatMap((surface, index) => surface.type === "parametric"
     ? [{
       x: surface.x,
@@ -68,13 +99,46 @@ export function plot3dToYamlObject(
       z: surface.z,
       u: rangeValue(spec.rawRanges, `surface.${index}.u`, surface.u),
       v: rangeValue(spec.rawRanges, `surface.${index}.v`, surface.v),
+      ...serializeSurfaceAppearance(surface),
     }]
     : []);
 
-  if (explicit.length === 1) output.z = explicit[0]?.z;
-  if (explicit.length > 1) output.z = explicit.map((surface) => surface.z);
+  if (explicit.length === 1) output.z = explicit[0];
+  if (explicit.length > 1) output.z = explicit;
   if (parametric.length === 1) output.parametric = parametric[0];
   if (parametric.length > 1) output.parametric = parametric;
+
+  if (spec.curves !== undefined && spec.curves.length > 0) {
+    const serializedCurves = spec.curves.map((curve, index) => {
+      const item: Record<string, unknown> = {
+        x: curve.x,
+        y: curve.y,
+        z: curve.z,
+        t: rangeValue(spec.rawRanges, `curve3d.${index}.t`, curve.t),
+      };
+      if (curve.color !== undefined) item.color = curve.color;
+      if (curve.dashed !== undefined) item.dashed = curve.dashed;
+      if (curve.width !== undefined) item.width = roundNumber(curve.width);
+      if (curve.label !== undefined) item.label = curve.label;
+      return item;
+    });
+    output.curves = serializedCurves.length === 1 ? serializedCurves[0] : serializedCurves;
+  }
+
+  if (spec.points !== undefined && spec.points.length > 0) {
+    const serializedPoints = spec.points.map((point) => {
+      const item: Record<string, unknown> = {
+        x: point.x,
+        y: point.y,
+        z: point.z,
+      };
+      if (point.color !== undefined) item.color = point.color;
+      if (point.size !== undefined) item.size = roundNumber(point.size);
+      if (point.label !== undefined) item.label = point.label;
+      return item;
+    });
+    output.points = serializedPoints.length === 1 ? serializedPoints[0] : serializedPoints;
+  }
 
   if (spec.x.min !== DEFAULT_RANGE_3D.min || spec.x.max !== DEFAULT_RANGE_3D.max) {
     output.x = rangeValue(spec.rawRanges, "x", spec.x);
@@ -97,6 +161,7 @@ export function plot3dToYamlObject(
     output.colormap = spec.colormap;
   }
 
+  if (spec.opacity !== undefined) output.opacity = roundNumber(spec.opacity);
   const wireframe = overrides.wireframe ?? spec.wireframe;
   if (wireframe) output.wireframe = true;
 

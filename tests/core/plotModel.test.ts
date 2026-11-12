@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { parsePlot3D } from "../../src/core/config/plot3dConfig";
 import { parsePlot2D } from "../../src/core/config/plot2dConfig";
-import { automaticPlot2DXRange, automaticPlot2DYRange, samplePlot2D, samplePlot3D } from "../../src/core/runtime/plotModel";
+import {
+  automaticPlot2DXRange,
+  automaticPlot2DYRange,
+  computeStablePlot3DZRange,
+  samplePlot2D,
+  samplePlot3D,
+  samplePlot3DExtras,
+} from "../../src/core/runtime/plotModel";
 
 describe("3D model resampling", () => {
   it("samples the current parameter values at the requested resolution", () => {
@@ -19,6 +26,35 @@ describe("3D model resampling", () => {
     expect(preview[0]?.nv).toBe(21);
     expect(committed[0]?.nu).toBe(11);
     expect(committed[0]?.positions[committed[0]!.positions.length - 1]).toBeCloseTo(2);
+  });
+
+  it("locks a stable parameter-envelope zRange and samples per-surface resolution, curves, and points", () => {
+    const compiled = parsePlot3D("z: a*(x^2+y^2)", () => ({
+      z: "a*(x^2+y^2)",
+      x: [-1, 1],
+      y: [-1, 1],
+      parametric: [{ x: "x0+0.25*u", y: "0.25*v", z: 0, u: [0, 1], v: [0, 1], resolution: 4 }],
+      curves: [{ x: "x0", y: 0, z: "t*a*x0^2", t: [0, 1], dashed: true }],
+      points: [{ x: "x0", y: 0, z: "a*x0^2" }],
+      params: {
+        a: { min: 0, max: 1.5, value: 0.8, step: 0.05 },
+        x0: { min: -0.5, max: 0.5, value: 0.5, step: 0.05 },
+      },
+      resolution: 40,
+    }));
+
+    const stableZ = computeStablePlot3DZRange(compiled);
+    expect(stableZ).not.toBeNull();
+    expect(stableZ!.max).toBeGreaterThan(2.5);
+
+    const atSmallA = samplePlot3D(compiled, [0.1, 0.5], 40, stableZ);
+    expect(atSmallA[0]?.nu).toBe(41);
+    expect(atSmallA[1]?.nu).toBe(5); // per-surface resolution: 4 -> 5 vertices per side
+    expect(atSmallA[0]?.zRange).toEqual(stableZ);
+
+    const extras = samplePlot3DExtras(compiled, [0.8, 0.5]);
+    expect(extras.curves).toHaveLength(1);
+    expect(extras.points[0]).toEqual({ x: 0.5, y: 0, z: 0.2, valid: true });
   });
 });
 

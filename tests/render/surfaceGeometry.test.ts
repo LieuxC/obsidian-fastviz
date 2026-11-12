@@ -2,8 +2,15 @@ import { describe, expect, it } from "vitest";
 import * as THREE from "three";
 import { Diagnostics } from "../../src/core/runtime/diagnostics";
 import { makeBoxTransform } from "../../src/core/math";
-import type { SurfaceData } from "../../src/core/types";
-import { buildSurfaceGeometry, disposeSurfaceGeometry, updateSurfaceGeometry } from "../../src/render/three/surfaceGeometry";
+import type { Curve3DData, SurfaceData } from "../../src/core/types";
+import {
+  buildCurve3DGeometry,
+  buildSurfaceBorderGeometry,
+  buildSurfaceGeometry,
+  buildSurfaceGridGeometry,
+  disposeSurfaceGeometry,
+  updateSurfaceGeometry,
+} from "../../src/render/three/surfaceGeometry";
 
 function surface(valid = [1, 1, 1, 1]): SurfaceData {
   return {
@@ -93,6 +100,38 @@ describe("3D surface geometry", () => {
     expect(replacement.getAttribute("position").count).toBe(6);
     expect(diagnostics.snapshot().geometries).toBe(1);
     disposeSurfaceGeometry(replacement, diagnostics);
+    expect(diagnostics.snapshot().geometries).toBe(0);
+  });
+
+  it("supports solid RGB coloring, clean quad isolines, borders, and dashed 3D curves with zero geometry leaks", () => {
+    const diagnostics = new Diagnostics();
+    const box = makeBoxTransform({ x: { min: -1, max: 1 }, y: { min: -1, max: 1 }, z: { min: 0, max: 3 } });
+
+    const solidGeo = buildSurfaceGeometry(THREE, surface(), box, { min: 0, max: 3 }, "fresh", diagnostics, [0.1, 0.5, 0.9]);
+    const colors = Array.from(solidGeo.getAttribute("color").array);
+    expect(colors[0]).toBeCloseTo(0.1);
+    expect(colors[1]).toBeCloseTo(0.5);
+    expect(colors[2]).toBeCloseTo(0.9);
+
+    const gridGeo = buildSurfaceGridGeometry(THREE, surface(), box, false, diagnostics);
+    const borderGeo = buildSurfaceBorderGeometry(THREE, surface(), box, diagnostics);
+    // A 2x2 quad has 4 perimeter segments = 8 endpoints (no diagonal slash!)
+    expect(gridGeo.getAttribute("position").count).toBe(8);
+    expect(borderGeo.getAttribute("position").count).toBe(8);
+
+    const curveData: Curve3DData = {
+      positions: new Float32Array([0, 0, 0, 0, 0, 1.5, 0, 0, 3]),
+      valid: new Uint8Array([1, 1, 1]),
+      bounds: { x: { min: 0, max: 0 }, y: { min: 0, max: 0 }, z: { min: 0, max: 3 } },
+    };
+    const dashedCurve = buildCurve3DGeometry(THREE, curveData, box, true, diagnostics);
+    expect(dashedCurve.getAttribute("position").count).toBeGreaterThan(4);
+    expect(diagnostics.snapshot().geometries).toBe(4);
+
+    disposeSurfaceGeometry(solidGeo, diagnostics);
+    disposeSurfaceGeometry(gridGeo, diagnostics);
+    disposeSurfaceGeometry(borderGeo, diagnostics);
+    disposeSurfaceGeometry(dashedCurve, diagnostics);
     expect(diagnostics.snapshot().geometries).toBe(0);
   });
 });
