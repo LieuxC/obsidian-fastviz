@@ -1,0 +1,474 @@
+import { formatTick, niceTicks } from "../../core/math";
+import { ResourceBag } from "../../core/runtime/resourceBag";
+import type { FrameScheduler } from "../../core/runtime/frameScheduler";
+import type { ThemeInfo } from "../../core/types";
+import type { ThemeWatcher } from "../../../obsidian/themeWatcher";
+import type { Diagnostics } from "../../core/runtime/diagnostics";
+import type { Store } from "../../core/state/store";
+import type { PipelineData, PipelineEvent, PipelineState } from "./schema";
+import { createPipelinePalette, formatTime } from "./palette";
+
+interface TimelineViewOptions {
+  host: HTMLElement;
+  data: PipelineData;
+  totalTime: number;
+  store: Store<PipelineState>;
+  scheduler: FrameScheduler;
+  theme: ThemeWatcher;
+  diagnostics: Diagnostics;
+  pause(): void;
+  seek(time: number): void;
+}
+
+interface CanvasSize {
+  width: number;
+  height: number;
+  dpr: number;
+}
+
+interface Hit {
+  event: PipelineEvent;
+}
+
+const LEFT = 72;
+const RIGHT = 12;
+const TOP = 8;
+const LANE_HEIGHT = 26;
+const LANE_GAP = 6;
+const AXIS_HEIGHT = 24;
+
+function ownerResizeObserver(win: Window): typeof ResizeObserver | null {
+  return (win as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver ?? null;
+}
+
+export class TimelineView {
+  private readonly resources: ResourceBag;
+  private readonly wrapper: HTMLDivElement;
+  private readonly baseCanvas: HTMLCanvasElement;
+  private readonly overlayCanvas: HTMLCanvasElement;
+  private readonly tooltip: HTMLDivElement;
+  private readonly dependencyButton: HTMLButtonElement;
+  private readonly data: PipelineData;
+  private readonly eventsByStage: PipelineEvent[][];
+  private readonly eventById = new Map<string, PipelineEvent>();
+  private readonly palette: ReturnType<typeof createPipelinePalette>;
+  private state: PipelineState;
+  private themeInfo: ThemeInfo;
+  private size: CanvasSize = { width: 0, height: 0, dpr: 1 };
+  private viewStart = 0;
+  private viewEnd: number;
+  private dependencyLines = false;
+  private zoomEnabled = false;
+  private baseDirty = true;
+  private overlayDirty = true;
+  private dragging: { pointerId: number; startX: number; moved: boolean; startRange: [number, number] } | null = null;
+  private disposed = false;
+
+  constructor(private readonly options: TimelineViewOptions) {
+    this.data = options.data;
+    this.state = options.store.get();
+    this.themeInfo = options.theme.current;
+    this.viewEnd = Math.max(options.totalTime, Number.EPSILON);
+    this.palette = createPipelinePalette(options.data);
+    this.eventsByStage = Array.from({ length: options.data.topology.stages }, () => []);
+    for (const event of options.data.schedule.events) {
+      this.eventsByStage[event.stage - 1]?.push(event);
+      this.eventById.set(event.id, event);
+    }
+    for (const stageEvents of this.eventsByStage) stageEvents.sort((left, right) => left.start - right.start);
+    this.resources = new ResourceBag(options.diagnostics);
+
+    const doc = options.host.ownerDocument;
+    const root = doc.createElement("div");
+    root.className = "fastviz-pipeline-timeline";
+    const header = doc.createElement("div");
+    header.className = "fastviz-pipeline-timeline-header";
+    const title = doc.createElement("span");
+    title.className = "fastviz-pipeline-section-label";
+    title.textContent = "调度时间轴";
+    const dependencyButton = doc.createElement("button");
+    dependencyButton.type = "button";
+    dependencyButton.className = "fastviz-tool-button fastviz-pipeline-dependency-toggle";
+    dependencyButton.textContent = "依赖线：关";
+    dependencyButton.setAttribute("aria-pressed", "false");
+    this.dependencyButton = dependencyButton;
+    header.append(title, dependencyButton);
+
+    const wrapper = doc.createElement("div");
+    wrapper.className = "fastviz-pipeline-timeline-canvas-wrap";
+    const base = doc.createElement("canvas");
+    base.className = "fastviz-pipeline-timeline-base";
+    base.setAttribute("aria-hidden", "true");
+    const overlay = doc.createElement("canvas");
+    overlay.className = "fastviz-pipeline-timeline-overlay";
+    overlay.setAttribute("role", "img");
+    overlay.setAttribute("aria-label", "流水线事件时间轴；点击事件可跳转，点击后可滚轮缩放，双击重置");
+    const tooltip = doc.createElement("div");
+    tooltip.className = "fastviz-pipeline-tooltip";
+    tooltip.hidden = true;
+    wrapper.append(base, overlay, tooltip);
+    this.wrapper = wrapper;
+    this.baseCanvas = base;
+    this.overlayCanvas = overlay;
+    this.tooltip = tooltip;
+    root.append(header, wrapper);
+    options.host.replaceChildren(root);
+
+    this.registerEvents();
+    this.resources.add(options.store.subscribe((state, previous) => {
+      this.state = state;
+      if (state.focus !== previous.focus) this.baseDirty = true;
+      if (state.time !== previous.time || state.selectedEventId !== previous.selectedEventId || state.hoverEventId !== previous.hoverEventId) this.overlayDirty = true;
+      if (this.baseDirty || this.overlayDirty) options.scheduler.request(this);
+    }));
+    this.resources.add(options.theme.subscribe((theme) => {
+      this.themeInfo = theme;
+      this.baseDirty = true;
+      this.overlayDirty = true;
+      options.scheduler.request(this);
+    }));
+    const win = doc.defaultView;
+    if (win !== null) {
+      const Observer = ownerResizeObserver(win);
+      if (Observer !== null) {
+        const observer = new Observer(() => this.resize());
+        observer.observe(options.host);
+        this.resources.observe(observer);
+      }
+    }
+    this.resize();
+  }
+
+  renderFrame(): void {
+    if (this.disposed) return;
+    if (this.baseDirty) {
+      this.baseDirty = false;
+      this.drawBase();
+    }
+    if (this.overlayDirty) {
+      this.overlayDirty = false;
+      this.drawOverlay();
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.options.scheduler.cancel(this);
+    this.resources.dispose();
+    this.wrapper.parentElement?.remove();
+    this.eventById.clear();
+  }
+
+  private registerEvents(): void {
+    this.resources.listen(this.dependencyButton, "click", () => {
+      this.options.pause();
+      this.dependencyLines = !this.dependencyLines;
+      this.dependencyButton.textContent = `依赖线：${this.dependencyLines ? "开" : "关"}`;
+      this.dependencyButton.setAttribute("aria-pressed", String(this.dependencyLines));
+      this.baseDirty = true;
+      this.options.scheduler.request(this);
+    });
+    this.resources.listen(this.overlayCanvas, "click", () => { this.zoomEnabled = true; });
+    this.resources.listen(this.overlayCanvas, "dblclick", ((event: MouseEvent) => {
+      event.preventDefault();
+      this.zoomEnabled = false;
+      this.viewStart = 0;
+      this.viewEnd = Math.max(this.options.totalTime, Number.EPSILON);
+      this.baseDirty = true;
+      this.overlayDirty = true;
+      this.options.scheduler.request(this);
+    }) as EventListener);
+    this.resources.listen(this.overlayCanvas, "wheel", ((event: WheelEvent) => {
+      if (!this.zoomEnabled) return;
+      event.preventDefault();
+      this.options.pause();
+      this.zoomAt(event.clientX, event.deltaY < 0 ? 1 / 1.2 : 1.2);
+    }) as EventListener, { passive: false });
+    this.resources.listen(this.overlayCanvas, "pointerdown", ((event: PointerEvent) => {
+      if (event.button !== 0) return;
+      this.options.pause();
+      this.zoomEnabled = true;
+      const point = this.canvasPoint(event.clientX, event.clientY);
+      this.dragging = {
+        pointerId: event.pointerId,
+        startX: point.x,
+        moved: false,
+        startRange: [this.viewStart, this.viewEnd],
+      };
+      this.overlayCanvas.setPointerCapture(event.pointerId);
+    }) as EventListener);
+    this.resources.listen(this.overlayCanvas, "pointermove", ((event: PointerEvent) => this.onPointerMove(event)) as EventListener);
+    this.resources.listen(this.overlayCanvas, "pointerup", ((event: PointerEvent) => this.onPointerUp(event)) as EventListener);
+    this.resources.listen(this.overlayCanvas, "pointercancel", (() => { this.dragging = null; }) as EventListener);
+    this.resources.listen(this.overlayCanvas, "pointerleave", (() => {
+      if (this.dragging !== null) return;
+      this.hideTooltip();
+      if (this.state.hoverEventId !== null) this.options.store.set({ hoverEventId: null });
+    }) as EventListener);
+  }
+
+  private resize(): void {
+    if (this.disposed) return;
+    const width = Math.max(320, this.options.host.clientWidth || 640);
+    const height = TOP + this.data.topology.stages * (LANE_HEIGHT + LANE_GAP) + AXIS_HEIGHT + 8;
+    const dpr = Math.min(this.options.host.ownerDocument.defaultView?.devicePixelRatio || 1, 2);
+    this.size = { width, height, dpr };
+    this.wrapper.style.height = `${height}px`;
+    for (const canvas of [this.baseCanvas, this.overlayCanvas]) {
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+      const context = canvas.getContext("2d");
+      context?.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    this.baseDirty = true;
+    this.overlayDirty = true;
+    this.options.scheduler.request(this);
+  }
+
+  private drawBase(): void {
+    const context = this.baseCanvas.getContext("2d");
+    if (context === null) return;
+    context.clearRect(0, 0, this.size.width, this.size.height);
+    context.font = `12px ${this.themeInfo.fontFamily || "sans-serif"}`;
+    context.textBaseline = "middle";
+    context.lineWidth = 1;
+    const plotWidth = this.plotWidth();
+    const labels = this.data.topology.stageLabels;
+
+    for (let stage = 1; stage <= this.data.topology.stages; stage += 1) {
+      const y = this.laneY(stage);
+      context.fillStyle = this.themeInfo.mutedColor;
+      context.textAlign = "right";
+      context.fillText(labels?.[stage - 1] ?? `Stage ${stage}`, LEFT - 10, y + LANE_HEIGHT / 2);
+      context.fillStyle = this.themeInfo.backgroundColor;
+      context.fillRect(LEFT, y, plotWidth, LANE_HEIGHT);
+      context.strokeStyle = this.themeInfo.gridColor;
+      context.strokeRect(LEFT, y, plotWidth, LANE_HEIGHT);
+    }
+
+    const visibleStart = this.viewStart;
+    const visibleEnd = this.viewEnd;
+    const focused = new Set(this.state.focus);
+    if (this.dependencyLines) this.drawDependencies(context, visibleStart, visibleEnd);
+    for (const event of this.data.schedule.events) {
+      if (event.start + event.duration < visibleStart || event.start > visibleEnd) continue;
+      const x = this.timeToX(event.start);
+      const endX = this.timeToX(event.start + event.duration);
+      const width = Math.max(1, endX - x);
+      const y = this.laneY(event.stage) + 3;
+      context.globalAlpha = focused.size > 0 && !focused.has(event.id) ? 0.35 : 1;
+      context.fillStyle = this.palette.colorByKind.get(event.kind) ?? "#4C78A8";
+      context.fillRect(x, y, width, LANE_HEIGHT - 6);
+      if (width > 16) {
+        context.fillStyle = "#ffffff";
+        context.textAlign = "center";
+        context.fillText(String(event.batch), x + width / 2, y + (LANE_HEIGHT - 6) / 2, Math.max(0, width - 2));
+      }
+    }
+    context.globalAlpha = 1;
+
+    const ticks = niceTicks(visibleStart, visibleEnd, 5);
+    const axisY = TOP + this.data.topology.stages * (LANE_HEIGHT + LANE_GAP) + 1;
+    context.strokeStyle = this.themeInfo.gridColor;
+    context.fillStyle = this.themeInfo.mutedColor;
+    context.textAlign = "center";
+    context.textBaseline = "top";
+    for (const tick of ticks.ticks) {
+      const x = this.timeToX(tick);
+      context.beginPath();
+      context.moveTo(x, TOP);
+      context.lineTo(x, axisY);
+      context.stroke();
+      context.fillText(formatTick(tick, ticks.step), x, axisY + 4);
+    }
+    context.textAlign = "right";
+    context.fillText(this.data.schedule.timeUnit, this.size.width - 4, axisY + 4);
+  }
+
+  private drawDependencies(context: CanvasRenderingContext2D, visibleStart: number, visibleEnd: number): void {
+    context.save();
+    context.strokeStyle = this.themeInfo.mutedColor;
+    context.globalAlpha = 0.62;
+    context.lineWidth = 1;
+    for (const event of this.data.schedule.events) {
+      for (const dependencyId of event.dependsOn ?? []) {
+        const dependency = this.eventById.get(dependencyId);
+        if (dependency === undefined) continue;
+        const fromTime = dependency.start + dependency.duration;
+        const toTime = event.start;
+        if (fromTime < visibleStart && toTime < visibleStart) continue;
+        if (fromTime > visibleEnd && toTime > visibleEnd) continue;
+        const x1 = this.timeToX(fromTime);
+        const x2 = this.timeToX(toTime);
+        const y1 = this.laneY(dependency.stage) + LANE_HEIGHT / 2;
+        const y2 = this.laneY(event.stage) + LANE_HEIGHT / 2;
+        const bend = Math.max(12, Math.abs(x2 - x1) * 0.4);
+        context.beginPath();
+        context.moveTo(x1, y1);
+        context.bezierCurveTo(x1 + bend, y1, x2 - bend, y2, x2, y2);
+        context.stroke();
+      }
+    }
+    context.restore();
+  }
+
+  private drawOverlay(): void {
+    const context = this.overlayCanvas.getContext("2d");
+    if (context === null) return;
+    context.clearRect(0, 0, this.size.width, this.size.height);
+    const cursorX = this.timeToX(this.state.time);
+    if (cursorX >= LEFT && cursorX <= this.size.width - RIGHT) {
+      context.strokeStyle = this.themeInfo.accentColor;
+      context.lineWidth = 2;
+      context.beginPath();
+      context.moveTo(cursorX, TOP);
+      context.lineTo(cursorX, this.size.height - AXIS_HEIGHT - 4);
+      context.stroke();
+    }
+    const ids = [this.state.selectedEventId, this.state.hoverEventId].filter((value): value is string => value !== null);
+    const drawn = new Set<string>();
+    for (const id of ids) {
+      if (drawn.has(id)) continue;
+      drawn.add(id);
+      const event = this.eventById.get(id);
+      if (event === undefined) continue;
+      const x = this.timeToX(event.start);
+      const width = Math.max(1, this.timeToX(event.start + event.duration) - x);
+      const y = this.laneY(event.stage) + 2;
+      context.strokeStyle = id === this.state.hoverEventId ? this.themeInfo.textColor : this.themeInfo.accentColor;
+      context.lineWidth = id === this.state.hoverEventId ? 1.5 : 2.5;
+      context.strokeRect(x, y, width, LANE_HEIGHT - 4);
+    }
+  }
+
+  private onPointerMove(event: PointerEvent): void {
+    const point = this.canvasPoint(event.clientX, event.clientY);
+    if (this.dragging !== null && this.dragging.pointerId === event.pointerId) {
+      const distance = point.x - this.dragging.startX;
+      if (Math.abs(distance) > 4) {
+        this.dragging.moved = true;
+        const duration = this.dragging.startRange[1] - this.dragging.startRange[0];
+        const shift = -distance / this.plotWidth() * duration;
+        this.setViewStart(this.dragging.startRange[0] + shift);
+      }
+      return;
+    }
+    const hit = this.hitTest(point.x, point.y);
+    const id = hit?.event.id ?? null;
+    if (id !== this.state.hoverEventId) this.options.store.set({ hoverEventId: id });
+    if (hit === undefined) this.hideTooltip();
+    else this.showTooltip(hit.event, point.x, point.y);
+  }
+
+  private onPointerUp(event: PointerEvent): void {
+    const drag = this.dragging;
+    if (drag === null || drag.pointerId !== event.pointerId) return;
+    this.dragging = null;
+    if (drag.moved) {
+      this.baseDirty = true;
+      this.overlayDirty = true;
+      this.options.scheduler.request(this);
+      return;
+    }
+    const point = this.canvasPoint(event.clientX, event.clientY);
+    const hit = this.hitTest(point.x, point.y);
+    if (hit !== undefined) {
+      this.options.pause();
+      this.options.seek(hit.event.start);
+      this.options.store.set({ selectedEventId: hit.event.id, hoverEventId: hit.event.id });
+      this.showTooltip(hit.event, point.x, point.y);
+    } else if (point.x >= LEFT && point.x <= this.size.width - RIGHT) {
+      this.options.pause();
+      this.options.seek(this.xToTime(point.x));
+      this.options.store.set({ selectedEventId: null });
+    }
+  }
+
+  private hitTest(x: number, y: number): Hit | undefined {
+    if (x < LEFT || x > this.size.width - RIGHT || y < TOP) return undefined;
+    const stage = Math.floor((y - TOP) / (LANE_HEIGHT + LANE_GAP)) + 1;
+    const laneOffset = (y - TOP) % (LANE_HEIGHT + LANE_GAP);
+    if (stage < 1 || stage > this.data.topology.stages || laneOffset > LANE_HEIGHT) return undefined;
+    const events = this.eventsByStage[stage - 1] ?? [];
+    const time = this.xToTime(x);
+    let low = 0;
+    let high = events.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      const item = events[middle];
+      if (item !== undefined && item.start <= time) low = middle + 1;
+      else high = middle;
+    }
+    for (let index = low - 1; index >= 0; index -= 1) {
+      const item = events[index];
+      if (item !== undefined && item.start <= time && time < item.start + item.duration) return { event: item };
+    }
+    return undefined;
+  }
+
+  private zoomAt(clientX: number, factor: number): void {
+    const point = this.canvasPoint(clientX, 0);
+    const oldDuration = this.viewEnd - this.viewStart;
+    const minDuration = Math.max(this.options.totalTime / 1000, 0.001);
+    const newDuration = Math.min(Math.max(oldDuration * factor, minDuration), Math.max(this.options.totalTime, Number.EPSILON));
+    const anchor = this.xToTime(point.x);
+    const ratio = Math.min(1, Math.max(0, (point.x - LEFT) / this.plotWidth()));
+    const start = anchor - ratio * newDuration;
+    const boundedStart = Math.min(Math.max(0, this.options.totalTime - newDuration), Math.max(0, start));
+    this.viewStart = boundedStart;
+    this.viewEnd = boundedStart + newDuration;
+    this.baseDirty = true;
+    this.overlayDirty = true;
+    this.options.scheduler.request(this);
+  }
+
+  private setViewStart(start: number): void {
+    const duration = this.viewEnd - this.viewStart;
+    const maxStart = Math.max(0, this.options.totalTime - duration);
+    this.viewStart = Math.min(maxStart, Math.max(0, start));
+    this.viewEnd = this.viewStart + duration;
+    this.baseDirty = true;
+    this.overlayDirty = true;
+    this.options.scheduler.request(this);
+  }
+
+  private showTooltip(event: PipelineEvent, x: number, y: number): void {
+    const label = this.palette.labelByKind.get(event.kind) ?? event.kind;
+    const name = event.label === undefined ? "" : ` · ${event.label}`;
+    this.tooltip.textContent = `${event.id}${name} · ${label} · batch ${event.batch} · start ${formatTime(event.start, this.data.schedule.timeUnit)} · duration ${formatTime(event.duration, this.data.schedule.timeUnit)}`;
+    this.tooltip.hidden = false;
+    const left = Math.max(4, Math.min(this.size.width - this.tooltip.offsetWidth - 4, x + 12));
+    const top = Math.max(4, Math.min(this.size.height - this.tooltip.offsetHeight - 4, y + 12));
+    this.tooltip.style.left = `${left}px`;
+    this.tooltip.style.top = `${top}px`;
+  }
+
+  private hideTooltip(): void {
+    this.tooltip.hidden = true;
+  }
+
+  private canvasPoint(clientX: number, clientY: number): { x: number; y: number } {
+    const rect = this.overlayCanvas.getBoundingClientRect();
+    return { x: clientX - rect.left, y: clientY - rect.top };
+  }
+
+  private timeToX(time: number): number {
+    return LEFT + ((time - this.viewStart) / (this.viewEnd - this.viewStart)) * this.plotWidth();
+  }
+
+  private xToTime(x: number): number {
+    return this.viewStart + ((x - LEFT) / this.plotWidth()) * (this.viewEnd - this.viewStart);
+  }
+
+  private laneY(stage: number): number {
+    return TOP + (stage - 1) * (LANE_HEIGHT + LANE_GAP);
+  }
+
+  private plotWidth(): number {
+    return Math.max(1, this.size.width - LEFT - RIGHT);
+  }
+}
+

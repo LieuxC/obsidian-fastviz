@@ -1,0 +1,28 @@
+<!doctype html>
+<html>
+<head>
+  <style>body{margin:0;background:var(--fv-bg);color:var(--fv-text)}canvas{display:block;width:100%;height:360px}#mode-check{position:fixed;z-index:2;top:8px;left:8px}#mode-result{position:fixed;z-index:2;top:8px;left:130px;background:var(--fv-bg)}</style>
+  <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
+</head>
+<body>
+<button id="mode-check">检查兼容模式</button><span id="mode-result"></span>
+<script>document.getElementById("mode-check").addEventListener("click",function(){document.getElementById("mode-result").textContent=document.compatMode})</script>
+<script type="module">
+import * as THREE from "three";
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, 360);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, innerWidth / 360, 0.1, 100);
+camera.position.z = 3;
+const cube = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshNormalMaterial());
+scene.add(cube);
+(function animate() {
+  cube.rotation.x += 0.01;
+  cube.rotation.y += 0.013;
+  renderer.render(scene, camera);
+  requestAnimationFrame(animate);
+})();
+</script>
+</body>
+</html>

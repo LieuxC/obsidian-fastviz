@@ -1,0 +1,137 @@
+import { describe, expect, it } from "vitest";
+import { FastVizError } from "../../src/core/errors";
+import { detectForm } from "../../src/core/config/detect";
+import { parsePlot3D } from "../../src/core/config/plot3dConfig";
+import { parsePlot2D } from "../../src/core/config/plot2dConfig";
+import { plot3dToYamlObject } from "../../src/core/config/serialize";
+
+function parseYamlStub(expected: unknown): (text: string) => unknown {
+  return () => expected;
+}
+
+function expectConfigError(source: string, yaml: unknown, code: FastVizError["code"]): FastVizError {
+  try {
+    parsePlot3D(source, parseYamlStub(yaml));
+  } catch (error) {
+    expect(error).toBeInstanceOf(FastVizError);
+    const fastVizError = error as FastVizError;
+    expect(fastVizError.code).toBe(code);
+    return fastVizError;
+  }
+  throw new Error(`Expected ${code}`);
+}
+
+describe("plot3d config", () => {
+  it("detects L1 and L2 while ignoring blank and comment lines", () => {
+    expect(detectForm("# comment\n\n sin(x) \n%% more comments\n")).toEqual({ form: "L1", lines: ["sin(x)"] });
+    expect(detectForm("# title\nz: x+y\n")).toEqual({ form: "L2", text: "z: x+y" });
+    expect(detectForm("z: x\nparams:\n  a:\n    min: 0")).toEqual({
+      form: "L2",
+      text: "z: x\nparams:\n  a:\n    min: 0",
+    });
+  });
+
+  it("parses L1 expressions and applies defaults", () => {
+    const result = parsePlot3D("sin(x)*cos(y)", parseYamlStub(null));
+    expect(result.spec.surfaces).toEqual([{ type: "explicit", z: "sin(x)*cos(y)" }]);
+    expect(result.spec.x).toEqual({ min: -5, max: 5 });
+    expect(result.spec.y).toEqual({ min: -5, max: 5 });
+    expect(result.surfaces).toHaveLength(1);
+    expect(result.surfaces[0]?.type).toBe("explicit");
+  });
+
+  it("strips a z assignment and accepts multiple L1 expressions", () => {
+    const assigned = parsePlot3D("z = x^2 + y^2", parseYamlStub(null));
+    expect(assigned.spec.surfaces[0]).toEqual({ type: "explicit", z: "x^2 + y^2" });
+    const multiple = parsePlot3D("x+y\nx-y", parseYamlStub(null));
+    expect(multiple.spec.surfaces).toHaveLength(2);
+  });
+
+  it("parses L2 ranges and parameter shorthand", () => {
+    const result = parsePlot3D("z: x*a\nx: [-pi, pi]\nparams: {}", parseYamlStub({
+      z: "x*a",
+      x: ["-pi", "pi"],
+      params: { a: [0, 2, 1] },
+    }));
+    expect(result.spec.x.min).toBe(-Math.PI);
+    expect(result.spec.params[0]).toEqual({ name: "a", min: 0, max: 2, value: 1, step: 0.02 });
+    expect(result.paramNames).toEqual(["a"]);
+  });
+
+  it("compiles explicit and parametric surfaces immediately", () => {
+    const result = parsePlot3D("z: [x, y]\nparametric:\n  x: u\n  y: v\n  z: u+v\n  u: [0, 1]\n  v: [0, 2]", parseYamlStub({
+      z: ["x", "y"],
+      parametric: { x: "u", y: "v", z: "u+v", u: [0, 1], v: [0, 2] },
+    }));
+    expect(result.surfaces).toHaveLength(3);
+    expect(result.surfaces[2]?.type).toBe("parametric");
+  });
+
+  it("rejects unknown keys, reserved parameter names, invalid ranges, and limits", () => {
+    expectConfigError("z: x", { z: "x", colour: "red" }, "CONFIG_UNKNOWN_KEY");
+    expectConfigError("z: x", { z: "x", params: { x: [0, 1, 0] } }, "CONFIG_INVALID");
+    expectConfigError("z: x", { z: "x", resolution: 1000 }, "CONFIG_LIMIT");
+    expectConfigError("z: x", { z: "x", x: [3, 1] }, "CONFIG_INVALID");
+  });
+
+  it("adds the surface index to expression errors", () => {
+    const error = expectConfigError("z: x*b", { z: "x*b" }, "EXPR_UNKNOWN_SYMBOL");
+    expect(error.message).toContain("第 1 个曲面");
+  });
+
+  it("preserves raw ranges and serializes defaults as expressions only", () => {
+    const result = parsePlot3D("z: x^2\nx: [-pi, pi]", parseYamlStub({ z: "x^2", x: ["-pi", "pi"] }));
+    expect(Object.keys(result.spec)).not.toContain("rawRanges");
+    expect(plot3dToYamlObject({
+      ...parsePlot3D("x^2", parseYamlStub(null)).spec,
+      rawRanges: undefined,
+    })).toEqual({ z: "x^2" });
+    expect(plot3dToYamlObject(result.spec)).toEqual({ z: "x^2", x: ["-pi", "pi"] });
+  });
+});
+
+describe("plot2d config", () => {
+  it("parses L1 functions and the default view", () => {
+    const result = parsePlot2D("y = sin(x)\ncos(x)", parseYamlStub(null));
+    expect(result.spec.curves).toEqual([
+      { type: "function", y: "sin(x)" },
+      { type: "function", y: "cos(x)" },
+    ]);
+    expect(result.spec.x).toEqual({ min: -10, max: 10 });
+    expect(result.spec.y).toBeNull();
+    expect(result.spec.height).toBe(320);
+    expect(result.curves).toHaveLength(2);
+  });
+
+  it("parses L2 ranges, parameter values, and a parametric curve", () => {
+    const result = parsePlot2D(
+      "y: [a*sin(x), cos(x)]\nparametric:\n  x: sin(3*t)\n  y: sin(2*t)\n  t: [-pi, pi]",
+      parseYamlStub({
+        y: ["a*sin(x)", "cos(x)"],
+        parametric: { x: "sin(3*t)", y: "sin(2*t)", t: ["-pi", "pi"] },
+        x: ["-pi", "pi"],
+        yRange: [-2, 2],
+        params: { a: [0, 2, 1] },
+        height: 400,
+        title: "示例",
+      }),
+    );
+    expect(result.spec.x.min).toBe(-Math.PI);
+    expect(result.spec.y).toEqual({ min: -2, max: 2 });
+    expect(result.spec.params[0]).toEqual({ name: "a", min: 0, max: 2, value: 1, step: 0.02 });
+    expect(result.spec.curves).toHaveLength(3);
+    expect(result.curves[0]?.type).toBe("function");
+    expect(result.curves[2]).toMatchObject({ type: "parametric", t: { min: -Math.PI, max: Math.PI } });
+    expect(result.spec.height).toBe(400);
+    expect(result.spec.title).toBe("示例");
+  });
+
+  it("rejects unknown keys, invalid parameters, and undeclared symbols", () => {
+    expect(() => parsePlot2D("y: x", parseYamlStub({ y: "x", colour: "red" })))
+      .toThrowError(expect.objectContaining({ code: "CONFIG_UNKNOWN_KEY" }));
+    expect(() => parsePlot2D("y: x", parseYamlStub({ y: "x", params: { x: [0, 1, 0] } })))
+      .toThrowError(expect.objectContaining({ code: "CONFIG_INVALID" }));
+    expect(() => parsePlot2D("y: a*x", parseYamlStub({ y: "a*x" })))
+      .toThrowError(expect.objectContaining({ code: "EXPR_UNKNOWN_SYMBOL", message: expect.stringContaining("第 1 条曲线") }));
+  });
+});

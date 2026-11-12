@@ -1,0 +1,165 @@
+import { describe, expect, it } from "vitest";
+import { FastVizError } from "../../src/core/errors";
+import { compileExpression } from "../../src/core/expr";
+import { autoRange, finalizeSurfaces } from "../../src/core/sampling/autoRange";
+import { sampleFunction2D } from "../../src/core/sampling/curve2d";
+import { sampleExplicit, sampleParametric } from "../../src/core/sampling/surface";
+
+describe("3D surface sampling", () => {
+  it("samples a finite explicit surface into a (resolution + 1) grid", () => {
+    const expr = compileExpression("sin(x)*cos(y)", ["x", "y"]);
+    const raw = sampleExplicit(expr, { min: -5, max: 5 }, { min: -5, max: 5 }, 10, []);
+    expect(raw.nu).toBe(11);
+    expect(raw.nv).toBe(11);
+    expect(raw.positions.length).toBe(11 * 11 * 3);
+    expect(raw.valid.every((value) => value === 1)).toBe(true);
+  });
+
+  it("clips spikes while retaining ordinary values", () => {
+    const expr = compileExpression("1/(x^2+y^2)", ["x", "y"]);
+    const raw = sampleExplicit(expr, { min: -1, max: 1 }, { min: -1, max: 1 }, 20, []);
+    const [surface] = finalizeSurfaces([raw], null);
+    expect(surface).toBeDefined();
+    if (surface === undefined) throw new Error("Expected finalized surface");
+
+    const center = 10 * raw.nu + 10;
+    const nearCenter = 10 * raw.nu + 11;
+    expect(surface.valid[center]).toBe(0);
+    expect(surface.valid[nearCenter]).toBe(0);
+    expect(surface.valid.some((value) => value === 1)).toBe(true);
+    expect(surface.zRange.min).toBeLessThan(surface.zRange.max);
+  });
+
+  it("samples parametric surfaces and marks any non-finite coordinate invalid", () => {
+    const x = compileExpression("u", ["u", "v"]);
+    const y = compileExpression("v", ["u", "v"]);
+    const z = compileExpression("1/(u^2+v^2)", ["u", "v"]);
+    const raw = sampleParametric(
+      x,
+      y,
+      z,
+      { min: -1, max: 1 },
+      { min: -1, max: 1 },
+      10,
+      [],
+    );
+    expect(raw.positions.length).toBe(11 * 11 * 3);
+    expect(raw.valid[5 * 11 + 5]).toBe(0);
+    expect(raw.valid.some((value) => value === 1)).toBe(true);
+  });
+
+  it("rejects resolution above the hard limit", () => {
+    const expr = compileExpression("x+y", ["x", "y"]);
+    expect(() => sampleExplicit(expr, { min: -1, max: 1 }, { min: -1, max: 1 }, 201, []))
+      .toThrowError(expect.objectContaining({ code: "CONFIG_LIMIT" }));
+  });
+
+  it("uses a shared fixed z range and computes bounds from valid vertices", () => {
+    const first = sampleExplicit(
+      compileExpression("x+y", ["x", "y"]),
+      { min: -1, max: 1 },
+      { min: -1, max: 1 },
+      10,
+      [],
+    );
+    const second = sampleExplicit(
+      compileExpression("x-y", ["x", "y"]),
+      { min: -1, max: 1 },
+      { min: -1, max: 1 },
+      10,
+      [],
+    );
+    const finalized = finalizeSurfaces([first, second], { min: -3, max: 3 });
+    expect(finalized[0]?.zRange).toEqual({ min: -3, max: 3 });
+    expect(finalized[1]?.zRange).toEqual({ min: -3, max: 3 });
+    expect(finalized[0]?.bounds.x).toEqual({ min: -1, max: 1 });
+    expect(finalized[0]?.bounds.y).toEqual({ min: -1, max: 1 });
+    expect(first.valid.every((value) => value === 1)).toBe(true);
+  });
+});
+
+describe("automatic value range", () => {
+  it("expands a constant range by one on each side", () => {
+    expect(autoRange([5, 5, 5], null)).toEqual({ min: 4, max: 6 });
+  });
+
+  it("falls back when there are no valid finite values", () => {
+    expect(autoRange([], null)).toEqual({ min: -1, max: 1 });
+    expect(autoRange([1, Number.NaN, 3], [0, 1, 0])).toEqual({ min: -1, max: 1 });
+  });
+
+  it("filters masks and non-finite values before percentile padding", () => {
+    expect(autoRange([0, 10, 20, Number.POSITIVE_INFINITY], [1, 0, 1, 1], 0, 1))
+      .toEqual({ min: -1, max: 21 });
+  });
+
+  it("rejects invalid percentile arguments", () => {
+    expect(() => autoRange([1], null, 0.9, 0.1)).toThrowError(
+      expect.objectContaining({ code: "CONFIG_INVALID" } satisfies Partial<FastVizError>),
+    );
+  });
+});
+
+describe("2D function sampling", () => {
+  it("approaches the square-root domain boundary without sampling negative x values", () => {
+    const curve = sampleFunction2D(
+      compileExpression("sqrt(x)", ["x"]),
+      { min: -1, max: 1 },
+      [],
+      null,
+    );
+    const finiteX = Array.from({ length: curve.points.length / 2 }, (_, index) => ({
+      x: curve.points[index * 2],
+      y: curve.points[index * 2 + 1],
+    })).filter((point) => Number.isFinite(point.y)).map((point) => point.x ?? Number.NaN);
+    expect(finiteX.every((value) => value >= -1e-3)).toBe(true);
+    expect(finiteX.some((value) => value < 0.01)).toBe(true);
+  });
+
+  it("inserts separate breaks at tangent asymptotes", () => {
+    const curve = sampleFunction2D(
+      compileExpression("tan(x)", ["x"]),
+      { min: -Math.PI, max: Math.PI },
+      [],
+      null,
+    );
+    const breakXs: number[] = [];
+    for (let index = 0; index < curve.points.length; index += 2) {
+      if (Number.isNaN(curve.points[index + 1])) {
+        const value = curve.points[index];
+        if (value !== undefined) breakXs.push(value);
+      }
+    }
+    expect(breakXs.some((value) => Math.abs(value - Math.PI / 2) < 0.05)).toBe(true);
+    expect(breakXs.some((value) => Math.abs(value + Math.PI / 2) < 0.05)).toBe(true);
+  });
+
+  it("breaks the reciprocal curve at zero instead of connecting opposite infinities", () => {
+    const curve = sampleFunction2D(
+      compileExpression("1/x", ["x"]),
+      { min: -1, max: 1 },
+      [],
+      null,
+    );
+    let hasBreakNearZero = false;
+    let connectsOppositeBranches = false;
+    let previous: { x: number; y: number } | null = null;
+    for (let index = 0; index < curve.points.length; index += 2) {
+      const x = curve.points[index];
+      const y = curve.points[index + 1];
+      if (x === undefined || y === undefined) continue;
+      if (Number.isNaN(y)) {
+        if (Math.abs(x) < 0.05) hasBreakNearZero = true;
+        previous = null;
+        continue;
+      }
+      if (previous !== null && Math.abs(x) < 0.05 && Math.abs(previous.x) < 0.05
+        && Math.abs(y) > 10 && Math.abs(previous.y) > 10 && Math.sign(y) !== Math.sign(previous.y)) {
+        connectsOppositeBranches = true;
+      }
+      previous = { x, y };
+    }
+    expect(hasBreakNearZero).toBe(true);
+    expect(connectsOppositeBranches).toBe(false);
+  });
+});

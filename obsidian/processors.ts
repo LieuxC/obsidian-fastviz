@@ -1,0 +1,47 @@
+import { parseYaml, type Plugin } from "obsidian";
+import type { Services } from "../src/main";
+import { Plot2DChild } from "./plot2dChild";
+import { PlotChild } from "./plotChild";
+import { SandboxChild } from "./sandboxChild";
+import { TemplateChild } from "./templateChild";
+
+export function registerProcessors(plugin: Plugin, services: Services): void {
+  plugin.registerMarkdownCodeBlockProcessor("plot", (source, element, context) => {
+    context.addChild(new Plot2DChild(element, {
+      source,
+      sourcePath: context.sourcePath,
+      app: plugin.app,
+      getSectionInfo: () => context.getSectionInfo(element),
+      parseYaml,
+      services,
+    }));
+  });
+  plugin.registerMarkdownCodeBlockProcessor("plot3d", (source, element, context) => {
+    context.addChild(new PlotChild(element, {
+      source,
+      sourcePath: context.sourcePath,
+      app: plugin.app,
+      getSectionInfo: () => context.getSectionInfo(element),
+      parseYaml,
+      services,
+    }));
+  });
+  plugin.registerMarkdownCodeBlockProcessor("fastviz-html", (source, element, context) => {
+    context.addChild(new SandboxChild(element, {
+      source,
+      sourcePath: context.sourcePath,
+      app: plugin.app,
+      parseYaml,
+      services,
+    }));
+  });
+  plugin.registerMarkdownCodeBlockProcessor("fastviz", (source, element, context) => {
+    context.addChild(new TemplateChild(element, {
+      source,
+      sourcePath: context.sourcePath,
+      app: plugin.app,
+      parseYaml,
+      services,
+    }));
+  });
+}

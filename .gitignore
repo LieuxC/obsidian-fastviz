@@ -1,0 +1,8 @@
+node_modules/
+/main.js
+/coverage/
+/test-vault/.obsidian/plugins/fastviz/main.js
+.DS_Store
+/test-vault/.obsidian/
+/test-vault/*.pdf
+/test-vault/*-fastviz-*.png

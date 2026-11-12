@@ -1,0 +1,32 @@
+{
+  "name": "obsidian-fastviz",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Interactive scientific visualization and technical teaching in Obsidian.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LieuxC/obsidian-fastviz.git"
+  },
+  "homepage": "https://github.com/LieuxC/obsidian-fastviz#readme",
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "tsc --noEmit && node esbuild.config.mjs production",
+    "test": "vitest run",
+    "lint": "eslint src obsidian --ext .ts"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "0.187.0",
+    "@typescript-eslint/eslint-plugin": "8.72.2",
+    "@typescript-eslint/parser": "8.72.2",
+    "builtin-modules": "5.5.0",
+    "esbuild": "0.28.2",
+    "eslint": "10.14.0",
+    "obsidian": "1.14.4",
+    "typescript": "6.0.3",
+    "vitest": "5.1.0"
+  }
+}
