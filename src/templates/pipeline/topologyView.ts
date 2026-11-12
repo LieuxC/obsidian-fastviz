@@ -2,7 +2,7 @@ import type { PipelineState, PipelineData, PipelineEvent } from "./schema";
 import type { Store } from "../../core/state/store";
 import { ResourceBag } from "../../core/runtime/resourceBag";
 import type { FrameScheduler } from "../../core/runtime/frameScheduler";
-import type { ThemeWatcher } from "../../../obsidian/themeWatcher";
+import type { ThemeInfo, ThemeSource } from "../../core/types";
 import type { Diagnostics } from "../../core/runtime/diagnostics";
 import { createPipelineLayout, type DeviceGlyph, type PipelineLayout, type Point } from "./isoLayout";
 import { createPipelinePalette } from "./palette";
@@ -30,7 +30,7 @@ export interface TopologyViewOptions {
   data: PipelineData;
   store: Store<PipelineState>;
   scheduler: FrameScheduler;
-  theme: ThemeWatcher;
+  theme: ThemeSource;
   diagnostics: Diagnostics;
 }
 
@@ -47,7 +47,7 @@ export class TopologyView {
   private readonly eventsByStage: PipelineEvent[][];
   private readonly eventById = new Map<string, PipelineEvent>();
   private state: PipelineState;
-  private themeInfo: import("../../core/types").ThemeInfo;
+  private themeInfo: ThemeInfo;
   private lastFocusSignature: string | null = null;
   private lastAccentColor: string | null = null;
   private disposed = false;
@@ -243,4 +243,3 @@ export class TopologyView {
     }
   }
 }
-

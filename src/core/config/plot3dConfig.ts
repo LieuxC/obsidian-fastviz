@@ -1,7 +1,18 @@
 import { FastVizError } from "../errors";
 import { compileExpression, evaluateConstant, type CompiledExpression } from "../expr";
 import { CONSTANTS, FUNCTIONS } from "../expr/functions";
-import type { Colormap, ParamSpec, Plot3DSpec, Range, Surface3D, View3D } from "../types";
+import {
+  COLORMAPS,
+  PLOT_STYLES,
+  STYLE_DEFAULT_COLORMAP,
+  type Colormap,
+  type ParamSpec,
+  type Plot3DSpec,
+  type PlotStyle,
+  type Range,
+  type Surface3D,
+  type View3D,
+} from "../types";
 import { detectForm, type SourceForm, type YamlParser } from "./detect";
 
 export type { YamlParser } from "./detect";
@@ -21,7 +32,7 @@ export interface CompiledPlot3D {
 const DEFAULT_RANGE: Range = { min: -5, max: 5 };
 const DEFAULT_VIEW: View3D = { yaw: -45, pitch: 30, distance: 2.6 };
 const DEFAULT_KEYS = [
-  "z", "parametric", "x", "y", "zRange", "params", "resolution", "colormap",
+  "z", "parametric", "x", "y", "zRange", "params", "resolution", "colormap", "style",
   "wireframe", "view", "height", "title",
 ] as const;
 
@@ -187,7 +198,7 @@ function getSurfaces(
   rawRanges: Record<string, RawRange>,
 ): Surface3D[] {
   const explicitSources: string[] = form.form === "L1"
-    ? form.lines.map((line) => line.replace(/^z\s*=\s*/, ""))
+    ? form.lines.map((line) => line.replace(/^z\s*=\s*/i, ""))
     : (() => {
       const value = yaml?.z;
       if (value === undefined) return [];
@@ -250,10 +261,20 @@ function parseL2(form: Extract<SourceForm, { form: "L2" }>, parseYaml: YamlParse
   return yaml;
 }
 
-function parseColormap(value: unknown): Colormap {
-  if (value === undefined) return "viridis";
-  if (value === "viridis" || value === "coolwarm") return value;
-  invalid("colormap 只支持 viridis 或 coolwarm。");
+function parseStyle(value: unknown): PlotStyle | null {
+  if (value === undefined) return null;
+  if (typeof value === "string" && (PLOT_STYLES as readonly string[]).includes(value)) {
+    return value as PlotStyle;
+  }
+  invalid(`style 只支持 ${PLOT_STYLES.join("、")}。`);
+}
+
+function parseColormap(value: unknown, style: PlotStyle | null): Colormap {
+  if (value === undefined) return STYLE_DEFAULT_COLORMAP[style ?? "fresh"];
+  if (typeof value === "string" && (COLORMAPS as readonly string[]).includes(value)) {
+    return value as Colormap;
+  }
+  invalid(`colormap 只支持 ${COLORMAPS.join("、")}。`);
 }
 
 export function parsePlot3D(source: string, parseYaml: YamlParser): CompiledPlot3D {
@@ -285,6 +306,8 @@ export function parsePlot3D(source: string, parseYaml: YamlParser): CompiledPlot
   if (typeof titleValue === "string" && titleValue.length > 100) {
     throw new FastVizError("CONFIG_LIMIT", "title 不能超过 100 个字符。");
   }
+  const style = parseStyle(yaml?.style);
+  const colormapExplicit = yaml?.colormap !== undefined;
 
   const spec: Plot3DSpec = {
     kind: "plot3d",
@@ -294,7 +317,8 @@ export function parsePlot3D(source: string, parseYaml: YamlParser): CompiledPlot
     z,
     params,
     resolution,
-    colormap: parseColormap(yaml?.colormap),
+    colormap: parseColormap(yaml?.colormap, style),
+    ...(style !== null ? { style } : {}),
     wireframe: wireframeValue ?? false,
     view: parseView(yaml?.view),
     height,
@@ -303,6 +327,7 @@ export function parsePlot3D(source: string, parseYaml: YamlParser): CompiledPlot
   if (Object.keys(rawRanges).length > 0) {
     Object.defineProperty(spec, "rawRanges", { value: rawRanges, enumerable: false, configurable: false });
   }
+  Object.defineProperty(spec, "colormapExplicit", { value: colormapExplicit, enumerable: false, configurable: false });
 
   const paramNames = params.map((param) => param.name);
   const compiledSurfaces: CompiledPlot3D["surfaces"] = surfaces.map((surface, index) => {

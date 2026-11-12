@@ -1,8 +1,7 @@
 import { formatTick, niceTicks } from "../../core/math";
 import { ResourceBag } from "../../core/runtime/resourceBag";
 import type { FrameScheduler } from "../../core/runtime/frameScheduler";
-import type { ThemeInfo } from "../../core/types";
-import type { ThemeWatcher } from "../../../obsidian/themeWatcher";
+import type { ThemeInfo, ThemeSource } from "../../core/types";
 import type { Diagnostics } from "../../core/runtime/diagnostics";
 import type { Store } from "../../core/state/store";
 import type { PipelineData, PipelineEvent, PipelineState } from "./schema";
@@ -14,7 +13,7 @@ interface TimelineViewOptions {
   totalTime: number;
   store: Store<PipelineState>;
   scheduler: FrameScheduler;
-  theme: ThemeWatcher;
+  theme: ThemeSource;
   diagnostics: Diagnostics;
   pause(): void;
   seek(time: number): void;
@@ -39,6 +38,23 @@ const AXIS_HEIGHT = 24;
 
 function ownerResizeObserver(win: Window): typeof ResizeObserver | null {
   return (win as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver ?? null;
+}
+
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number,
+): void {
+  const r = Math.max(0, Math.min(radius, width / 2, height / 2));
+  ctx.beginPath();
+  if (typeof ctx.roundRect === "function") {
+    ctx.roundRect(x, y, width, height, r);
+  } else {
+    ctx.rect(x, y, width, height);
+  }
 }
 
 export class TimelineView {
@@ -83,16 +99,36 @@ export class TimelineView {
     root.className = "fastviz-pipeline-timeline";
     const header = doc.createElement("div");
     header.className = "fastviz-pipeline-timeline-header";
+
+    const headerMeta = doc.createElement("div");
+    headerMeta.className = "fastviz-pipeline-header-left";
     const title = doc.createElement("span");
     title.className = "fastviz-pipeline-section-label";
     title.textContent = "调度时间轴";
+    headerMeta.append(title);
+
+    const kindLegend = doc.createElement("div");
+    kindLegend.className = "fastviz-pipeline-kind-legend";
+    for (const [kind, color] of this.palette.colorByKind) {
+      const chip = doc.createElement("span");
+      chip.className = "fastviz-pipeline-kind-chip";
+      const dot = doc.createElement("span");
+      dot.className = "fastviz-legend-dot";
+      dot.style.background = color;
+      const text = doc.createElement("span");
+      text.textContent = this.palette.labelByKind.get(kind) ?? kind;
+      chip.append(dot, text);
+      kindLegend.append(chip);
+    }
+    headerMeta.append(kindLegend);
+
     const dependencyButton = doc.createElement("button");
     dependencyButton.type = "button";
     dependencyButton.className = "fastviz-tool-button fastviz-pipeline-dependency-toggle";
     dependencyButton.textContent = "依赖线：关";
     dependencyButton.setAttribute("aria-pressed", "false");
     this.dependencyButton = dependencyButton;
-    header.append(title, dependencyButton);
+    header.append(headerMeta, dependencyButton);
 
     const wrapper = doc.createElement("div");
     wrapper.className = "fastviz-pipeline-timeline-canvas-wrap";
@@ -166,6 +202,7 @@ export class TimelineView {
       this.dependencyLines = !this.dependencyLines;
       this.dependencyButton.textContent = `依赖线：${this.dependencyLines ? "开" : "关"}`;
       this.dependencyButton.setAttribute("aria-pressed", String(this.dependencyLines));
+      this.dependencyButton.classList.toggle("is-active", this.dependencyLines);
       this.baseDirty = true;
       this.options.scheduler.request(this);
     });
@@ -196,16 +233,44 @@ export class TimelineView {
         moved: false,
         startRange: [this.viewStart, this.viewEnd],
       };
-      this.overlayCanvas.setPointerCapture(event.pointerId);
+      this.safeCapturePointer(event.pointerId);
     }) as EventListener);
     this.resources.listen(this.overlayCanvas, "pointermove", ((event: PointerEvent) => this.onPointerMove(event)) as EventListener);
     this.resources.listen(this.overlayCanvas, "pointerup", ((event: PointerEvent) => this.onPointerUp(event)) as EventListener);
-    this.resources.listen(this.overlayCanvas, "pointercancel", (() => { this.dragging = null; }) as EventListener);
+    this.resources.listen(this.overlayCanvas, "pointercancel", ((event: PointerEvent) => {
+      if (this.dragging?.pointerId === event.pointerId) {
+        this.safeReleasePointer(event.pointerId);
+        this.dragging = null;
+      }
+    }) as EventListener);
     this.resources.listen(this.overlayCanvas, "pointerleave", (() => {
+      this.zoomEnabled = false;
       if (this.dragging !== null) return;
       this.hideTooltip();
       if (this.state.hoverEventId !== null) this.options.store.set({ hoverEventId: null });
     }) as EventListener);
+  }
+
+  private safeCapturePointer(pointerId: number): void {
+    const capture = this.overlayCanvas.setPointerCapture;
+    if (typeof capture === "function") {
+      try {
+        capture.call(this.overlayCanvas, pointerId);
+      } catch {
+        // Synthetic or embedded DOM environments may reject pointer capture.
+      }
+    }
+  }
+
+  private safeReleasePointer(pointerId: number): void {
+    const release = this.overlayCanvas.releasePointerCapture;
+    if (typeof release === "function") {
+      try {
+        release.call(this.overlayCanvas, pointerId);
+      } catch {
+        // Pointer capture may already have been released.
+      }
+    }
   }
 
   private resize(): void {
@@ -243,45 +308,59 @@ export class TimelineView {
       context.fillStyle = this.themeInfo.mutedColor;
       context.textAlign = "right";
       context.fillText(labels?.[stage - 1] ?? `Stage ${stage}`, LEFT - 10, y + LANE_HEIGHT / 2);
+      drawRoundedRect(context, LEFT, y, plotWidth, LANE_HEIGHT, 5);
       context.fillStyle = this.themeInfo.backgroundColor;
-      context.fillRect(LEFT, y, plotWidth, LANE_HEIGHT);
+      context.fill();
       context.strokeStyle = this.themeInfo.gridColor;
-      context.strokeRect(LEFT, y, plotWidth, LANE_HEIGHT);
+      context.stroke();
     }
 
     const visibleStart = this.viewStart;
     const visibleEnd = this.viewEnd;
     const focused = new Set(this.state.focus);
+
+    context.save();
+    context.beginPath();
+    context.rect(LEFT, TOP - 2, plotWidth, this.data.topology.stages * (LANE_HEIGHT + LANE_GAP) + 4);
+    context.clip();
+
     if (this.dependencyLines) this.drawDependencies(context, visibleStart, visibleEnd);
     for (const event of this.data.schedule.events) {
       if (event.start + event.duration < visibleStart || event.start > visibleEnd) continue;
       const x = this.timeToX(event.start);
       const endX = this.timeToX(event.start + event.duration);
-      const width = Math.max(1, endX - x);
+      const width = Math.max(1.5, endX - x);
       const y = this.laneY(event.stage) + 3;
-      context.globalAlpha = focused.size > 0 && !focused.has(event.id) ? 0.35 : 1;
+      context.globalAlpha = focused.size > 0 && !focused.has(event.id) ? 0.32 : 0.94;
       context.fillStyle = this.palette.colorByKind.get(event.kind) ?? "#4C78A8";
-      context.fillRect(x, y, width, LANE_HEIGHT - 6);
+      drawRoundedRect(context, x, y, width, LANE_HEIGHT - 6, 4);
+      context.fill();
       if (width > 16) {
         context.fillStyle = "#ffffff";
+        context.font = `600 11px ${this.themeInfo.fontFamily || "sans-serif"}`;
         context.textAlign = "center";
-        context.fillText(String(event.batch), x + width / 2, y + (LANE_HEIGHT - 6) / 2, Math.max(0, width - 2));
+        context.fillText(String(event.batch), x + width / 2, y + (LANE_HEIGHT - 6) / 2, Math.max(0, width - 3));
       }
     }
+    context.restore();
     context.globalAlpha = 1;
 
     const ticks = niceTicks(visibleStart, visibleEnd, 5);
     const axisY = TOP + this.data.topology.stages * (LANE_HEIGHT + LANE_GAP) + 1;
+    context.font = `11px ${this.themeInfo.fontFamily || "sans-serif"}`;
     context.strokeStyle = this.themeInfo.gridColor;
     context.fillStyle = this.themeInfo.mutedColor;
     context.textAlign = "center";
     context.textBaseline = "top";
     for (const tick of ticks.ticks) {
       const x = this.timeToX(tick);
+      context.save();
+      context.globalAlpha = 0.45;
       context.beginPath();
       context.moveTo(x, TOP);
       context.lineTo(x, axisY);
       context.stroke();
+      context.restore();
       context.fillText(formatTick(tick, ticks.step), x, axisY + 4);
     }
     context.textAlign = "right";
@@ -292,7 +371,7 @@ export class TimelineView {
     context.save();
     context.strokeStyle = this.themeInfo.mutedColor;
     context.globalAlpha = 0.62;
-    context.lineWidth = 1;
+    context.lineWidth = 1.1;
     for (const event of this.data.schedule.events) {
       for (const dependencyId of event.dependsOn ?? []) {
         const dependency = this.eventById.get(dependencyId);
@@ -320,13 +399,19 @@ export class TimelineView {
     if (context === null) return;
     context.clearRect(0, 0, this.size.width, this.size.height);
     const cursorX = this.timeToX(this.state.time);
+    const cursorBottom = this.size.height - AXIS_HEIGHT - 4;
     if (cursorX >= LEFT && cursorX <= this.size.width - RIGHT) {
       context.strokeStyle = this.themeInfo.accentColor;
+      context.fillStyle = this.themeInfo.accentColor;
       context.lineWidth = 2;
       context.beginPath();
-      context.moveTo(cursorX, TOP);
-      context.lineTo(cursorX, this.size.height - AXIS_HEIGHT - 4);
+      context.moveTo(cursorX, TOP - 2);
+      context.lineTo(cursorX, cursorBottom);
       context.stroke();
+
+      context.beginPath();
+      context.arc(cursorX, TOP - 2, 3.5, 0, Math.PI * 2);
+      context.fill();
     }
     const ids = [this.state.selectedEventId, this.state.hoverEventId].filter((value): value is string => value !== null);
     const drawn = new Set<string>();
@@ -336,11 +421,12 @@ export class TimelineView {
       const event = this.eventById.get(id);
       if (event === undefined) continue;
       const x = this.timeToX(event.start);
-      const width = Math.max(1, this.timeToX(event.start + event.duration) - x);
+      const width = Math.max(2, this.timeToX(event.start + event.duration) - x);
       const y = this.laneY(event.stage) + 2;
       context.strokeStyle = id === this.state.hoverEventId ? this.themeInfo.textColor : this.themeInfo.accentColor;
-      context.lineWidth = id === this.state.hoverEventId ? 1.5 : 2.5;
-      context.strokeRect(x, y, width, LANE_HEIGHT - 4);
+      context.lineWidth = id === this.state.hoverEventId ? 1.6 : 2.4;
+      drawRoundedRect(context, x, y, width, LANE_HEIGHT - 4, 4.5);
+      context.stroke();
     }
   }
 
@@ -366,6 +452,7 @@ export class TimelineView {
   private onPointerUp(event: PointerEvent): void {
     const drag = this.dragging;
     if (drag === null || drag.pointerId !== event.pointerId) return;
+    this.safeReleasePointer(event.pointerId);
     this.dragging = null;
     if (drag.moved) {
       this.baseDirty = true;
@@ -452,7 +539,12 @@ export class TimelineView {
 
   private canvasPoint(clientX: number, clientY: number): { x: number; y: number } {
     const rect = this.overlayCanvas.getBoundingClientRect();
-    return { x: clientX - rect.left, y: clientY - rect.top };
+    const scaleX = rect.width > 0 ? this.size.width / rect.width : 1;
+    const scaleY = rect.height > 0 ? this.size.height / rect.height : 1;
+    return {
+      x: (clientX - rect.left) * scaleX,
+      y: (clientY - rect.top) * scaleY,
+    };
   }
 
   private timeToX(time: number): number {
@@ -471,4 +563,3 @@ export class TimelineView {
     return Math.max(1, this.size.width - LEFT - RIGHT);
   }
 }
-

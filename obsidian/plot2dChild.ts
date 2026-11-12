@@ -1,9 +1,17 @@
-import { MarkdownRenderChild, Notice, type App, type MarkdownSectionInformation } from "obsidian";
+import { MarkdownRenderChild, Notice, stringifyYaml, type App, type MarkdownSectionInformation } from "obsidian";
 import { parsePlot2D, type YamlParser } from "../src/core/config/plot2dConfig";
 import { normalizeSource } from "../src/core/config/normalizeSource";
+import { plot2dToYamlObject } from "../src/core/config/serialize";
 import { hashString } from "../src/core/hash";
-import { automaticPlot2DYRange, samplePlot2D, type Plot2DModel } from "../src/core/runtime/plotModel";
+import {
+  automaticPlot2DXRange,
+  automaticPlot2DYRange,
+  resolvePlot2DStyle,
+  samplePlot2D,
+  type Plot2DModel,
+} from "../src/core/runtime/plotModel";
 import { ResourceBag } from "../src/core/runtime/resourceBag";
+import type { PlotStyle } from "../src/core/types";
 import { createPlotContainer, type PlotContainerElements } from "../src/render/ui/container";
 import { exportStaticLayerPng } from "../src/render/ui/exportPng";
 import { renderErrorCard, toFastVizError } from "../src/render/ui/errorCard";
@@ -11,6 +19,7 @@ import { createParamControls } from "../src/render/ui/paramControls";
 import { createToolbar } from "../src/render/ui/toolbar";
 import { Plot2DView } from "../src/render/svg/plot2dView";
 import type { Services } from "../src/main";
+import { saveViewToBlock } from "./saveView";
 
 declare const __FASTVIZ_DEV__: boolean;
 
@@ -43,38 +52,72 @@ export class Plot2DChild extends MarkdownRenderChild {
       const normalizedSource = normalizeSource(this.options.source);
       const sourceHash = hashString(normalizedSource);
       const key = `${this.options.sourcePath}::${sourceHash}`;
-      this.model = this.options.services.plot2dCache.take(key) ?? this.createModel(key, sourceHash);
-      const spec = this.model.compiled.spec;
+      const model = this.options.services.plot2dCache.take(key) ?? this.createModel(key, sourceHash);
+      this.model = model;
+      const spec = model.compiled.spec;
       const expressions = spec.curves.map((curve) => curve.type === "function"
         ? `y = ${curve.y}`
         : `x = ${curve.x}, y = ${curve.y}`);
+
+      const firstLabel = expressions[0] ?? "2D";
+      const subtitle = expressions.length > 1
+        ? `${firstLabel.length > 30 ? `${firstLabel.slice(0, 28)}…` : firstLabel} +${expressions.length - 1}`
+        : (firstLabel.length > 36 ? `${firstLabel.slice(0, 34)}…` : firstLabel);
+
       const elements = createPlotContainer(this.containerEl, {
         kind: "plot",
         height: spec.height,
         title: spec.title,
-        ariaLabel: `2D 函数图：${expressions.join("；")}；x ∈ [${spec.x.min}, ${spec.x.max}]`,
+        subtitle,
+        ariaLabel: `2D 函数图：${expressions.join("；")}；x ∈ [${model.xView.min}, ${model.xView.max}]`,
       });
       this.container = elements;
+
+      const defaultStyle = (): PlotStyle => this.options.services.settings().defaultPlotStyle;
       const lineStart = this.options.getSectionInfo()?.lineStart ?? 0;
-      this.view = new Plot2DView({
-        model: this.model,
+      const view = new Plot2DView({
+        model,
+        root: elements.root,
         stage: elements.stage,
         staticLayer: elements.staticLayer,
+        badge: elements.badge,
         scheduler: this.options.services.scheduler,
         clipId: `fastviz-clip-${hashString(`${key}::${lineStart}`)}`,
+        diagnostics: this.options.services.diagnostics,
+        theme: this.options.services.theme,
+        defaultStyle,
+        showDiagnosticsBadge: () => this.options.services.settings().showDiagnosticsBadge,
       });
-      this.resources.add(() => this.view?.dispose());
-      this.resources.add(createToolbar(elements.toolbar, {
+      this.view = view;
+      this.resources.add(() => view.dispose());
+
+      const toolbar = createToolbar(elements.toolbar, {
         kind: "plot",
-        onResetView: () => this.view?.resetView(),
+        diagnostics: this.options.services.diagnostics,
+        style: resolvePlot2DStyle(model, defaultStyle()),
+        onStyleChange: (style) => view.setStyleOverride(style),
+        onEqualizeAspect: () => view.equalizeAspect(),
+        onResetView: () => view.resetView(),
         onExportPng: () => { void this.exportPng(); },
-      }));
+        onSaveView: () => { void this.saveView(); },
+      });
+      this.resources.add(toolbar);
+
       if (spec.params.length > 0) {
         this.resources.add(createParamControls(elements.params, {
           params: spec.params,
-          values: this.model.paramValues,
-          onInput: (values) => this.view?.setParamValues(values),
-          onChange: (values) => this.view?.setParamValues(values),
+          values: model.paramValues,
+          diagnostics: this.options.services.diagnostics,
+          scheduler: this.options.services.scheduler,
+          onInput: (values) => view.setParamValues(values),
+          onChange: (values) => view.setParamValues(values),
+        }));
+      }
+
+      if (this.options.services.onSettingsChange !== undefined) {
+        this.resources.add(this.options.services.onSettingsChange((settings) => {
+          toolbar.setStyle(resolvePlot2DStyle(model, settings.defaultPlotStyle));
+          view.refreshSettings();
         }));
       }
     } catch (error) {
@@ -108,11 +151,16 @@ export class Plot2DChild extends MarkdownRenderChild {
   private createModel(key: string, sourceHash: string): Plot2DModel {
     const compiled = parsePlot2D(this.options.source, this.options.parseYaml);
     const paramValues = compiled.spec.params.map((param) => param.value);
-    const xView = { ...compiled.spec.x };
+    const allParametric = compiled.spec.curves.every((curve) => curve.type === "parametric");
+    const autoFitX = compiled.spec.xExplicit !== true && allParametric;
+    let xView = { ...compiled.spec.x };
     if (__FASTVIZ_DEV__) console.debug(`[FastViz] sample ${key}`);
     const firstData = samplePlot2D(compiled, paramValues, xView, compiled.spec.y);
+    if (autoFitX) {
+      xView = automaticPlot2DXRange(firstData);
+    }
     const yView = compiled.spec.y === null ? automaticPlot2DYRange(firstData) : { ...compiled.spec.y };
-    const data = compiled.spec.y === null
+    const data = (compiled.spec.y === null || autoFitX)
       ? samplePlot2D(compiled, paramValues, xView, yView)
       : firstData;
     return {
@@ -121,6 +169,8 @@ export class Plot2DChild extends MarkdownRenderChild {
       sourceHash,
       compiled,
       paramValues,
+      styleOverride: null,
+      hiddenCurves: new Set<number>(),
       xView,
       yView,
       initialView: { x: { ...xView }, y: { ...yView } },
@@ -133,7 +183,10 @@ export class Plot2DChild extends MarkdownRenderChild {
     const container = this.container;
     if (model === null || container === null) return;
     try {
-      const blob = await exportStaticLayerPng(container.staticLayer);
+      const blob = await exportStaticLayerPng(
+        container.staticLayer,
+        this.options.services.theme.current.backgroundColor,
+      );
       const noteName = this.options.sourcePath.split("/").pop()?.replace(/\.md$/i, "") || "note";
       const filename = `${noteName}-fastviz-${model.sourceHash.slice(0, 8)}.png`;
       const path = await this.options.app.fileManager.getAvailablePathForAttachment(filename, this.options.sourcePath);
@@ -144,5 +197,37 @@ export class Plot2DChild extends MarkdownRenderChild {
       console.error("[FastViz] 2D PNG export failed", error);
       new Notice(`PNG 导出失败：${message}`);
     }
+  }
+
+  private async saveView(): Promise<void> {
+    const model = this.model;
+    if (model === null) return;
+    const paramValues: Record<string, number> = Object.create(null) as Record<string, number>;
+    model.compiled.spec.params.forEach((param, index) => {
+      Object.defineProperty(paramValues, param.name, {
+        value: model.paramValues[index] ?? param.value,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    });
+    const xChanged = Math.abs(model.xView.min - model.initialView.x.min) > 1e-9
+      || Math.abs(model.xView.max - model.initialView.x.max) > 1e-9;
+    const yChanged = Math.abs(model.yView.min - model.initialView.y.min) > 1e-9
+      || Math.abs(model.yView.max - model.initialView.y.max) > 1e-9;
+    const newBody = stringifyYaml(plot2dToYamlObject(model.compiled.spec, {
+      x: xChanged ? model.xView : undefined,
+      y: yChanged ? model.yView : undefined,
+      paramValues,
+      style: model.styleOverride ?? model.compiled.spec.style ?? null,
+    })).trimEnd();
+    await saveViewToBlock(
+      this.options.app,
+      this.options.sourcePath,
+      this.options.getSectionInfo,
+      this.options.source,
+      newBody,
+      "plot",
+    );
   }
 }

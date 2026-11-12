@@ -1,16 +1,22 @@
-import type { ParamSpec, Plot3DSpec, Range, View3D } from "../types";
+import { STYLE_DEFAULT_COLORMAP, type ParamSpec, type Plot2DSpec, type Plot3DSpec, type PlotStyle, type Range, type View3D } from "../types";
 
 const DEFAULT_VIEW: View3D = { yaw: -45, pitch: 30, distance: 2.6 };
-const DEFAULT_RANGE: Range = { min: -5, max: 5 };
+const DEFAULT_RANGE_3D: Range = { min: -5, max: 5 };
+const DEFAULT_RANGE_2D: Range = { min: -10, max: 10 };
 const DEFAULT_RESOLUTION = 80;
-const DEFAULT_HEIGHT = 420;
+const DEFAULT_HEIGHT_3D = 420;
+const DEFAULT_HEIGHT_2D = 320;
 
 function roundNumber(value: number): number {
   return Number(value.toFixed(4));
 }
 
-function rangeValue(spec: Plot3DSpec, key: string, range: Range): [string | number, string | number] {
-  const raw = spec.rawRanges?.[key];
+function rangeValue(
+  rawRanges: Record<string, [string | number, string | number]> | undefined,
+  key: string,
+  range: Range,
+): [string | number, string | number] {
+  const raw = rawRanges?.[key];
   if (raw !== undefined) {
     return raw.map((value) => typeof value === "number" ? roundNumber(value) : value) as [string | number, string | number];
   }
@@ -44,13 +50,14 @@ function serializeParams(specs: ParamSpec[], overrides: Record<string, number> |
   return output;
 }
 
-function serializeParametricRange(spec: Plot3DSpec, key: string, range: Range): [string | number, string | number] {
-  return rangeValue(spec, key, range);
-}
-
 export function plot3dToYamlObject(
   spec: Plot3DSpec,
-  overrides: { view?: View3D; paramValues?: Record<string, number> } = {},
+  overrides: {
+    view?: View3D;
+    paramValues?: Record<string, number>;
+    wireframe?: boolean;
+    style?: PlotStyle | null;
+  } = {},
 ): Record<string, unknown> {
   const output: Record<string, unknown> = {};
   const explicit = spec.surfaces.filter((surface) => surface.type === "explicit");
@@ -59,8 +66,8 @@ export function plot3dToYamlObject(
       x: surface.x,
       y: surface.y,
       z: surface.z,
-      u: serializeParametricRange(spec, `surface.${index}.u`, surface.u),
-      v: serializeParametricRange(spec, `surface.${index}.v`, surface.v),
+      u: rangeValue(spec.rawRanges, `surface.${index}.u`, surface.u),
+      v: rangeValue(spec.rawRanges, `surface.${index}.v`, surface.v),
     }]
     : []);
 
@@ -69,17 +76,29 @@ export function plot3dToYamlObject(
   if (parametric.length === 1) output.parametric = parametric[0];
   if (parametric.length > 1) output.parametric = parametric;
 
-  if (spec.x.min !== DEFAULT_RANGE.min || spec.x.max !== DEFAULT_RANGE.max) {
-    output.x = rangeValue(spec, "x", spec.x);
+  if (spec.x.min !== DEFAULT_RANGE_3D.min || spec.x.max !== DEFAULT_RANGE_3D.max) {
+    output.x = rangeValue(spec.rawRanges, "x", spec.x);
   }
-  if (spec.y.min !== DEFAULT_RANGE.min || spec.y.max !== DEFAULT_RANGE.max) {
-    output.y = rangeValue(spec, "y", spec.y);
+  if (spec.y.min !== DEFAULT_RANGE_3D.min || spec.y.max !== DEFAULT_RANGE_3D.max) {
+    output.y = rangeValue(spec.rawRanges, "y", spec.y);
   }
-  if (spec.z !== null) output.zRange = rangeValue(spec, "zRange", spec.z);
+  if (spec.z !== null) output.zRange = rangeValue(spec.rawRanges, "zRange", spec.z);
   if (spec.params.length > 0) output.params = serializeParams(spec.params, overrides.paramValues);
   if (spec.resolution !== DEFAULT_RESOLUTION) output.resolution = roundNumber(spec.resolution);
-  if (spec.colormap !== "viridis") output.colormap = spec.colormap;
-  if (spec.wireframe) output.wireframe = true;
+
+  const activeStyle = overrides.style !== undefined ? overrides.style : (spec.style ?? null);
+  if (activeStyle !== null) {
+    output.style = activeStyle;
+  }
+  const expectedColormap = STYLE_DEFAULT_COLORMAP[activeStyle ?? "fresh"];
+  if (spec.colormapExplicit === true && overrides.style === undefined) {
+    output.colormap = spec.colormap;
+  } else if (spec.colormapExplicit !== false && spec.colormap !== expectedColormap && overrides.style === undefined) {
+    output.colormap = spec.colormap;
+  }
+
+  const wireframe = overrides.wireframe ?? spec.wireframe;
+  if (wireframe) output.wireframe = true;
 
   const view = { ...spec.view, ...overrides.view };
   const viewOutput: Partial<View3D> = {};
@@ -88,7 +107,55 @@ export function plot3dToYamlObject(
   if (view.distance !== DEFAULT_VIEW.distance) viewOutput.distance = roundNumber(view.distance);
   if (Object.keys(viewOutput).length > 0) output.view = viewOutput;
 
-  if (spec.height !== DEFAULT_HEIGHT) output.height = roundNumber(spec.height);
+  if (spec.height !== DEFAULT_HEIGHT_3D) output.height = roundNumber(spec.height);
+  if (spec.title !== null) output.title = spec.title;
+  return output;
+}
+
+export function plot2dToYamlObject(
+  spec: Plot2DSpec,
+  overrides: {
+    x?: Range;
+    y?: Range | null;
+    paramValues?: Record<string, number>;
+    style?: PlotStyle | null;
+  } = {},
+): Record<string, unknown> {
+  const output: Record<string, unknown> = {};
+  const functions = spec.curves.filter((curve) => curve.type === "function");
+  const parametric = spec.curves.flatMap((curve, index) => curve.type === "parametric"
+    ? [{
+      x: curve.x,
+      y: curve.y,
+      t: rangeValue(spec.rawRanges, `curve.${index}.t`, curve.t),
+    }]
+    : []);
+
+  if (functions.length === 1) output.y = functions[0]?.y;
+  if (functions.length > 1) output.y = functions.map((curve) => curve.y);
+  if (parametric.length === 1) output.parametric = parametric[0];
+  if (parametric.length > 1) output.parametric = parametric;
+
+  const x = overrides.x ?? spec.x;
+  const xUnchanged = x.min === spec.x.min && x.max === spec.x.max;
+  if (x.min !== DEFAULT_RANGE_2D.min || x.max !== DEFAULT_RANGE_2D.max || spec.xExplicit === true) {
+    output.x = xUnchanged
+      ? rangeValue(spec.rawRanges, "x", x)
+      : [roundNumber(x.min), roundNumber(x.max)];
+  }
+
+  const y = overrides.y !== undefined ? overrides.y : spec.y;
+  if (y !== null) {
+    const yUnchanged = spec.y !== null && y.min === spec.y.min && y.max === spec.y.max;
+    output.yRange = yUnchanged
+      ? rangeValue(spec.rawRanges, "yRange", y)
+      : [roundNumber(y.min), roundNumber(y.max)];
+  }
+
+  if (spec.params.length > 0) output.params = serializeParams(spec.params, overrides.paramValues);
+  const activeStyle = overrides.style !== undefined ? overrides.style : (spec.style ?? null);
+  if (activeStyle !== null) output.style = activeStyle;
+  if (spec.height !== DEFAULT_HEIGHT_2D) output.height = roundNumber(spec.height);
   if (spec.title !== null) output.title = spec.title;
   return output;
 }

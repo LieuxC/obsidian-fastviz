@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parsePlot3D } from "../../src/core/config/plot3dConfig";
 import { parsePlot2D } from "../../src/core/config/plot2dConfig";
-import { automaticPlot2DYRange, samplePlot2D, samplePlot3D } from "../../src/core/runtime/plotModel";
+import { automaticPlot2DXRange, automaticPlot2DYRange, samplePlot2D, samplePlot3D } from "../../src/core/runtime/plotModel";
 
 describe("3D model resampling", () => {
   it("samples the current parameter values at the requested resolution", () => {
@@ -47,5 +47,9 @@ describe("2D model sampling", () => {
     expect(curve?.points[0]).toBeCloseTo(0);
     expect(curve?.points[1]).toBeCloseTo(-1);
     expect(curve?.points.at(-1)).toBeCloseTo(-1);
+
+    const xAuto = automaticPlot2DXRange([curve!]);
+    expect(xAuto.min).toBeCloseTo(-1.05, 1);
+    expect(xAuto.max).toBeCloseTo(1.05, 1);
   });
 });

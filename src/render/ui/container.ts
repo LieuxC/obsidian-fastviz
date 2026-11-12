@@ -15,6 +15,7 @@ export interface PlotContainerOptions {
   kind: "plot3d" | "plot";
   height: number;
   title: string | null;
+  subtitle?: string | null;
   ariaLabel: string;
 }
 
@@ -25,16 +26,26 @@ export function createPlotContainer(parent: HTMLElement, options: PlotContainerO
 
   const header = doc.createElement("div");
   header.className = "fastviz-header";
+
+  const headerLeft = doc.createElement("div");
+  headerLeft.className = "fastviz-header-meta";
+
   let title: HTMLSpanElement | null = null;
   if (options.title !== null) {
     title = doc.createElement("span");
     title.className = "fastviz-title";
     title.textContent = options.title;
-    header.append(title);
+    headerLeft.append(title);
+  } else if (options.subtitle !== undefined && options.subtitle !== null) {
+    const formulaChip = doc.createElement("span");
+    formulaChip.className = "fastviz-subtitle";
+    formulaChip.textContent = options.subtitle;
+    headerLeft.append(formulaChip);
   }
+
   const toolbar = doc.createElement("div");
   toolbar.className = "fastviz-toolbar";
-  header.append(toolbar);
+  header.append(headerLeft, toolbar);
 
   const stage = doc.createElement("div");
   stage.className = "fastviz-stage";

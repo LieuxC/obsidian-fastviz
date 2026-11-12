@@ -2,7 +2,7 @@ import { formatTick, niceTicks } from "../../core/math";
 import type { Range } from "../../core/types";
 import { createSvgElement, setSvgAttributes } from "./svgUtil";
 
-export const PLOT_2D_MARGIN = { left: 52, right: 12, top: 12, bottom: 28 } as const;
+export const PLOT_2D_MARGIN = { left: 54, right: 16, top: 16, bottom: 30 } as const;
 
 export interface Plot2DGeometry {
   width: number;
@@ -20,6 +20,7 @@ export interface Plot2DGeometry {
 export interface AxesLayer {
   geometry: Plot2DGeometry;
   curveLayer: SVGGElement;
+  overlayLayer: SVGGElement;
 }
 
 function appendLine(
@@ -35,6 +36,21 @@ function appendLine(
   line.setAttribute("class", className);
   setSvgAttributes(line, { x1, y1, x2, y2 });
   parent.append(line);
+}
+
+function buildMinorTicks(min: number, max: number, majorTicks: number[], step: number): number[] {
+  if (!(step > 0) || !Number.isFinite(step)) return [];
+  const half = step / 2;
+  const minors: number[] = [];
+  const first = majorTicks[0] !== undefined ? majorTicks[0] - step : Math.floor(min / step) * step;
+  const last = majorTicks.at(-1) !== undefined ? (majorTicks.at(-1) ?? max) + step : max;
+  for (let base = first; base <= last + half * 0.5; base += step) {
+    const candidate = base + half;
+    if (candidate > min && candidate < max) {
+      minors.push(candidate);
+    }
+  }
+  return minors;
 }
 
 export function drawAxes(
@@ -77,8 +93,19 @@ export function drawAxes(
   defs.append(clip);
   svg.append(defs);
 
-  const xTicks = niceTicks(x.min, x.max, 5);
+  const xTicks = niceTicks(x.min, x.max, 6);
   const yTicks = niceTicks(y.min, y.max, 5);
+  const minorGrid = createSvgElement(doc, "g");
+  for (const minor of buildMinorTicks(x.min, x.max, xTicks.ticks, xTicks.step)) {
+    const position = geometry.mapX(minor);
+    appendLine(minorGrid, doc, "fastviz-grid-minor", position, top, position, bottom);
+  }
+  for (const minor of buildMinorTicks(y.min, y.max, yTicks.ticks, yTicks.step)) {
+    const position = geometry.mapY(minor);
+    appendLine(minorGrid, doc, "fastviz-grid-minor", left, position, right, position);
+  }
+  svg.append(minorGrid);
+
   const grid = createSvgElement(doc, "g");
   for (const tick of xTicks.ticks) {
     const position = geometry.mapX(tick);
@@ -89,6 +116,11 @@ export function drawAxes(
     appendLine(grid, doc, "fastviz-grid", left, position, right, position);
   }
   svg.append(grid);
+
+  const frame = createSvgElement(doc, "rect");
+  frame.setAttribute("class", "fastviz-plot-frame");
+  setSvgAttributes(frame, { x: left, y: top, width: plotWidth, height: plotHeight });
+  svg.append(frame);
 
   const axes = createSvgElement(doc, "g");
   if (y.min <= 0 && y.max >= 0) {
@@ -111,7 +143,7 @@ export function drawAxes(
     label.setAttribute("class", "fastviz-tick");
     setSvgAttributes(label, {
       x: geometry.mapX(tick),
-      y: bottom + 17,
+      y: bottom + 18,
       "text-anchor": "middle",
     });
     label.textContent = formatTick(tick, xTicks.step);
@@ -121,7 +153,7 @@ export function drawAxes(
     const label = createSvgElement(doc, "text");
     label.setAttribute("class", "fastviz-tick");
     setSvgAttributes(label, {
-      x: left - 7,
+      x: left - 8,
       y: geometry.mapY(tick) + 4,
       "text-anchor": "end",
     });
@@ -130,5 +162,10 @@ export function drawAxes(
   }
   svg.append(labels);
 
-  return { geometry, curveLayer };
+  const overlayLayer = createSvgElement(doc, "g");
+  overlayLayer.setAttribute("clip-path", `url(#${clipId})`);
+  overlayLayer.setAttribute("pointer-events", "none");
+  svg.append(overlayLayer);
+
+  return { geometry, curveLayer, overlayLayer };
 }

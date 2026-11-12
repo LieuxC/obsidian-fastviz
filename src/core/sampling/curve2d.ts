@@ -143,13 +143,8 @@ export function sampleFunction2D(
 
   const lastX = initialX[LIMITS.initialSamples2D];
   const lastY = initialY[LIMITS.initialSamples2D];
-  if (lastX !== undefined && lastY !== undefined) {
-    if (points.length / 2 < LIMITS.maxSamples2D) {
-      appendPoint(lastX, lastY);
-    } else if (points.length >= 2) {
-      points[points.length - 2] = lastX;
-      points[points.length - 1] = lastY;
-    }
+  if (lastX !== undefined && lastY !== undefined && !capped && Number.isFinite(lastY)) {
+    appendPoint(lastX, lastY);
   }
 
   return toCurveData(points);

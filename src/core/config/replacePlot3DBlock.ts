@@ -13,11 +13,12 @@ function normalizeBody(lines: string[], indent: string): string {
   return normalizeSource(lines.map((line) => line.startsWith(indent) ? line.slice(indent.length) : line).join("\n"));
 }
 
-export function replacePlot3DBlock(
+export function replacePlotBlock(
   data: string,
   info: { lineStart: number; lineEnd: number },
   originalSource: string,
   newBody: string,
+  language: "plot3d" | "plot" = "plot3d",
 ): BlockReplacementResult {
   const lineEnding = data.includes("\r\n") ? "\r\n" : "\n";
   const lines = data.split(/\r?\n/);
@@ -27,7 +28,8 @@ export function replacePlot3DBlock(
     return { content: data, matched: false };
   }
 
-  const open = first.match(/^([ \t]*)(`{3,}|~{3,})\s*plot3d\b/);
+  const openPattern = new RegExp(`^([ \\t]*)(\`{3,}|~{3,})\\s*${escapeRegExp(language)}(?:\\s|$)`);
+  const open = first.match(openPattern);
   if (open === null) return { content: data, matched: false };
   const indent = open[1] ?? "";
   const fence = open[2] ?? "";
@@ -46,4 +48,13 @@ export function replacePlot3DBlock(
     .map((line) => line.length === 0 ? indent : `${indent}${line}`);
   lines.splice(info.lineStart + 1, info.lineEnd - info.lineStart - 1, ...replacement);
   return { content: lines.join(lineEnding), matched: true };
+}
+
+export function replacePlot3DBlock(
+  data: string,
+  info: { lineStart: number; lineEnd: number },
+  originalSource: string,
+  newBody: string,
+): BlockReplacementResult {
+  return replacePlotBlock(data, info, originalSource, newBody, "plot3d");
 }

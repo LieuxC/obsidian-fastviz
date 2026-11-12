@@ -41,6 +41,8 @@ export class SandboxView {
   readonly root: HTMLDivElement;
   readonly stage: HTMLDivElement;
   private readonly staticLayer: HTMLDivElement;
+  private readonly badge: HTMLSpanElement;
+  private readonly reloadButton: HTMLButtonElement;
   private readonly resources: ResourceBag;
   private state: SandboxState = "STATIC";
   private iframe: HTMLIFrameElement | null = null;
@@ -57,36 +59,53 @@ export class SandboxView {
     const { host, model, services } = options;
     const doc = host.ownerDocument;
     this.resources = new ResourceBag(services.diagnostics);
+
     this.root = doc.createElement("div");
     this.root.className = "fastviz fastviz-sandbox";
+
     const header = doc.createElement("div");
     header.className = "fastviz-header";
+    const headerLeft = doc.createElement("div");
+    headerLeft.className = "fastviz-header-meta";
     const title = doc.createElement("span");
     title.className = "fastviz-title";
     title.textContent = options.title;
-    header.append(title);
+    headerLeft.append(title);
+
+    const toolbar = doc.createElement("div");
+    toolbar.className = "fastviz-toolbar";
+    const reloadButton = doc.createElement("button");
+    reloadButton.type = "button";
+    reloadButton.className = "fastviz-tool-button";
+    reloadButton.textContent = "重新加载";
+    reloadButton.setAttribute("aria-label", `重新加载 ${options.title}`);
+    toolbar.append(reloadButton);
+    this.reloadButton = reloadButton;
+    header.append(headerLeft, toolbar);
+
     this.stage = doc.createElement("div");
     this.stage.className = "fastviz-sandbox-stage";
     this.stage.style.height = `${model.height}px`;
     this.staticLayer = doc.createElement("div");
     this.staticLayer.className = "fastviz-static";
-    this.stage.append(this.staticLayer);
+    this.badge = doc.createElement("span");
+    this.badge.className = "fastviz-badge";
+    this.badge.hidden = true;
+    this.stage.append(this.staticLayer, this.badge);
     this.root.append(header, this.stage);
     host.replaceChildren(this.root);
 
-    const onActivate = (): void => { void this.activate("user"); };
-    this.resources.listen(this.staticLayer, "click", onActivate);
-    this.resources.listen(this.staticLayer, "keydown", ((event: KeyboardEvent) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        onActivate();
-      }
-    }) as EventListener);
+    this.resources.listen(this.staticLayer, "click", () => { void this.activate("user"); });
+    this.resources.listen(this.reloadButton, "click", () => { void this.reload(); });
     this.renderStatic();
+    this.syncBadge();
 
     const unobserve = services.visibility.observe(this.stage, (visible) => this.handleVisibility(visible));
     this.resources.add(unobserve);
     this.resources.add(services.theme.subscribe((theme) => this.sendTheme(theme)));
+    if (services.onSettingsChange !== undefined) {
+      this.resources.add(services.onSettingsChange(() => this.syncBadge()));
+    }
   }
 
   get currentState(): SandboxState {
@@ -96,7 +115,7 @@ export class SandboxView {
   onRevoke(): void {
     this.abortSnapshotWait();
     this.unloading = false;
-    void this.unload(false, false);
+    void this.unload(false, false, false);
   }
 
   renderFrame(): void {
@@ -116,6 +135,14 @@ export class SandboxView {
     this.resources.dispose();
   }
 
+  private async reload(): Promise<void> {
+    if (this.state === "DISPOSED") return;
+    if (this.state === "LOADED") {
+      await this.unload(false, false, false);
+    }
+    await this.activate("user");
+  }
+
   private handleVisibility(visible: boolean): void {
     this.visible = visible;
     if (visible) {
@@ -132,7 +159,7 @@ export class SandboxView {
     this.clearHiddenTimer();
     this.hiddenTimer = this.resources.timeout(() => {
       this.hiddenTimer = null;
-      void this.unload(true, true);
+      void this.unload(true, true, true);
     }, this.options.services.settings().sandboxHiddenUnloadMs);
   }
 
@@ -162,9 +189,10 @@ export class SandboxView {
       this.stage.append(iframe);
       this.staticLayer.hidden = true;
       this.state = "LOADED";
+      this.syncBadge();
     } catch (error) {
       console.warn("[FastViz] sandbox activation failed", error);
-      await this.unload(false, false);
+      await this.unload(false, false, false);
     }
   }
 
@@ -209,9 +237,13 @@ export class SandboxView {
     }
   }
 
-  private async unload(captureSnapshot: boolean, waitForSnapshot: boolean): Promise<void> {
+  private async unload(
+    captureSnapshot: boolean,
+    waitForSnapshot: boolean,
+    allowAutoReactivate: boolean,
+  ): Promise<void> {
     if (this.unloading) return;
-    if (this.state === "STATIC" && this.iframe === null) return;
+    if (this.state === "STATIC" && this.iframe === null && this.lease === null) return;
     this.unloading = true;
     this.clearHiddenTimer();
     const iframe = this.iframe;
@@ -232,7 +264,10 @@ export class SandboxView {
       this.state = "STATIC";
       this.staticLayer.hidden = false;
       this.renderStatic();
-      if (this.visible && this.options.services.settings().autoActivate) void this.activate("auto");
+      this.syncBadge();
+      if (allowAutoReactivate && this.visible && this.options.services.settings().autoActivate) {
+        void this.activate("auto");
+      }
     }
     this.unloading = false;
   }
@@ -279,22 +314,45 @@ export class SandboxView {
   private renderStatic(): void {
     const doc = this.staticLayer.ownerDocument;
     this.staticLayer.replaceChildren();
+    this.staticLayer.removeAttribute("tabindex");
+
     const snapshot = this.options.model.snapshotUrl;
     if (snapshot !== null) {
+      const trigger = doc.createElement("button");
+      trigger.type = "button";
+      trigger.className = "fastviz-sandbox-snapshot-btn";
+      trigger.setAttribute("aria-label", `${this.options.title}，点击恢复交互式演示`);
       const image = doc.createElement("img");
       image.className = "fastviz-sandbox-snapshot";
       image.src = snapshot;
       image.alt = this.options.title;
-      this.staticLayer.append(image);
+      const pill = doc.createElement("span");
+      pill.className = "fastviz-sandbox-resume-pill";
+      pill.textContent = "▶ 点击继续交互";
+      trigger.append(image, pill);
+      this.staticLayer.append(trigger);
       return;
     }
+
     const button = doc.createElement("button");
     button.type = "button";
     button.className = "fastviz-sandbox-placeholder";
-    button.textContent = `${this.options.title}（点击加载）`;
     button.setAttribute("aria-label", `${this.options.title}，点击加载交互式演示`);
-    this.staticLayer.tabIndex = 0;
+    const heading = doc.createElement("strong");
+    heading.textContent = this.options.title;
+    const sub = doc.createElement("span");
+    sub.textContent = "交互式 HTML 演示（点击加载）";
+    button.append(heading, sub);
     this.staticLayer.append(button);
+  }
+
+  private syncBadge(): void {
+    if (this.options.services.settings().showDiagnosticsBadge) {
+      this.badge.textContent = this.state;
+      this.badge.hidden = false;
+    } else {
+      this.badge.hidden = true;
+    }
   }
 
   private clearHiddenTimer(): void {

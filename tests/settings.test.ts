@@ -4,7 +4,7 @@ interface SettingRow {
   name: string;
   description: string;
   kind: string;
-  onChange?: (value: unknown) => unknown;
+  onChange?: (value: never) => unknown;
 }
 
 const { rows } = vi.hoisted(() => ({ rows: [] as SettingRow[] }));
@@ -30,10 +30,12 @@ vi.mock("obsidian", () => {
 
     addToggle(callback: (control: ToggleControl) => unknown): this {
       this.row.kind = "toggle";
-      let control: ToggleControl;
-      control = {
+      const control: ToggleControl = {
         setValue: () => control,
-        onChange: (onChange) => { this.row.onChange = onChange; return control; },
+        onChange: (onChange) => {
+          this.row.onChange = onChange as (value: never) => unknown;
+          return control;
+        },
       };
       callback(control);
       return this;
@@ -41,11 +43,13 @@ vi.mock("obsidian", () => {
 
     addSlider(callback: (control: SliderControl) => unknown): this {
       this.row.kind = "slider";
-      let control: SliderControl;
-      control = {
+      const control: SliderControl = {
         setLimits: () => control,
         setValue: () => control,
-        onChange: (onChange) => { this.row.onChange = onChange; return control; },
+        onChange: (onChange) => {
+          this.row.onChange = onChange as (value: never) => unknown;
+          return control;
+        },
       };
       callback(control);
       return this;
@@ -53,11 +57,13 @@ vi.mock("obsidian", () => {
 
     addDropdown(callback: (control: DropdownControl) => unknown): this {
       this.row.kind = "dropdown";
-      let control: DropdownControl;
-      control = {
+      const control: DropdownControl = {
         addOption: () => control,
         setValue: () => control,
-        onChange: (onChange) => { this.row.onChange = onChange; return control; },
+        onChange: (onChange) => {
+          this.row.onChange = onChange as (value: never) => unknown;
+          return control;
+        },
       };
       callback(control);
       return this;
@@ -65,11 +71,13 @@ vi.mock("obsidian", () => {
 
     addText(callback: (control: TextControl) => unknown): this {
       this.row.kind = "text";
-      let control: TextControl;
-      control = {
+      const control: TextControl = {
         inputEl: { type: "", min: "", step: "" },
         setValue: () => control,
-        onChange: (onChange) => { this.row.onChange = onChange; return control; },
+        onChange: (onChange) => {
+          this.row.onChange = onChange as (value: never) => unknown;
+          return control;
+        },
       };
       callback(control);
       return this;
@@ -118,7 +126,9 @@ describe("settings", () => {
 
   it("provides defaults and clamps persisted values", () => {
     expect(normalizeSettings(null)).toEqual(DEFAULT_SETTINGS);
+    expect(DEFAULT_SETTINGS.defaultPlotStyle).toBe("fresh");
     expect(normalizeSettings({
+      defaultPlotStyle: "ocean",
       autoActivate: false,
       maxLiveContexts: 99,
       maxLiveSandboxes: 0,
@@ -131,6 +141,7 @@ describe("settings", () => {
       extra: "ignored",
     })).toEqual({
       ...DEFAULT_SETTINGS,
+      defaultPlotStyle: "ocean",
       autoActivate: false,
       maxLiveContexts: 12,
       maxLiveSandboxes: 1,
@@ -139,6 +150,7 @@ describe("settings", () => {
       sandboxHiddenUnloadMs: 5000,
       showDiagnosticsBadge: true,
     });
+    expect(normalizeSettings({ defaultPlotStyle: "nonexistent" }).defaultPlotStyle).toBe("fresh");
   });
 
   it("renders every setting with a description and persists control changes", async () => {
@@ -151,6 +163,7 @@ describe("settings", () => {
     tab.display();
 
     expect(rows.map((row) => row.name)).toEqual([
+      "默认图表风格",
       "可见时自动激活",
       "WebGL 上下文上限",
       "沙箱运行上限",
@@ -163,10 +176,15 @@ describe("settings", () => {
     ]);
     expect(rows.every((row) => row.description.length > 0)).toBe(true);
 
-    rows.find((row) => row.name === "WebGL 上下文上限")?.onChange?.(6);
+    (rows.find((row) => row.name === "默认图表风格")?.onChange as ((v: string) => void) | undefined)?.("sunset");
+    await Promise.resolve();
+    expect(saved).toContainEqual({ defaultPlotStyle: "sunset" });
+
+    (rows.find((row) => row.name === "WebGL 上下文上限")?.onChange as ((v: number) => void) | undefined)?.(6);
     await Promise.resolve();
     expect(saved).toContainEqual({ maxLiveContexts: 6 });
-    rows.find((row) => row.name === "沙箱默认网络")?.onChange?.("none");
+
+    (rows.find((row) => row.name === "沙箱默认网络")?.onChange as ((v: string) => void) | undefined)?.("none");
     await Promise.resolve();
     expect(saved).toContainEqual({ sandboxDefaultNetwork: "none" });
   });

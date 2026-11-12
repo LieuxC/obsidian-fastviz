@@ -1,10 +1,25 @@
 import { FastVizError } from "../core/errors";
 import type { Colormap } from "../core/types";
 
+const FRESH = ["#1e40af", "#0284c7", "#0d9488", "#2dd4bf", "#86efac", "#fef08a"];
+const OCEAN = ["#0f172a", "#1e3a8a", "#0369a1", "#06b6d4", "#5eead4", "#e0f2fe"];
+const SUNSET = ["#3b0764", "#7e22ce", "#be185d", "#f43f5e", "#fb923c", "#fde047"];
 const VIRIDIS = ["#440154", "#472d7b", "#3b528b", "#2c728e", "#21918c", "#28ae80", "#5ec962", "#addc30", "#fde725"];
 const COOLWARM = ["#3b4cc0", "#6788ee", "#9abbff", "#c9d7f0", "#edd1c2", "#f7a889", "#e26952", "#b40426"];
+const PLASMA = ["#0d0887", "#46039f", "#7201a8", "#9c179e", "#bd3786", "#d8576b", "#ed7953", "#fb9f3a", "#fdca26", "#f0f921"];
+const INK = ["#1e293b", "#334155", "#475569", "#64748b", "#94a3b8", "#cbd5e1", "#f1f5f9"];
 
-function parseStops(colors: string[]): Float32Array[] {
+const RAW_STOPS: Readonly<Record<Colormap, readonly string[]>> = {
+  fresh: FRESH,
+  ocean: OCEAN,
+  sunset: SUNSET,
+  viridis: VIRIDIS,
+  coolwarm: COOLWARM,
+  plasma: PLASMA,
+  ink: INK,
+};
+
+function parseStops(colors: readonly string[]): Float32Array[] {
   return colors.map((color) => new Float32Array([
     Number.parseInt(color.slice(1, 3), 16) / 255,
     Number.parseInt(color.slice(3, 5), 16) / 255,
@@ -13,9 +28,19 @@ function parseStops(colors: string[]): Float32Array[] {
 }
 
 const COLOR_TABLES: Record<Colormap, Float32Array[]> = {
+  fresh: parseStops(FRESH),
+  ocean: parseStops(OCEAN),
+  sunset: parseStops(SUNSET),
   viridis: parseStops(VIRIDIS),
   coolwarm: parseStops(COOLWARM),
+  plasma: parseStops(PLASMA),
+  ink: parseStops(INK),
 };
+
+export function colormapCssGradient(name: Colormap, direction = "to right"): string {
+  const stops = Object.hasOwn(RAW_STOPS, name) ? RAW_STOPS[name] : FRESH;
+  return `linear-gradient(${direction}, ${stops.join(", ")})`;
+}
 
 export function sampleColormap(name: Colormap, t: number, out: Float32Array, offset: number): void {
   if (!Object.hasOwn(COLOR_TABLES, name)) {

@@ -3,7 +3,7 @@ import { createStore, type Store } from "../../core/state/store";
 import { TimelineController, type TimelineClock } from "../../core/state/timeline";
 import type { FrameScheduler } from "../../core/runtime/frameScheduler";
 import type { Diagnostics } from "../../core/runtime/diagnostics";
-import type { ThemeWatcher } from "../../../obsidian/themeWatcher";
+import type { ThemeSource } from "../../core/types";
 import type { PipelineData, PipelineState } from "./schema";
 import { getActiveEventIds, getPipelineTotalTime, formatTime } from "./palette";
 import { TopologyView } from "./topologyView";
@@ -13,7 +13,7 @@ export interface PipelineInstanceOptions {
   data: PipelineData;
   height: number;
   scheduler: FrameScheduler;
-  theme: ThemeWatcher;
+  theme: ThemeSource;
   diagnostics: Diagnostics;
   clock?: TimelineClock;
 }
@@ -37,6 +37,7 @@ export class PipelineInstance {
   private playButton: HTMLButtonElement | null = null;
   private stepLabel: HTMLDivElement | null = null;
   private stepText: HTMLDivElement | null = null;
+  private pendingRafId: number | null = null;
   private disposed = false;
 
   constructor(private readonly options: PipelineInstanceOptions) {
@@ -44,18 +45,26 @@ export class PipelineInstance {
     this.totalTime = getPipelineTotalTime(options.data);
     this.steps = options.data.narrative ?? [];
     const initialStep = this.steps.reduce<number | null>((current, step, index) => step.at <= 0 ? index : current, null);
+    const initialFocus = initialStep !== null
+      ? (this.steps[initialStep]?.focus ? [...(this.steps[initialStep]?.focus ?? [])] : getActiveEventIds(options.data, 0))
+      : [];
     this.store = createStore<PipelineState>({
       time: 0,
       playing: false,
       speed: 1,
       stepIndex: initialStep,
-      focus: [],
+      focus: initialFocus,
       selectedEventId: null,
       hoverEventId: null,
     });
-    const clock = options.clock ?? {
+    const clock: TimelineClock = options.clock ?? {
       now: () => performance.now() / 1000,
-      request: (callback: () => void) => { requestAnimationFrame(() => callback()); },
+      request: (callback: () => void) => {
+        this.pendingRafId = requestAnimationFrame(() => {
+          this.pendingRafId = null;
+          if (!this.disposed) callback();
+        });
+      },
     };
     this.timeline = new TimelineController(
       this.store,
@@ -136,6 +145,10 @@ export class PipelineInstance {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.pendingRafId !== null) {
+      cancelAnimationFrame(this.pendingRafId);
+      this.pendingRafId = null;
+    }
     this.timeline.dispose();
     this.timelineView?.dispose();
     this.topology?.dispose();
@@ -178,12 +191,13 @@ export class PipelineInstance {
     speedLabel.append(speed);
 
     const slider = doc.createElement("input");
-    slider.className = "fastviz-pipeline-time-slider";
+    slider.className = "fastviz-pipeline-time-slider fastviz-param-input";
     slider.type = "range";
     slider.min = "0";
     slider.max = String(this.totalTime);
     slider.step = String(Math.max(this.totalTime / 1000, 0.001));
     slider.value = "0";
+    slider.style.setProperty("--fv-progress", "0%");
     slider.setAttribute("aria-label", "流水线当前时间");
     this.timeSlider = slider;
     const time = doc.createElement("span");
@@ -229,13 +243,18 @@ export class PipelineInstance {
 
   private updateControls(): void {
     const state = this.store.get();
-    if (this.timeSlider !== null && this.timeSlider.ownerDocument.activeElement !== this.timeSlider) {
-      this.timeSlider.value = String(state.time);
+    if (this.timeSlider !== null) {
+      if (this.timeSlider.ownerDocument.activeElement !== this.timeSlider) {
+        this.timeSlider.value = String(state.time);
+      }
+      const progress = this.totalTime > 0 ? Math.min(100, Math.max(0, (state.time / this.totalTime) * 100)) : 0;
+      this.timeSlider.style.setProperty("--fv-progress", `${progress.toFixed(1)}%`);
     }
     if (this.timeLabel !== null) this.timeLabel.textContent = formatTime(state.time, this.options.data.schedule.timeUnit);
     if (this.playButton !== null) {
-      this.playButton.textContent = state.playing ? "⏸ 暂停" : "⏯ 播放";
+      this.playButton.textContent = state.playing ? "⏸ 暂停" : "▶ 播放";
       this.playButton.setAttribute("aria-pressed", String(state.playing));
+      this.playButton.classList.toggle("is-active", state.playing);
     }
     const speed = this.root?.querySelector<HTMLSelectElement>(".fastviz-pipeline-speed");
     if (speed !== null && speed !== undefined) speed.value = String(state.speed);
@@ -252,4 +271,3 @@ export class PipelineInstance {
     }
   }
 }
-

@@ -1,6 +1,9 @@
 import { PluginSettingTab, Setting, type App, type Plugin } from "obsidian";
+import { PLOT_STYLES, type PlotStyle } from "./core/types";
+import { PLOT_STYLE_LABELS } from "./render/styles";
 
 export interface FastVizSettings {
+  defaultPlotStyle: PlotStyle;
   autoActivate: boolean;
   maxLiveContexts: number;
   maxLiveSandboxes: number;
@@ -13,6 +16,7 @@ export interface FastVizSettings {
 }
 
 export const DEFAULT_SETTINGS: FastVizSettings = {
+  defaultPlotStyle: "fresh",
   autoActivate: true,
   maxLiveContexts: 4,
   maxLiveSandboxes: 3,
@@ -52,11 +56,20 @@ function readClampedNumber(
   return Math.min(max, Math.max(min, value));
 }
 
+function readPlotStyle(data: Record<string, unknown>): PlotStyle {
+  const raw = Object.hasOwn(data, "defaultPlotStyle") ? data.defaultPlotStyle : undefined;
+  if (typeof raw === "string" && (PLOT_STYLES as readonly string[]).includes(raw)) {
+    return raw as PlotStyle;
+  }
+  return DEFAULT_SETTINGS.defaultPlotStyle;
+}
+
 export function normalizeSettings(value: unknown): FastVizSettings {
   const data = isRecord(value) ? value : {};
   const network = Object.hasOwn(data, "sandboxDefaultNetwork") ? data.sandboxDefaultNetwork : undefined;
 
   return {
+    defaultPlotStyle: readPlotStyle(data),
     autoActivate: readBoolean(data, "autoActivate", DEFAULT_SETTINGS.autoActivate),
     maxLiveContexts: readClampedNumber(data, "maxLiveContexts", DEFAULT_SETTINGS.maxLiveContexts, 1, 12, true),
     maxLiveSandboxes: readClampedNumber(data, "maxLiveSandboxes", DEFAULT_SETTINGS.maxLiveSandboxes, 1, 8, true),
@@ -88,6 +101,22 @@ export class FastVizSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
     containerEl.createEl("h2", { text: "FastViz 设置" });
+
+    new Setting(containerEl)
+      .setName("默认图表风格")
+      .setDesc("未在代码块中指定 style 时默认使用的配色与视觉预设。")
+      .addDropdown((dropdown) => {
+        for (const styleId of PLOT_STYLES) {
+          dropdown.addOption(styleId, PLOT_STYLE_LABELS[styleId]);
+        }
+        return dropdown
+          .setValue(this.host.settings.defaultPlotStyle)
+          .onChange((value) => {
+            if ((PLOT_STYLES as readonly string[]).includes(value)) {
+              this.save({ defaultPlotStyle: value as PlotStyle });
+            }
+          });
+      });
 
     new Setting(containerEl)
       .setName("可见时自动激活")

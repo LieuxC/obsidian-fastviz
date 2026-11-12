@@ -13,7 +13,7 @@ function fakeTimers(): {
   const setTimeout = ((handler: TimerHandler) => {
     nextId += 1;
     const id = nextId;
-    if (typeof handler === "function") callbacks.set(id, handler);
+    if (typeof handler === "function") callbacks.set(id, () => { handler(); });
     return id;
   }) as typeof window.setTimeout;
   const clearTimeout = ((id: number) => {

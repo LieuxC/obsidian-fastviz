@@ -162,4 +162,20 @@ describe("2D function sampling", () => {
     expect(hasBreakNearZero).toBe(true);
     expect(connectsOppositeBranches).toBe(false);
   });
+
+  it("does not emit Infinity or overwrite the final valid point when the right endpoint is singular", () => {
+    const curve = sampleFunction2D(
+      compileExpression("1/(x - 1)", ["x"]),
+      { min: 0, max: 1 },
+      [],
+      null,
+    );
+    for (let index = 0; index + 1 < curve.points.length; index += 2) {
+      const y = curve.points[index + 1] ?? 0;
+      expect(y === Number.POSITIVE_INFINITY || y === Number.NEGATIVE_INFINITY).toBe(false);
+    }
+    const finitePoints = Array.from({ length: curve.points.length / 2 }, (_, i) => curve.points[i * 2 + 1] ?? Number.NaN)
+      .filter((v) => Number.isFinite(v));
+    expect(finitePoints.length).toBeGreaterThan(10);
+  });
 });

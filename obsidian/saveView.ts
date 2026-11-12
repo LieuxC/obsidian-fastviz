@@ -1,7 +1,7 @@
 import { Notice, TFile, type App, type MarkdownSectionInformation } from "obsidian";
-import { replacePlot3DBlock } from "../src/core/config/replacePlot3DBlock";
+import { replacePlotBlock } from "../src/core/config/replacePlot3DBlock";
 
-export { replacePlot3DBlock } from "../src/core/config/replacePlot3DBlock";
+export { replacePlot3DBlock, replacePlotBlock } from "../src/core/config/replacePlot3DBlock";
 
 export async function saveViewToBlock(
   app: App,
@@ -9,6 +9,7 @@ export async function saveViewToBlock(
   getSectionInfo: () => MarkdownSectionInformation | null,
   originalSource: string,
   newBody: string,
+  language: "plot3d" | "plot" = "plot3d",
 ): Promise<boolean> {
   const info = getSectionInfo();
   if (info === null) {
@@ -25,7 +26,7 @@ export async function saveViewToBlock(
   let matched = false;
   try {
     await app.vault.process(abstractFile, (data) => {
-      const result = replacePlot3DBlock(data, info, originalSource, newBody);
+      const result = replacePlotBlock(data, info, originalSource, newBody, language);
       matched = result.matched;
       return result.content;
     });

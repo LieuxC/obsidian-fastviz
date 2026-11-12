@@ -3,7 +3,7 @@ import { FastVizError } from "../../src/core/errors";
 import { detectForm } from "../../src/core/config/detect";
 import { parsePlot3D } from "../../src/core/config/plot3dConfig";
 import { parsePlot2D } from "../../src/core/config/plot2dConfig";
-import { plot3dToYamlObject } from "../../src/core/config/serialize";
+import { plot2dToYamlObject, plot3dToYamlObject } from "../../src/core/config/serialize";
 
 function parseYamlStub(expected: unknown): (text: string) => unknown {
   return () => expected;
@@ -82,11 +82,22 @@ describe("plot3d config", () => {
   it("preserves raw ranges and serializes defaults as expressions only", () => {
     const result = parsePlot3D("z: x^2\nx: [-pi, pi]", parseYamlStub({ z: "x^2", x: ["-pi", "pi"] }));
     expect(Object.keys(result.spec)).not.toContain("rawRanges");
+    expect(result.spec.colormap).toBe("fresh");
     expect(plot3dToYamlObject({
       ...parsePlot3D("x^2", parseYamlStub(null)).spec,
       rawRanges: undefined,
     })).toEqual({ z: "x^2" });
     expect(plot3dToYamlObject(result.spec)).toEqual({ z: "x^2", x: ["-pi", "pi"] });
+  });
+
+  it("supports style presets, extended colormaps, and case-insensitive Z = L1 prefix", () => {
+    const l1Upper = parsePlot3D("Z = sin(x)", parseYamlStub(null));
+    expect(l1Upper.spec.surfaces[0]).toEqual({ type: "explicit", z: "sin(x)" });
+
+    const styled = parsePlot3D("z: x+y\nstyle: academic", parseYamlStub({ z: "x+y", style: "academic" }));
+    expect(styled.spec.style).toBe("academic");
+    expect(styled.spec.colormap).toBe("viridis");
+    expect(plot3dToYamlObject(styled.spec)).toEqual({ z: "x+y", style: "academic" });
   });
 });
 
@@ -133,5 +144,20 @@ describe("plot2d config", () => {
       .toThrowError(expect.objectContaining({ code: "CONFIG_INVALID" }));
     expect(() => parsePlot2D("y: a*x", parseYamlStub({ y: "a*x" })))
       .toThrowError(expect.objectContaining({ code: "EXPR_UNKNOWN_SYMBOL", message: expect.stringContaining("第 1 条曲线") }));
+  });
+
+  it("serializes 2D plot specs and view/style overrides cleanly", () => {
+    const parsed = parsePlot2D("y: a*sin(x)\nx: [-pi, pi]\nparams:\n  a: [0, 2, 1]", parseYamlStub({
+      y: "a*sin(x)",
+      x: ["-pi", "pi"],
+      params: { a: [0, 2, 1] },
+      style: "sunset",
+    }));
+    expect(plot2dToYamlObject(parsed.spec, { paramValues: { a: 1.5 } })).toEqual({
+      y: "a*sin(x)",
+      x: ["-pi", "pi"],
+      params: { a: { min: 0, max: 2, value: 1.5 } },
+      style: "sunset",
+    });
   });
 });

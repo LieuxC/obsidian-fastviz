@@ -11,7 +11,7 @@ function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   });
 }
 
-async function exportSvgPng(svg: SVGSVGElement): Promise<Blob> {
+async function exportSvgPng(svg: SVGSVGElement, backgroundColor?: string): Promise<Blob> {
   const doc = svg.ownerDocument;
   const view = doc.defaultView;
   const viewBox = svg.viewBox.baseVal;
@@ -30,8 +30,8 @@ async function exportSvgPng(svg: SVGSVGElement): Promise<Blob> {
       if (copy === undefined) return;
       const style = view.getComputedStyle(original);
       for (const property of [
-        "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "fill", "font-family",
-        "font-size", "font-weight", "text-anchor", "opacity",
+        "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "fill",
+        "font-family", "font-size", "font-weight", "text-anchor", "opacity",
       ]) {
         const value = style.getPropertyValue(property);
         if (value.length > 0) copy.setAttribute(property, value);
@@ -56,6 +56,10 @@ async function exportSvgPng(svg: SVGSVGElement): Promise<Blob> {
     const context = canvas.getContext("2d");
     if (context === null) throw new Error("无法创建 PNG 导出上下文。");
     context.scale(scale, scale);
+    if (backgroundColor !== undefined && backgroundColor.length > 0) {
+      context.fillStyle = backgroundColor;
+      context.fillRect(0, 0, width, height);
+    }
     context.drawImage(image, 0, 0, width, height);
     return await canvasToBlob(canvas);
   } finally {
@@ -63,9 +67,9 @@ async function exportSvgPng(svg: SVGSVGElement): Promise<Blob> {
   }
 }
 
-export async function exportStaticLayerPng(layer: HTMLDivElement): Promise<Blob> {
+export async function exportStaticLayerPng(layer: HTMLDivElement, backgroundColor?: string): Promise<Blob> {
   const svg = layer.querySelector("svg");
-  if (svg !== null) return exportSvgPng(svg);
+  if (svg !== null) return exportSvgPng(svg, backgroundColor);
 
   const image = layer.querySelector("img");
   if (image !== null) {
@@ -78,11 +82,27 @@ export async function exportStaticLayerPng(layer: HTMLDivElement): Promise<Blob>
     canvas.height = height;
     const context = canvas.getContext("2d");
     if (context === null) throw new Error("无法创建 PNG 导出上下文。");
+    if (backgroundColor !== undefined && backgroundColor.length > 0) {
+      context.fillStyle = backgroundColor;
+      context.fillRect(0, 0, width, height);
+    }
     context.drawImage(image, 0, 0, width, height);
     return canvasToBlob(canvas);
   }
 
-  const canvas = layer.querySelector("canvas");
-  if (canvas === null) throw new Error("找不到可导出的静态图像。");
-  return canvasToBlob(canvas);
+  const sourceCanvas = layer.querySelector("canvas");
+  if (sourceCanvas === null) throw new Error("找不到可导出的静态图像。");
+  if (backgroundColor !== undefined && backgroundColor.length > 0 && sourceCanvas.width > 0 && sourceCanvas.height > 0) {
+    const outCanvas = layer.ownerDocument.createElement("canvas");
+    outCanvas.width = sourceCanvas.width;
+    outCanvas.height = sourceCanvas.height;
+    const context = outCanvas.getContext("2d");
+    if (context !== null) {
+      context.fillStyle = backgroundColor;
+      context.fillRect(0, 0, outCanvas.width, outCanvas.height);
+      context.drawImage(sourceCanvas, 0, 0);
+      return canvasToBlob(outCanvas);
+    }
+  }
+  return canvasToBlob(sourceCanvas);
 }

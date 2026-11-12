@@ -34,7 +34,10 @@ module.exports = [
     rules: {
       "no-restricted-imports": ["error", {
         paths: [{ name: "obsidian", message: "core 不得依赖 Obsidian。" }],
-        patterns: [{ group: ["three", "three/*"], message: "core 不得依赖 three。" }],
+        patterns: [
+          { group: ["three", "three/*"], message: "core 不得依赖 three。" },
+          { group: ["**/obsidian/*", "**/render/*", "**/sandbox/*", "**/templates/*"], message: "core 只能依赖 core 内部模块。" },
+        ],
       }],
       "no-restricted-globals": ["error", "document", "window"],
     },
@@ -50,7 +53,7 @@ module.exports = [
     rules: {
       "no-restricted-imports": ["error", {
         paths: [{ name: "obsidian", message: "render 不得依赖 Obsidian。" }],
-        patterns: [{ group: ["obsidian/*"], message: "render 不得依赖 Obsidian。" }],
+        patterns: [{ group: ["obsidian/*", "**/obsidian/*"], message: "render 不得依赖 Obsidian。" }],
       }],
     },
   },
@@ -60,7 +63,7 @@ module.exports = [
       "no-restricted-imports": ["error", {
         paths: [{ name: "obsidian", message: "sandbox 不得依赖 Obsidian。" }],
         patterns: [
-          { group: ["obsidian/*"], message: "sandbox 不得依赖 Obsidian。" },
+          { group: ["obsidian/*", "**/obsidian/*"], message: "sandbox 不得依赖 Obsidian。" },
           { group: ["three", "three/*"], message: "sandbox 不得依赖 three。" },
         ],
       }],
@@ -71,7 +74,7 @@ module.exports = [
     rules: {
       "no-restricted-imports": ["error", {
         paths: [{ name: "obsidian", message: "templates 不得依赖 Obsidian。" }],
-        patterns: [{ group: ["obsidian/*"], message: "templates 不得依赖 Obsidian。" }],
+        patterns: [{ group: ["obsidian/*", "**/obsidian/*"], message: "templates 不得依赖 Obsidian。" }],
       }],
     },
   },

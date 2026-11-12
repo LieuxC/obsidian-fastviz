@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MarkdownSectionInformation } from "obsidian";
-import { replacePlot3DBlock } from "../../src/core/config/replacePlot3DBlock";
+import { replacePlot3DBlock, replacePlotBlock } from "../../src/core/config/replacePlot3DBlock";
 
 function section(lineStart: number, lineEnd: number): MarkdownSectionInformation {
   return { text: "", lineStart, lineEnd };
@@ -68,5 +68,12 @@ describe("replacePlot3DBlock", () => {
     );
     expect(fenceMismatch.matched).toBe(false);
     expect(fenceMismatch.content).toBe("```plot3d\nz: x^2\n~~~");
+  });
+
+  it("replaces 2D plot blocks when language is set to plot", () => {
+    const source = ["```plot", "sin(x)", "```"].join("\n");
+    const result = replacePlotBlock(source, section(0, 2), "sin(x)", "y: sin(x)\nstyle: ocean", "plot");
+    expect(result.matched).toBe(true);
+    expect(result.content).toBe(["```plot", "y: sin(x)", "style: ocean", "```"].join("\n"));
   });
 });

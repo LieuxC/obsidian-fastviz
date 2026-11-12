@@ -1,5 +1,23 @@
-import type { NarrativeStep, PipelineState } from "../../templates/pipeline/schema";
 import type { Store } from "./store";
+
+export interface TimelineStep {
+  id: string;
+  title: string;
+  text?: string;
+  at: number;
+  until?: number;
+  focus?: string[];
+}
+
+export interface TimelineState {
+  time: number;
+  playing: boolean;
+  speed: number;
+  stepIndex: number | null;
+  focus: string[];
+  selectedEventId: string | null;
+  hoverEventId: string | null;
+}
 
 export interface TimelineClock {
   now(): number;
@@ -8,15 +26,15 @@ export interface TimelineClock {
 
 const SPEEDS = [0.25, 0.5, 1, 2, 4] as const;
 
-export class TimelineController {
+export class TimelineController<S extends TimelineState = TimelineState> {
   private lastTime = 0;
   private disposed = false;
-  private readonly steps: NarrativeStep[];
+  private readonly steps: TimelineStep[];
 
   constructor(
-    private readonly store: Store<PipelineState>,
+    private readonly store: Store<S>,
     private readonly totalTime: number,
-    steps: NarrativeStep[],
+    steps: TimelineStep[],
     private readonly clock: TimelineClock,
     private readonly activeEventIdsAt?: (time: number) => string[],
   ) {
@@ -27,14 +45,26 @@ export class TimelineController {
     if (this.disposed || this.store.get().playing || this.totalTime <= 0) return;
     const now = this.clock.now();
     if (!Number.isFinite(now)) return;
+    const state = this.store.get();
+    // 若已播到末尾，点击播放自动从头开始，符合现代播放器直觉
+    const restartFromZero = state.time >= this.totalTime;
+    const startTime = restartFromZero ? 0 : state.time;
+    const startStepIndex = this.indexAt(startTime);
+    const activeStep = startStepIndex === null ? undefined : this.steps[startStepIndex];
+    const nextFocus = activeStep?.focus !== undefined ? [...activeStep.focus] : [];
     this.lastTime = now;
-    this.store.set({ playing: true });
+    this.store.set({
+      time: startTime,
+      stepIndex: startStepIndex,
+      focus: nextFocus,
+      playing: true,
+    } as unknown as Partial<S>);
     this.clock.request(this.onFrame);
   }
 
   pause(): void {
     if (this.disposed || !this.store.get().playing) return;
-    this.store.set({ playing: false });
+    this.store.set({ playing: false } as unknown as Partial<S>);
   }
 
   toggle(): void {
@@ -45,7 +75,15 @@ export class TimelineController {
   seek(time: number): void {
     if (this.disposed || !Number.isFinite(time)) return;
     const bounded = Math.min(this.totalTime, Math.max(0, time));
-    this.store.set({ time: bounded, stepIndex: this.indexAt(bounded) });
+    const current = this.store.get();
+    const nextStepIndex = this.indexAt(bounded);
+    if (nextStepIndex !== current.stepIndex) {
+      const nextStep = nextStepIndex === null ? undefined : this.steps[nextStepIndex];
+      const focus = nextStep?.focus !== undefined ? [...nextStep.focus] : [];
+      this.store.set({ time: bounded, stepIndex: nextStepIndex, focus } as unknown as Partial<S>);
+    } else {
+      this.store.set({ time: bounded, stepIndex: nextStepIndex } as unknown as Partial<S>);
+    }
   }
 
   stepTo(index: number): void {
@@ -53,11 +91,12 @@ export class TimelineController {
     const step = this.steps[index];
     if (step === undefined) return;
     this.pause();
-    this.seek(step.at);
+    const bounded = Math.min(this.totalTime, Math.max(0, step.at));
     this.store.set({
+      time: bounded,
       stepIndex: index,
-      focus: step.focus === undefined ? (this.activeEventIdsAt?.(step.at) ?? []) : [...step.focus],
-    });
+      focus: step.focus === undefined ? (this.activeEventIdsAt?.(bounded) ?? []) : [...step.focus],
+    } as unknown as Partial<S>);
   }
 
   next(): void {
@@ -74,12 +113,12 @@ export class TimelineController {
 
   setSpeed(speed: number): void {
     if (this.disposed || !SPEEDS.includes(speed as typeof SPEEDS[number])) return;
-    this.store.set({ speed });
+    this.store.set({ speed } as unknown as Partial<S>);
   }
 
   dispose(): void {
     if (this.disposed) return;
-    this.store.set({ playing: false });
+    this.store.set({ playing: false } as unknown as Partial<S>);
     this.disposed = true;
   }
 
@@ -125,4 +164,3 @@ export class TimelineController {
     return index;
   }
 }
-

@@ -95,7 +95,7 @@ export class Parser {
         }
         const closing = this.current();
         if (closing.kind !== "RPAREN") {
-          throw syntaxError("函數参数列表缺少右括号", closing);
+          throw syntaxError("函数参数列表缺少右括号", closing);
         }
         this.consume();
         return { type: "call", name: token.text, args, pos: token.pos };

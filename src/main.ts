@@ -12,6 +12,7 @@ import type { SandboxModel } from "./sandbox/sandboxView";
 
 export interface Services {
   settings: () => FastVizSettings;
+  onSettingsChange?: (listener: (settings: FastVizSettings) => void) => () => void;
   scheduler: FrameScheduler;
   visibility: VisibilityManager;
   contextPool: ContextPool;
@@ -26,6 +27,7 @@ export interface Services {
 export default class FastVizPlugin extends Plugin {
   settings: FastVizSettings = { ...DEFAULT_SETTINGS };
   services: Services | null = null;
+  private readonly settingsSubscribers = new Set<(settings: FastVizSettings) => void>();
 
   async onload(): Promise<void> {
     const startupStarted = performance.now();
@@ -70,6 +72,10 @@ export default class FastVizPlugin extends Plugin {
     });
     const services: Services = {
       settings: () => this.settings,
+      onSettingsChange: (listener) => {
+        this.settingsSubscribers.add(listener);
+        return () => this.settingsSubscribers.delete(listener);
+      },
       scheduler,
       visibility,
       contextPool,
@@ -100,6 +106,13 @@ export default class FastVizPlugin extends Plugin {
     this.services?.plotCache.setTtlMs(this.settings.cacheTtlMs);
     this.services?.plot2dCache.setTtlMs(this.settings.cacheTtlMs);
     this.services?.sandboxCache.setTtlMs(this.settings.cacheTtlMs);
+    for (const subscriber of [...this.settingsSubscribers]) {
+      try {
+        subscriber(this.settings);
+      } catch (error) {
+        console.error("[FastViz] settings subscriber failed", error);
+      }
+    }
     await this.saveData(this.settings);
   }
 
@@ -112,6 +125,7 @@ export default class FastVizPlugin extends Plugin {
     const services = this.services;
     if (services === null) return;
     this.services = null;
+    this.settingsSubscribers.clear();
     services.plotCache.dispose();
     services.plot2dCache.dispose();
     services.sandboxCache.dispose();

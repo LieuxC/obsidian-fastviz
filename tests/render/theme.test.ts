@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Plugin } from "obsidian";
-import { sampleColormap } from "../../src/render/colormap";
+import { colormapCssGradient, sampleColormap } from "../../src/render/colormap";
+import { getPlotStylePreset } from "../../src/render/styles";
 import { readThemeInfo, themeInfoEquals } from "../../src/render/theme";
 import { ThemeWatcher } from "../../obsidian/themeWatcher";
-import type { ThemeInfo } from "../../src/core/types";
+import { COLORMAPS, PLOT_STYLES, type ThemeInfo } from "../../src/core/types";
 
 describe("sampleColormap", () => {
   it("writes the endpoint colors as normalized RGB values", () => {
@@ -26,6 +27,33 @@ describe("sampleColormap", () => {
     sampleColormap("viridis", 10, out, 0);
     expect(out[0]).toBeCloseTo(253 / 255, 6);
     expect(() => sampleColormap("viridis", 0.5, out, 1)).toThrow();
+  });
+
+  it("supports all built-in colormaps and style presets across light and dark themes", () => {
+    const out = new Float32Array(3);
+    for (const name of COLORMAPS) {
+      sampleColormap(name, 0, out, 0);
+      expect(out.every((channel) => Number.isFinite(channel) && channel >= 0 && channel <= 1)).toBe(true);
+      sampleColormap(name, 1, out, 0);
+      expect(out.every((channel) => Number.isFinite(channel) && channel >= 0 && channel <= 1)).toBe(true);
+      expect(colormapCssGradient(name)).toContain("linear-gradient");
+    }
+
+    const baseTheme: ThemeInfo = {
+      mode: "light",
+      textColor: "#222",
+      mutedColor: "#666",
+      gridColor: "#ddd",
+      accentColor: "#0ea5e9",
+      backgroundColor: "#fff",
+      fontFamily: "sans-serif",
+    };
+    for (const style of PLOT_STYLES) {
+      const lightPreset = getPlotStylePreset(style, baseTheme);
+      const darkPreset = getPlotStylePreset(style, { ...baseTheme, mode: "dark" });
+      expect(lightPreset.curveColors.length).toBeGreaterThanOrEqual(8);
+      expect(darkPreset.curveColors.length).toBeGreaterThanOrEqual(8);
+    }
   });
 });
 

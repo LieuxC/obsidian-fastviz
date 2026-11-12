@@ -1,10 +1,10 @@
 import type { Plugin } from "obsidian";
-import type { ThemeInfo } from "../src/core/types";
+import type { ThemeInfo, ThemeSource } from "../src/core/types";
 import { readThemeInfo, themeInfoEquals } from "../src/render/theme";
 
 type ThemeReader = () => ThemeInfo;
 
-export class ThemeWatcher {
+export class ThemeWatcher implements ThemeSource {
   private theme: ThemeInfo;
   private readonly subscribers = new Set<(theme: ThemeInfo) => void>();
   private isDisposed = false;

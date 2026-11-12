@@ -1,11 +1,12 @@
 import { FastVizError } from "../errors";
 import { compileExpression, evaluateConstant, type CompiledExpression } from "../expr";
 import { CONSTANTS, FUNCTIONS } from "../expr/functions";
-import type { Curve2D, ParamSpec, Plot2DSpec, Range } from "../types";
+import { PLOT_STYLES, type Curve2D, type ParamSpec, type Plot2DSpec, type PlotStyle, type Range } from "../types";
 import { detectForm, type SourceForm, type YamlParser } from "./detect";
 
 export type { YamlParser } from "./detect";
 
+type RawRange = [string | number, string | number];
 type ParametricInput = { x: string; y: string; t: unknown };
 
 export interface CompiledPlot2D {
@@ -18,7 +19,7 @@ export interface CompiledPlot2D {
 }
 
 const DEFAULT_X: Range = { min: -10, max: 10 };
-const DEFAULT_KEYS = ["y", "parametric", "x", "yRange", "params", "height", "title"] as const;
+const DEFAULT_KEYS = ["y", "parametric", "x", "yRange", "params", "style", "height", "title"] as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -33,9 +34,10 @@ function numberValue(value: unknown, label: string): number {
   return value;
 }
 
-function parseRange(value: unknown, label: string): Range {
+function parseRange(value: unknown, label: string): { range: Range; raw: RawRange } {
   if (!Array.isArray(value) || value.length !== 2) invalid(`${label}必须是包含两个端点的范围。`);
-  const endpoints = value.map((item, index) => {
+  const raw = value as unknown[];
+  const endpoints = raw.map((item, index) => {
     if (typeof item === "number") return numberValue(item, `${label}[${index}]`);
     if (typeof item === "string") return evaluateConstant(item);
     return invalid(`${label}[${index}]必须是数字或常量表达式。`);
@@ -45,7 +47,13 @@ function parseRange(value: unknown, label: string): Range {
   if (min === undefined || max === undefined || !(min < max) || !Number.isFinite(max - min)) {
     invalid(`${label}必须是有限且递增的范围。`);
   }
-  return { min, max };
+  const rawMin = raw[0];
+  const rawMax = raw[1];
+  if ((typeof rawMin !== "number" && typeof rawMin !== "string")
+    || (typeof rawMax !== "number" && typeof rawMax !== "string")) {
+    invalid(`${label}必须是数字或常量表达式。`);
+  }
+  return { range: { min, max }, raw: [rawMin, rawMax] };
 }
 
 function parseParams(value: unknown): ParamSpec[] {
@@ -106,7 +114,7 @@ function parseParametric(value: unknown): ParametricInput[] {
       invalid(`第 ${index + 1} 个参数曲线的 x 和 y 必须是表达式字符串。`);
     }
     if (entry.t === undefined) invalid(`第 ${index + 1} 个参数曲线必须包含 t 范围。`);
-    return { x: entry.x, y: entry.y, t: entry.t };
+    return { x: entry.x.trim(), y: entry.y.trim(), t: entry.t };
   });
 }
 
@@ -124,6 +132,14 @@ function parseYamlObject(text: string, parseYaml: YamlParser): Record<string, un
     throw new FastVizError("CONFIG_UNKNOWN_KEY", `未知配置键“${unknown}”。允许的键：${DEFAULT_KEYS.join(", ")}。`);
   }
   return value;
+}
+
+function parseStyle(value: unknown): PlotStyle | null {
+  if (value === undefined) return null;
+  if (typeof value === "string" && (PLOT_STYLES as readonly string[]).includes(value)) {
+    return value as PlotStyle;
+  }
+  invalid(`style 只支持 ${PLOT_STYLES.join("、")}。`);
 }
 
 function curveSources(form: SourceForm, yaml: Record<string, unknown> | undefined): string[] {
@@ -153,23 +169,40 @@ function compileWithContext<T>(expression: string, variables: string[], index: n
 export function parsePlot2D(source: string, parseYaml: YamlParser): CompiledPlot2D {
   const form = detectForm(source);
   const yaml = form.form === "L2" ? parseYamlObject(form.text, parseYaml) : undefined;
+  const rawRanges: Record<string, RawRange> = {};
   const params = parseParams(yaml?.params);
   const functions = curveSources(form, yaml);
   const parametric = form.form === "L2" ? parseParametric(yaml?.parametric) : [];
   const curveSpecs: Curve2D[] = [
     ...functions.map((y): Curve2D => ({ type: "function", y })),
-    ...parametric.map((curve, index): Curve2D => ({
-      type: "parametric",
-      x: curve.x,
-      y: curve.y,
-      t: parseRange(curve.t, `parametric[${index}].t`),
-    })),
+    ...parametric.map((curve, index): Curve2D => {
+      const curveIndex = functions.length + index;
+      const parsedT = parseRange(curve.t, `parametric[${index}].t`);
+      rawRanges[`curve.${curveIndex}.t`] = parsedT.raw;
+      return {
+        type: "parametric",
+        x: curve.x,
+        y: curve.y,
+        t: parsedT.range,
+      };
+    }),
   ];
   if (curveSpecs.length === 0) invalid("配置至少需要一个函数或参数曲线。");
   if (curveSpecs.length > 8) throw new FastVizError("CONFIG_LIMIT", "曲线数量不能超过 8 条。");
 
-  const x = yaml?.x === undefined ? { ...DEFAULT_X } : parseRange(yaml.x, "x");
-  const y = yaml?.yRange === undefined ? null : parseRange(yaml.yRange, "yRange");
+  const xExplicit = yaml?.x !== undefined;
+  let x = { ...DEFAULT_X };
+  if (yaml?.x !== undefined) {
+    const parsedX = parseRange(yaml.x, "x");
+    x = parsedX.range;
+    rawRanges.x = parsedX.raw;
+  }
+  let y: Range | null = null;
+  if (yaml?.yRange !== undefined) {
+    const parsedY = parseRange(yaml.yRange, "yRange");
+    y = parsedY.range;
+    rawRanges.yRange = parsedY.raw;
+  }
   const height = yaml?.height === undefined ? 320 : numberValue(yaml.height, "height");
   if (height < 200 || height > 1200) throw new FastVizError("CONFIG_LIMIT", "height 必须在 200 到 1200 之间。");
   const title = yaml?.title;
@@ -177,6 +210,7 @@ export function parsePlot2D(source: string, parseYaml: YamlParser): CompiledPlot
   if (typeof title === "string" && title.length > 100) {
     throw new FastVizError("CONFIG_LIMIT", "title 不能超过 100 个字符。");
   }
+  const style = parseStyle(yaml?.style);
 
   const spec: Plot2DSpec = {
     kind: "plot",
@@ -184,9 +218,15 @@ export function parsePlot2D(source: string, parseYaml: YamlParser): CompiledPlot
     x,
     y,
     params,
+    ...(style !== null ? { style } : {}),
     height,
     title: (title as string | undefined) ?? null,
   };
+  if (Object.keys(rawRanges).length > 0) {
+    Object.defineProperty(spec, "rawRanges", { value: rawRanges, enumerable: false, configurable: false });
+  }
+  Object.defineProperty(spec, "xExplicit", { value: xExplicit, enumerable: false, configurable: false });
+
   const paramNames = params.map((param) => param.name);
   const compiledCurves: CompiledPlot2D["curves"] = curveSpecs.map((curve, index) => {
     if (curve.type === "function") {
