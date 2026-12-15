@@ -1,0 +1,559 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  .bh-stage {
+    position: relative;
+    width: 100%;
+    height: 400px;
+    border-radius: 10px;
+    overflow: hidden;
+    background: #02040a;
+    border: 1px solid var(--fv-border, rgba(148, 163, 184, 0.25));
+    cursor: grab;
+  }
+  .bh-stage.dragging { cursor: grabbing; }
+  canvas { display: block; width: 100%; height: 100%; }
+  .bh-overlay {
+    position: absolute;
+    left: 10px;
+    top: 10px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    pointer-events: none;
+  }
+  .bh-pill {
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(2, 6, 23, 0.62);
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    color: #e2e8f0;
+    font-size: 11px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .bh-hint {
+    position: absolute;
+    right: 12px;
+    bottom: 10px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(2, 6, 23, 0.56);
+    color: rgba(226, 232, 240, 0.8);
+    font-size: 11px;
+    pointer-events: none;
+  }
+  .bh-fallback {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    padding: 24px;
+    color: #cbd5e1;
+    text-align: center;
+    font-size: 13px;
+  }
+</style>
+</head>
+<body>
+<div class="fv-root">
+  <div class="fv-panel fv-row" style="justify-content: space-between;">
+    <div class="fv-row">
+      <span class="fv-badge" id="bhName">Gargantua · 史瓦西/克尔引力透镜</span>
+      <span class="fv-muted" id="bhSub">WebGL2 实时测地线光线步进（完全离线）</span>
+    </div>
+    <div class="fv-row">
+      <button type="button" class="fv-btn" id="toggleAnim">暂停吸积盘</button>
+      <button type="button" class="fv-btn" id="resetCam">重置视角</button>
+    </div>
+  </div>
+
+  <div class="bh-stage" id="stage">
+    <canvas id="gl"></canvas>
+    <div class="bh-overlay" id="telemetry"></div>
+    <div class="bh-hint">左键拖拽 360° 环绕观察引力透镜与爱因斯坦环 · 下方滑块实时调参</div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const fv = window.fastviz;
+  const props = (fv && fv.props) || {};
+  const initParams = (fv && fv.params) || {};
+
+  if (typeof props.name === "string" && props.name.trim()) {
+    document.getElementById("bhName").textContent = props.name.trim();
+  }
+
+  const stage = document.getElementById("stage");
+  const canvas = document.getElementById("gl");
+  const telemetry = document.getElementById("telemetry");
+  const toggleAnimBtn = document.getElementById("toggleAnim");
+  const resetCamBtn = document.getElementById("resetCam");
+
+  const state = {
+    yaw: typeof props.yaw === "number" ? props.yaw : 0.25,
+    pitch: typeof initParams.inclination === "number" ? initParams.inclination : 0.14,
+    distance: typeof props.distance === "number" ? props.distance : 13.5,
+    spin: typeof initParams.spin === "number" ? initParams.spin : 0.85,
+    diskGlow: typeof initParams.diskGlow === "number" ? initParams.diskGlow : 1.15,
+    lensing: typeof initParams.lensing === "number" ? initParams.lensing : 1.0,
+    doppler: typeof initParams.doppler === "boolean" ? initParams.doppler : true,
+    starfield: typeof initParams.starfield === "boolean" ? initParams.starfield : true,
+    animating: true,
+    dragging: false,
+    lastX: 0,
+    lastY: 0,
+    simTime: 0,
+    lastFrameMs: 0
+  };
+
+  const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "high-performance" });
+  if (!gl) {
+    stage.innerHTML = "";
+    const msg = document.createElement("div");
+    msg.className = "bh-fallback";
+    msg.textContent = "当前环境不支持 WebGL2，无法运行引力透镜光线步进着色器。";
+    stage.append(msg);
+    return;
+  }
+
+  const VERT_SRC = `#version 300 es
+  precision highp float;
+  const vec2 POS[3] = vec2[3](
+    vec2(-1.0, -1.0),
+    vec2( 3.0, -1.0),
+    vec2(-1.0,  3.0)
+  );
+  out vec2 vUv;
+  void main() {
+    vec2 p = POS[gl_VertexID];
+    vUv = p * 0.5 + 0.5;
+    gl_Position = vec4(p, 0.0, 1.0);
+  }`;
+
+  const FRAG_SRC = `#version 300 es
+  precision highp float;
+
+  in vec2 vUv;
+  out vec4 fragColor;
+
+  uniform vec2 uResolution;
+  uniform float uTime;
+  uniform float uYaw;
+  uniform float uPitch;
+  uniform float uDistance;
+  uniform float uSpin;
+  uniform float uDiskGlow;
+  uniform float uLensing;
+  uniform float uDoppler;
+  uniform float uStarfield;
+
+  float hash13(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.zyx + 31.32);
+    return fract((p.x + p.y) * p.z);
+  }
+
+  float noise3(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n000 = hash13(i + vec3(0.0, 0.0, 0.0));
+    float n100 = hash13(i + vec3(1.0, 0.0, 0.0));
+    float n010 = hash13(i + vec3(0.0, 1.0, 0.0));
+    float n110 = hash13(i + vec3(1.0, 1.0, 0.0));
+    float n001 = hash13(i + vec3(0.0, 0.0, 1.0));
+    float n101 = hash13(i + vec3(1.0, 0.0, 1.0));
+    float n011 = hash13(i + vec3(0.0, 1.0, 1.0));
+    float n111 = hash13(i + vec3(1.0, 1.0, 1.0));
+    float nx00 = mix(n000, n100, f.x);
+    float nx10 = mix(n010, n110, f.x);
+    float nx01 = mix(n001, n101, f.x);
+    float nx11 = mix(n011, n111, f.x);
+    return mix(mix(nx00, nx10, f.y), mix(nx01, nx11, f.y), f.z);
+  }
+
+  float fbm(vec3 p) {
+    float v = 0.0;
+    float a = 0.52;
+    for (int i = 0; i < 4; i++) {
+      v += a * noise3(p);
+      p = p * 2.08 + vec3(13.1, 7.7, 5.3);
+      a *= 0.5;
+    }
+    return v;
+  }
+
+  // Approximate blackbody color temperature (temp in [0.15, 2.2])
+  vec3 blackbody(float temp) {
+    float t = clamp(temp, 0.12, 2.2);
+    vec3 cool = vec3(0.82, 0.16, 0.04);
+    vec3 warm = vec3(1.00, 0.54, 0.16);
+    vec3 hot  = vec3(1.00, 0.90, 0.72);
+    vec3 blue = vec3(0.76, 0.89, 1.00);
+    if (t < 0.65) return mix(cool, warm, smoothstep(0.12, 0.65, t));
+    if (t < 1.25) return mix(warm, hot, smoothstep(0.65, 1.25, t));
+    return mix(hot, blue, smoothstep(1.25, 2.2, t));
+  }
+
+  vec3 sampleBackground(vec3 dir) {
+    vec3 d = normalize(dir);
+    // Subtle deep-space cosmic indigo/amber galactic plane gradient
+    float galPlane = exp(-abs(d.y * 0.85 + d.x * 0.25) * 4.5);
+    float dust = fbm(d * 3.8 + vec3(2.1, -1.4, 0.8));
+    vec3 bg = vec3(0.008, 0.012, 0.024) + galPlane * dust * vec3(0.045, 0.055, 0.095);
+
+    if (uStarfield > 0.5) {
+      vec3 cell = floor(d * 170.0);
+      float rnd = hash13(cell);
+      if (rnd > 0.986) {
+        vec3 center = normalize(cell + 0.5);
+        float ang = length(d - center) * 170.0;
+        float core = exp(-ang * ang * 22.0);
+        float hue = hash13(cell + 19.7);
+        vec3 starCol = mix(vec3(0.78, 0.88, 1.0), vec3(1.0, 0.86, 0.68), hue);
+        float mag = smoothstep(0.986, 1.0, rnd);
+        bg += starCol * core * (0.65 + 1.8 * mag);
+      }
+      vec3 cell2 = floor(d * 85.0 + 7.3);
+      float rnd2 = hash13(cell2);
+      if (rnd2 > 0.992) {
+        vec3 center2 = normalize(cell2 - 7.3 + 0.5);
+        float ang2 = length(d - center2) * 85.0;
+        float core2 = exp(-ang2 * ang2 * 18.0);
+        bg += vec3(0.95, 0.96, 1.0) * core2 * 1.45;
+      }
+    }
+    return bg;
+  }
+
+  vec3 sampleAccretionDisk(vec3 hitPos, vec3 rayDir, float r, float weight) {
+    float rIn = 2.15;
+    float rOut = 8.4;
+    if (r < rIn * 0.92 || r > rOut) return vec3(0.0);
+
+    float innerEdge = smoothstep(rIn * 0.92, rIn + 0.42, r);
+    float outerEdge = 1.0 - smoothstep(rOut * 0.62, rOut, r);
+    float radial = innerEdge * outerEdge;
+    if (radial <= 0.0005) return vec3(0.0);
+
+    // Keplerian differential swirl using seamless trig coordinates
+    float angle = atan(hitPos.z, hitPos.x);
+    float omega = 1.85 / pow(max(r, 1.4), 1.35);
+    float twist = angle + uTime * omega * (0.45 + 0.75 * uSpin) + 2.6 * log(r);
+    vec3 swirlCoord = vec3(cos(twist) * 2.2, sin(twist) * 2.2, r * 1.15 - uTime * 0.08);
+    float filaments = fbm(swirlCoord);
+    float fineRings = 0.55 + 0.45 * sin(r * 7.5 + filaments * 5.2);
+    float density = radial * (0.35 + 0.95 * filaments) * (0.65 + 0.35 * fineRings);
+
+    // Relativistic Doppler beaming (approaching side hotter & brighter, receding side redshifted & dimmer)
+    vec3 tangent = normalize(vec3(-hitPos.z, 0.0, hitPos.x));
+    float beta = clamp((0.46 * uSpin) / sqrt(max(r * 0.42, 0.85)), 0.0, 0.62);
+    float cosTheta = dot(tangent, -normalize(rayDir));
+    float gamma = inversesqrt(max(0.15, 1.0 - beta * beta));
+    float dopplerD = mix(1.0, 1.0 / (gamma * (1.0 - beta * cosTheta)), uDoppler);
+
+    float baseTemp = 1.45 * pow(rIn / max(r, rIn), 0.72);
+    float observedTemp = baseTemp * pow(dopplerD, 0.72);
+    float beaming = pow(clamp(dopplerD, 0.35, 2.35), 2.35);
+
+    vec3 col = blackbody(observedTemp);
+    return col * density * beaming * uDiskGlow * weight;
+  }
+
+  vec3 acesToneMap(vec3 x) {
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+  }
+
+  void main() {
+    vec2 uv = (gl_FragCoord.xy - 0.5 * uResolution) / min(uResolution.x, uResolution.y);
+
+    // Camera orbit around black hole origin
+    float cp = cos(uPitch), sp = sin(uPitch);
+    float cy = cos(uYaw), sy = sin(uYaw);
+    vec3 ro = vec3(uDistance * cp * sin(uYaw), uDistance * sp, uDistance * cp * cos(uYaw));
+    vec3 fwd = normalize(-ro);
+    vec3 worldUp = vec3(0.0, 1.0, 0.0);
+    vec3 right = normalize(cross(fwd, worldUp));
+    vec3 up = cross(right, fwd);
+
+    vec3 rd = normalize(fwd * 1.42 + right * uv.x + up * uv.y);
+
+    // Schwarzschild null-geodesic integration: d^2 r / dl^2 = -1.5 * rs * h^2 * r / |r|^5
+    vec3 p = ro;
+    vec3 v = rd;
+    vec3 Lvec = cross(p, v);
+    float h2 = dot(Lvec, Lvec);
+
+    vec3 accum = vec3(0.0);
+    float transmittance = 1.0;
+    float minR = 1e6;
+    bool captured = false;
+
+    const float RS = 1.0;
+    const int MAX_STEPS = 148;
+
+    for (int i = 0; i < MAX_STEPS; i++) {
+      float r2 = dot(p, p);
+      float r = sqrt(r2);
+      minR = min(minR, r);
+
+      if (r <= RS * 1.02) {
+        captured = true;
+        break;
+      }
+      if (r > 32.0 && dot(p, v) > 0.0) {
+        break;
+      }
+
+      float dt = clamp(0.042 * r, 0.028, 0.34);
+
+      // Velocity Verlet relativistic deflection step
+      float r5 = r2 * r2 * r;
+      vec3 acc = -1.5 * uLensing * RS * h2 * p / max(r5, 1e-4);
+      vec3 pNext = p + v * dt + 0.5 * acc * dt * dt;
+      float rNext2 = dot(pNext, pNext);
+      float rNext = sqrt(rNext2);
+      vec3 accNext = -1.5 * uLensing * RS * h2 * pNext / max(rNext2 * rNext2 * rNext, 1e-4);
+      vec3 vNext = normalize(v + 0.5 * (acc + accNext) * dt);
+
+      // Exact equatorial plane crossing for crisp primary + lensed secondary disk images
+      if ((p.y > 0.0 && pNext.y <= 0.0) || (p.y < 0.0 && pNext.y >= 0.0)) {
+        float frac = clamp(abs(p.y) / max(abs(p.y - pNext.y), 1e-5), 0.0, 1.0);
+        vec3 hit = mix(p, pNext, frac);
+        float hitR = length(hit.xz);
+        vec3 diskEmission = sampleAccretionDisk(hit, v, hitR, 1.35);
+        accum += transmittance * diskEmission;
+        float optDepth = smoothstep(2.05, 2.7, hitR) * (1.0 - smoothstep(5.5, 8.4, hitR));
+        transmittance *= mix(1.0, 0.42, optDepth * 0.55);
+      }
+
+      // Soft volumetric corona glow near equatorial slab
+      float slab = exp(-abs(p.y) * 5.4);
+      if (slab > 0.08 && r > 2.0 && r < 8.5) {
+        vec3 vol = sampleAccretionDisk(p, v, r, 0.14 * slab * dt);
+        accum += transmittance * vol;
+      }
+
+      // Subtle photon sphere halo right outside 1.5 r_s
+      float phDist = abs(r - 1.52 * RS);
+      accum += transmittance * vec3(1.0, 0.78, 0.48) * exp(-phDist * 14.0) * 0.018 * dt * uDiskGlow;
+
+      p = pNext;
+      v = vNext;
+      if (transmittance < 0.015) break;
+    }
+
+    // Crisp relativistic photon ring enhancement along critical impact parameter
+    float ringGlow = exp(-pow((minR - 1.50 * RS) * 9.0, 2.0)) * (captured ? 0.18 : 0.48) * uDiskGlow;
+    accum += vec3(1.0, 0.84, 0.62) * ringGlow * transmittance;
+
+    if (!captured) {
+      accum += transmittance * sampleBackground(v);
+    }
+
+    vec3 mapped = acesToneMap(accum * 1.15);
+    mapped = pow(mapped, vec3(1.0 / 2.2));
+    fragColor = vec4(mapped, 1.0);
+  }`;
+
+  function compileShader(type, src) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, src);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      const log = gl.getShaderInfoLog(shader) || "Shader compile error";
+      gl.deleteShader(shader);
+      throw new Error(log);
+    }
+    return shader;
+  }
+
+  let program;
+  try {
+    const vs = compileShader(gl.VERTEX_SHADER, VERT_SRC);
+    const fs = compileShader(gl.FRAGMENT_SHADER, FRAG_SRC);
+    program = gl.createProgram();
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.linkProgram(program);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(program) || "Program link error");
+    }
+  } catch (err) {
+    stage.innerHTML = "";
+    const msg = document.createElement("div");
+    msg.className = "bh-fallback";
+    msg.textContent = "黑洞着色器编译失败：" + (err instanceof Error ? err.message : String(err));
+    stage.append(msg);
+    return;
+  }
+
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  gl.useProgram(program);
+
+  const loc = {
+    uResolution: gl.getUniformLocation(program, "uResolution"),
+    uTime: gl.getUniformLocation(program, "uTime"),
+    uYaw: gl.getUniformLocation(program, "uYaw"),
+    uPitch: gl.getUniformLocation(program, "uPitch"),
+    uDistance: gl.getUniformLocation(program, "uDistance"),
+    uSpin: gl.getUniformLocation(program, "uSpin"),
+    uDiskGlow: gl.getUniformLocation(program, "uDiskGlow"),
+    uLensing: gl.getUniformLocation(program, "uLensing"),
+    uDoppler: gl.getUniformLocation(program, "uDoppler"),
+    uStarfield: gl.getUniformLocation(program, "uStarfield")
+  };
+
+  function updateTelemetry() {
+    const deg = (state.pitch * 180 / Math.PI).toFixed(1);
+    const chips = [
+      `倾角 ${deg}°`,
+      `自旋 a*=${state.spin.toFixed(2)}`,
+      `引力弯曲 ${state.lensing.toFixed(2)}×`,
+      `多普勒 ${state.doppler ? "开" : "关"}`,
+      "光子球 1.5 rₛ · 阴影 ≈ 2.6 rₛ"
+    ];
+    telemetry.replaceChildren(...chips.map(text => {
+      const span = document.createElement("span");
+      span.className = "bh-pill";
+      span.textContent = text;
+      return span;
+    }));
+  }
+
+  function resize() {
+    const rect = stage.getBoundingClientRect();
+    const dpr = Math.min(1.5, window.devicePixelRatio || 1);
+    const w = Math.max(240, Math.round(rect.width * dpr));
+    const h = Math.max(180, Math.round(rect.height * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+      gl.viewport(0, 0, w, h);
+    }
+  }
+
+  function drawFrame() {
+    resize();
+    gl.useProgram(program);
+    gl.bindVertexArray(vao);
+    gl.uniform2f(loc.uResolution, canvas.width, canvas.height);
+    gl.uniform1f(loc.uTime, state.simTime);
+    gl.uniform1f(loc.uYaw, state.yaw);
+    gl.uniform1f(loc.uPitch, state.pitch);
+    gl.uniform1f(loc.uDistance, state.distance);
+    gl.uniform1f(loc.uSpin, state.spin);
+    gl.uniform1f(loc.uDiskGlow, state.diskGlow);
+    gl.uniform1f(loc.uLensing, state.lensing);
+    gl.uniform1f(loc.uDoppler, state.doppler ? 1.0 : 0.0);
+    gl.uniform1f(loc.uStarfield, state.starfield ? 1.0 : 0.0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  let rafId = 0;
+  function tick(now) {
+    rafId = 0;
+    if (state.lastFrameMs > 0) {
+      const dt = Math.min(0.05, Math.max(0, (now - state.lastFrameMs) / 1000));
+      if (state.animating) state.simTime += dt;
+    }
+    state.lastFrameMs = now;
+    drawFrame();
+    if (state.animating) {
+      rafId = window.requestAnimationFrame(tick);
+    }
+  }
+
+  function ensureRunning() {
+    if (rafId === 0) {
+      state.lastFrameMs = 0;
+      rafId = window.requestAnimationFrame(tick);
+    }
+  }
+
+  toggleAnimBtn.addEventListener("click", () => {
+    state.animating = !state.animating;
+    toggleAnimBtn.textContent = state.animating ? "暂停吸积盘" : "继续旋转";
+    if (state.animating) ensureRunning();
+    else drawFrame();
+  });
+
+  resetCamBtn.addEventListener("click", () => {
+    state.yaw = typeof props.yaw === "number" ? props.yaw : 0.25;
+    state.distance = typeof props.distance === "number" ? props.distance : 13.5;
+    drawFrame();
+    updateTelemetry();
+  });
+
+  stage.addEventListener("pointerdown", e => {
+    state.dragging = true;
+    state.lastX = e.clientX;
+    state.lastY = e.clientY;
+    stage.classList.add("dragging");
+    stage.setPointerCapture(e.pointerId);
+  });
+
+  stage.addEventListener("pointermove", e => {
+    if (!state.dragging) return;
+    const dx = e.clientX - state.lastX;
+    const dy = e.clientY - state.lastY;
+    state.lastX = e.clientX;
+    state.lastY = e.clientY;
+    state.yaw -= dx * 0.008;
+    state.pitch = Math.max(-1.42, Math.min(1.42, state.pitch + dy * 0.008));
+    updateTelemetry();
+    if (!state.animating) drawFrame();
+  });
+
+  function stopDrag(e) {
+    if (!state.dragging) return;
+    state.dragging = false;
+    stage.classList.remove("dragging");
+    try { stage.releasePointerCapture(e.pointerId); } catch (_) {}
+  }
+  stage.addEventListener("pointerup", stopDrag);
+  stage.addEventListener("pointercancel", stopDrag);
+
+  stage.addEventListener("wheel", e => {
+    e.preventDefault();
+    state.distance = Math.max(5.5, Math.min(26.0, state.distance * (e.deltaY > 0 ? 1.07 : 0.93)));
+    if (!state.animating) drawFrame();
+  }, { passive: false });
+
+  if (fv) {
+    fv.onParams(next => {
+      if (typeof next.spin === "number") state.spin = next.spin;
+      if (typeof next.inclination === "number") state.pitch = next.inclination;
+      if (typeof next.diskGlow === "number") state.diskGlow = next.diskGlow;
+      if (typeof next.lensing === "number") state.lensing = next.lensing;
+      if (typeof next.doppler === "boolean") state.doppler = next.doppler;
+      if (typeof next.starfield === "boolean") state.starfield = next.starfield;
+      updateTelemetry();
+      if (!state.animating) drawFrame();
+    });
+    fv.onResume(() => { state.lastFrameMs = 0; });
+  }
+
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(() => drawFrame()).observe(stage);
+  }
+
+  updateTelemetry();
+  ensureRunning();
+})();
+</script>
+</body>
+</html>

@@ -1,23 +1,34 @@
 import { FastVizError } from "../errors";
 import { compileExpression, evaluateConstant, type CompiledExpression } from "../expr";
-import { CONSTANTS, FUNCTIONS } from "../expr/functions";
 import { LIMITS } from "../sampling/limits";
 import {
   COLORMAPS,
+  PLOT3D_FINISHES,
   PLOT_STYLES,
   STYLE_DEFAULT_COLORMAP,
   type Colormap,
   type Curve3DSpec,
-  type ParamSpec,
+  type Plot3DFinish,
   type Plot3DSpec,
   type PlotStyle,
   type Point3DSpec,
   type Range,
   type Surface3D,
   type SurfaceAppearance,
+  type Vector3DSpec,
   type View3D,
 } from "../types";
+import { parseColor } from "./color";
 import { detectForm, type SourceForm, type YamlParser } from "./detect";
+import {
+  exprString,
+  invalid,
+  isRecord,
+  numberValue,
+  parseLabel,
+  parseNumericParamsAndPresets,
+  parseReadout,
+} from "./paramHelpers";
 
 export type { YamlParser } from "./detect";
 
@@ -34,12 +45,18 @@ type ExplicitInput = {
   z: string;
   appearance: SurfaceAppearance;
 };
+type ImplicitInput = {
+  expr: string;
+  iso?: number;
+  appearance: SurfaceAppearance;
+};
 
 export interface CompiledPlot3D {
   spec: Plot3DSpec;
   surfaces: Array<
     | { type: "explicit"; z: CompiledExpression; resolution?: number }
     | { type: "parametric"; x: CompiledExpression; y: CompiledExpression; z: CompiledExpression; u: Range; v: Range; resolution?: number }
+    | { type: "implicit"; expr: CompiledExpression; iso: number; resolution?: number }
   >;
   curves: Array<{
     x: CompiledExpression;
@@ -52,38 +69,28 @@ export interface CompiledPlot3D {
     y: CompiledExpression;
     z: CompiledExpression;
   }>;
+  vectors: Array<{
+    x: CompiledExpression;
+    y: CompiledExpression;
+    z: CompiledExpression;
+    dx: CompiledExpression;
+    dy: CompiledExpression;
+    dz: CompiledExpression;
+  }>;
+  readout: Array<{
+    label: string;
+    expr: CompiledExpression;
+    precision?: number;
+  }>;
   paramNames: string[];
 }
 
 const DEFAULT_RANGE: Range = { min: -5, max: 5 };
 const DEFAULT_VIEW: View3D = { yaw: -45, pitch: 30, distance: 2.6 };
 const DEFAULT_KEYS = [
-  "z", "parametric", "curves", "points", "x", "y", "zRange", "params", "resolution",
-  "colormap", "style", "opacity", "wireframe", "view", "height", "title",
+  "z", "parametric", "implicit", "curves", "points", "vectors", "x", "y", "zRange", "params", "readout",
+  "resolution", "colormap", "style", "finish", "contours", "floorProjection", "opacity", "wireframe", "view", "height", "title",
 ] as const;
-
-const NAMED_COLORS: Readonly<Record<string, string>> = {
-  sky: "#0ea5e9",
-  blue: "#2563eb",
-  teal: "#0d9488",
-  emerald: "#10b981",
-  green: "#16a34a",
-  amber: "#f59e0b",
-  orange: "#ea580c",
-  rose: "#f43f5e",
-  red: "#dc2626",
-  violet: "#8b5cf6",
-  indigo: "#6366f1",
-  slate: "#64748b",
-};
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function invalid(message: string): never {
-  throw new FastVizError("CONFIG_INVALID", message);
-}
 
 function parseYamlObject(text: string, parseYaml: YamlParser): Record<string, unknown> {
   let value: unknown;
@@ -94,13 +101,6 @@ function parseYamlObject(text: string, parseYaml: YamlParser): Record<string, un
     throw new FastVizError("CONFIG_INVALID", `YAML 配置无法解析：${message}`);
   }
   if (!isRecord(value)) invalid("L2 配置必须是键值对象。");
-  return value;
-}
-
-function numberValue(value: unknown, label: string): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    invalid(`${label}必须是有限数字。`);
-  }
   return value;
 }
 
@@ -130,64 +130,6 @@ function parseRange(value: unknown, label: string): { range: Range; raw: RawRang
   return { range: { min, max }, raw: [rawMin, rawMax] };
 }
 
-function parseParams(value: unknown): ParamSpec[] {
-  if (value === undefined) return [];
-  if (!isRecord(value)) invalid("params 必须是参数对象。");
-  const entries = Object.entries(value);
-  if (entries.length > 6) {
-    throw new FastVizError("CONFIG_LIMIT", "参数数量不能超过 6 个。");
-  }
-
-  return entries.map(([name, raw]) => {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) invalid(`参数名“${name}”不是合法标识符。`);
-    if (["x", "y", "u", "v", "t"].includes(name)
-      || Object.hasOwn(CONSTANTS, name)
-      || Object.hasOwn(FUNCTIONS, name)) {
-      invalid(`参数名“${name}”与内置变量、常量或函数冲突。`);
-    }
-
-    let minValue: unknown;
-    let maxValue: unknown;
-    let initialValue: unknown;
-    let stepValue: unknown;
-    if (Array.isArray(raw)) {
-      if (raw.length !== 3) invalid(`参数“${name}”的简写格式必须为 [min, max, value]。`);
-      [minValue, maxValue, initialValue] = raw;
-    } else if (isRecord(raw)) {
-      const allowed = new Set(["min", "max", "value", "step"]);
-      const unknown = Object.keys(raw).find((key) => !allowed.has(key));
-      if (unknown !== undefined) {
-        throw new FastVizError("CONFIG_UNKNOWN_KEY", `参数“${name}”包含未知键“${unknown}”。`);
-      }
-      minValue = raw.min;
-      maxValue = raw.max;
-      initialValue = raw.value;
-      stepValue = raw.step;
-    } else {
-      invalid(`参数“${name}”必须是参数对象或 [min, max, value]。`);
-    }
-
-    const min = numberValue(minValue, `参数“${name}”的 min`);
-    const max = numberValue(maxValue, `参数“${name}”的 max`);
-    const span = max - min;
-    if (!(min < max) || !Number.isFinite(span)) invalid(`参数“${name}”范围必须有限且递增。`);
-    const valueNumber = initialValue === undefined
-      ? min + span / 2
-      : numberValue(initialValue, `参数“${name}”的 value`);
-    const step = stepValue === undefined
-      ? span / 100
-      : numberValue(stepValue, `参数“${name}”的 step`);
-    if (!(step > 0)) invalid(`参数“${name}”的 step 必须大于 0。`);
-    return {
-      name,
-      min,
-      max,
-      value: Math.min(max, Math.max(min, valueNumber)),
-      step,
-    };
-  });
-}
-
 function parseView(value: unknown): View3D {
   if (value === undefined) return { ...DEFAULT_VIEW };
   if (!isRecord(value)) invalid("view 必须是视角对象。");
@@ -205,29 +147,6 @@ function parseView(value: unknown): View3D {
   return { yaw, pitch, distance };
 }
 
-function exprString(value: unknown, label: string): string {
-  if (typeof value === "string") return value.trim();
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  return invalid(`${label}必须是表达式字符串或数字。`);
-}
-
-function parseColor(value: unknown, label: string): string {
-  if (typeof value !== "string") invalid(`${label}必须是颜色字符串。`);
-  const trimmed = value.trim().toLowerCase();
-  if (trimmed === "colormap") return "colormap";
-  if (Object.hasOwn(NAMED_COLORS, trimmed)) {
-    return NAMED_COLORS[trimmed] ?? "#0ea5e9";
-  }
-  if (/^#[0-9a-f]{6}$/.test(trimmed)) return trimmed;
-  if (/^#[0-9a-f]{3}$/.test(trimmed)) {
-    const r = trimmed[1] ?? "0";
-    const g = trimmed[2] ?? "0";
-    const b = trimmed[3] ?? "0";
-    return `#${r}${r}${g}${g}${b}${b}`;
-  }
-  return invalid(`${label}只支持 #RGB、#RRGGBB、colormap 或内置色名（${Object.keys(NAMED_COLORS).join("、")}）。`);
-}
-
 function parseOpacity(value: unknown, label: string): number {
   const num = numberValue(value, label);
   if (num < 0.05 || num > 1) {
@@ -236,19 +155,9 @@ function parseOpacity(value: unknown, label: string): number {
   return num;
 }
 
-function parseLabel(value: unknown, label: string): string {
-  if (typeof value !== "string") invalid(`${label}必须是字符串。`);
-  const trimmed = value.trim();
-  if (trimmed.length === 0) invalid(`${label}不能为空字符串。`);
-  if (trimmed.length > 40) {
-    throw new FastVizError("CONFIG_LIMIT", `${label}不能超过 40 个字符。`);
-  }
-  return trimmed;
-}
-
 function parseSurfaceAppearance(item: Record<string, unknown>, prefix: string): SurfaceAppearance {
   const appearance: SurfaceAppearance = {};
-  if (item.color !== undefined) appearance.color = parseColor(item.color, `${prefix}.color`);
+  if (item.color !== undefined) appearance.color = parseColor(item.color, `${prefix}.color`, true);
   if (item.opacity !== undefined) appearance.opacity = parseOpacity(item.opacity, `${prefix}.opacity`);
   if (item.wireframe !== undefined) {
     if (typeof item.wireframe !== "boolean") invalid(`${prefix}.wireframe 必须是布尔值。`);
@@ -334,9 +243,7 @@ function parseCurves3D(value: unknown, rawRanges: Record<string, RawRange>): Cur
       t: tParsed.range,
     };
     if (item.color !== undefined) {
-      const parsedColor = parseColor(item.color, `curves[${index}].color`);
-      if (parsedColor === "colormap") invalid(`curves[${index}].color 不支持 colormap。`);
-      spec.color = parsedColor;
+      spec.color = parseColor(item.color, `curves[${index}].color`, false);
     }
     if (item.dashed !== undefined) {
       if (typeof item.dashed !== "boolean") invalid(`curves[${index}].dashed 必须是布尔值。`);
@@ -373,9 +280,7 @@ function parsePoints3D(value: unknown): Point3DSpec[] | undefined {
       z: exprString(item.z, `points[${index}].z`),
     };
     if (item.color !== undefined) {
-      const parsedColor = parseColor(item.color, `points[${index}].color`);
-      if (parsedColor === "colormap") invalid(`points[${index}].color 不支持 colormap。`);
-      spec.color = parsedColor;
+      spec.color = parseColor(item.color, `points[${index}].color`, false);
     }
     if (item.size !== undefined) {
       const size = numberValue(item.size, `points[${index}].size`);
@@ -389,6 +294,121 @@ function parsePoints3D(value: unknown): Point3DSpec[] | undefined {
   });
 }
 
+function parseVectors3D(value: unknown): Vector3DSpec[] | undefined {
+  if (value === undefined) return undefined;
+  const inputs = Array.isArray(value) ? value : [value];
+  if (inputs.length > LIMITS.maxVectors3D) {
+    throw new FastVizError("CONFIG_LIMIT", `3D 向量数量不能超过 ${LIMITS.maxVectors3D} 个。`);
+  }
+  return inputs.map((item, index) => {
+    if (!isRecord(item)) invalid(`第 ${index + 1} 个 3D 向量必须是对象。`);
+    const allowed = new Set(["x", "y", "z", "dx", "dy", "dz", "color", "width", "dashed", "label"]);
+    const unknown = Object.keys(item).find((key) => !allowed.has(key));
+    if (unknown !== undefined) {
+      throw new FastVizError("CONFIG_UNKNOWN_KEY", `vectors[${index}] 包含未知键“${unknown}”。`);
+    }
+    const spec: Vector3DSpec = {
+      x: item.x === undefined ? "0" : exprString(item.x, `vectors[${index}].x`),
+      y: item.y === undefined ? "0" : exprString(item.y, `vectors[${index}].y`),
+      z: item.z === undefined ? "0" : exprString(item.z, `vectors[${index}].z`),
+      dx: exprString(item.dx, `vectors[${index}].dx`),
+      dy: exprString(item.dy, `vectors[${index}].dy`),
+      dz: exprString(item.dz, `vectors[${index}].dz`),
+    };
+    if (item.color !== undefined) {
+      spec.color = parseColor(item.color, `vectors[${index}].color`, false);
+    }
+    if (item.width !== undefined) {
+      const width = numberValue(item.width, `vectors[${index}].width`);
+      if (width < 0.5 || width > 6) {
+        throw new FastVizError("CONFIG_LIMIT", `vectors[${index}].width 必须在 0.5 到 6 之间。`);
+      }
+      spec.width = width;
+    }
+    if (item.dashed !== undefined) {
+      if (typeof item.dashed !== "boolean") invalid(`vectors[${index}].dashed 必须是布尔值。`);
+      spec.dashed = item.dashed;
+    }
+    if (item.label !== undefined) spec.label = parseLabel(item.label, `vectors[${index}].label`);
+    return spec;
+  });
+}
+
+function parseImplicitEquation(rawExpr: string, iso: number | undefined, prefix: string): {
+  compileExpr: string;
+  displayExpr: string;
+  iso: number | undefined;
+} {
+  const trimmed = rawExpr.trim();
+  if (trimmed.length === 0) invalid(`${prefix} 表达式不能为空。`);
+  if (/(==|!=|<=|>=)/.test(trimmed)) {
+    invalid(`${prefix} 不支持比较运算符，请写 F(x, y, z) 或 F(x, y, z) = c。`);
+  }
+  const eqIndex = trimmed.indexOf("=");
+  if (eqIndex !== -1) {
+    if (trimmed.indexOf("=", eqIndex + 1) !== -1) {
+      invalid(`${prefix} 只能包含一个等号。`);
+    }
+    if (iso !== undefined && iso !== 0) {
+      invalid(`${prefix} 已使用“=”等式写法，请勿同时指定非零 iso。`);
+    }
+    const lhs = trimmed.slice(0, eqIndex).trim();
+    const rhs = trimmed.slice(eqIndex + 1).trim();
+    if (lhs.length === 0 || rhs.length === 0) {
+      invalid(`${prefix} 等号两侧必须是非空表达式。`);
+    }
+    return {
+      compileExpr: `(${lhs}) - (${rhs})`,
+      displayExpr: trimmed,
+      iso: undefined,
+    };
+  }
+  return {
+    compileExpr: trimmed,
+    displayExpr: trimmed,
+    iso,
+  };
+}
+
+function parseImplicitInputs(value: unknown): ImplicitInput[] {
+  if (value === undefined) return [];
+  const items = Array.isArray(value) ? value : [value];
+  return items.map((item, index) => {
+    const prefix = `implicit[${index}]`;
+    if (typeof item === "string") {
+      parseImplicitEquation(item, undefined, prefix);
+      return { expr: item.trim(), appearance: {} };
+    }
+    if (!isRecord(item)) invalid(`${prefix} 必须是表达式字符串或隐式曲面对象。`);
+    const allowed = new Set(["expr", "iso", "color", "opacity", "wireframe", "resolution", "label"]);
+    const unknown = Object.keys(item).find((key) => !allowed.has(key));
+    if (unknown !== undefined) {
+      throw new FastVizError("CONFIG_UNKNOWN_KEY", `${prefix} 包含未知键“${unknown}”。`);
+    }
+    if (typeof item.expr !== "string" || item.expr.trim() === "") {
+      invalid(`${prefix} 必须包含非空字符串 expr。`);
+    }
+    let iso: number | undefined;
+    if (item.iso !== undefined) {
+      iso = numberValue(item.iso, `${prefix}.iso`);
+    }
+    parseImplicitEquation(item.expr, iso, prefix);
+    const appearance = parseSurfaceAppearance(item, prefix);
+    if (appearance.resolution !== undefined
+      && (appearance.resolution < LIMITS.minImplicitResolution3D || appearance.resolution > LIMITS.maxImplicitResolution3D)) {
+      throw new FastVizError(
+        "CONFIG_LIMIT",
+        `${prefix}.resolution 必须在 ${LIMITS.minImplicitResolution3D} 到 ${LIMITS.maxImplicitResolution3D} 之间。`,
+      );
+    }
+    return {
+      expr: item.expr.trim(),
+      ...(iso !== undefined && iso !== 0 ? { iso } : {}),
+      appearance,
+    };
+  });
+}
+
 function cleanExpression(source: string): string {
   return source.trim();
 }
@@ -397,12 +417,14 @@ function getSurfaces(
   form: SourceForm,
   yaml: Record<string, unknown> | undefined,
   rawRanges: Record<string, RawRange>,
+  hasExtras: boolean,
 ): Surface3D[] {
   const explicitInputs: ExplicitInput[] = form.form === "L1"
     ? form.lines.map((line) => ({ z: line.replace(/^z\s*=\s*/i, ""), appearance: {} }))
     : parseExplicitInputs(yaml?.z);
 
   const parametricInputs = form.form === "L2" ? parseParametricInputs(yaml?.parametric) : [];
+  const implicitInputs = form.form === "L2" ? parseImplicitInputs(yaml?.implicit) : [];
   const surfaces: Surface3D[] = [];
   for (const input of explicitInputs) {
     surfaces.push({
@@ -427,8 +449,21 @@ function getSurfaces(
       ...input.appearance,
     });
   }
+  for (const input of implicitInputs) {
+    surfaces.push({
+      type: "implicit",
+      expr: cleanExpression(input.expr),
+      ...(input.iso !== undefined ? { iso: input.iso } : {}),
+      ...input.appearance,
+    });
+  }
 
-  if (surfaces.length === 0) invalid("配置至少需要一个显式或参数曲面。");
+  if (form.form === "L1" && surfaces.length === 0) {
+    invalid("配置至少需要一个显式或参数曲面。");
+  }
+  if (form.form === "L2" && surfaces.length === 0 && !hasExtras) {
+    invalid("配置至少需要一个显式曲面、参数曲面、隐式曲面、3D 曲线、标记点或向量。");
+  }
   if (form.form === "L1" && surfaces.length > 4) {
     throw new FastVizError("CONFIG_LIMIT", "L1 最多支持 4 个表达式。");
   }
@@ -467,6 +502,14 @@ function parseStyle(value: unknown): PlotStyle | null {
   invalid(`style 只支持 ${PLOT_STYLES.join("、")}。`);
 }
 
+function parseFinish(value: unknown): Plot3DFinish | null {
+  if (value === undefined) return null;
+  if (typeof value === "string" && (PLOT3D_FINISHES as readonly string[]).includes(value)) {
+    return value as Plot3DFinish;
+  }
+  invalid(`finish 只支持 ${PLOT3D_FINISHES.join("、")}。`);
+}
+
 function parseColormap(value: unknown, style: PlotStyle | null): Colormap {
   if (value === undefined) return STYLE_DEFAULT_COLORMAP[style ?? "fresh"];
   if (typeof value === "string" && (COLORMAPS as readonly string[]).includes(value)) {
@@ -479,10 +522,15 @@ export function parsePlot3D(source: string, parseYaml: YamlParser): CompiledPlot
   const form = detectForm(source);
   const yaml = form.form === "L2" ? parseL2(form, parseYaml) : undefined;
   const rawRanges: Record<string, RawRange> = {};
-  const params = parseParams(yaml?.params);
-  const surfaces = getSurfaces(form, yaml, rawRanges);
+  const hasImplicit = form.form === "L2" && yaml?.implicit !== undefined;
+  const reservedParams = hasImplicit ? ["x", "y", "z", "u", "v", "t"] : ["x", "y", "u", "v", "t"];
+  const { params, paramPresets } = parseNumericParamsAndPresets(yaml?.params, reservedParams);
   const curvesSpec = form.form === "L2" ? parseCurves3D(yaml?.curves, rawRanges) : undefined;
   const pointsSpec = form.form === "L2" ? parsePoints3D(yaml?.points) : undefined;
+  const vectorsSpec = form.form === "L2" ? parseVectors3D(yaml?.vectors) : undefined;
+  const readoutSpec = form.form === "L2" ? parseReadout(yaml?.readout) : undefined;
+  const hasExtras = (curvesSpec?.length ?? 0) + (pointsSpec?.length ?? 0) + (vectorsSpec?.length ?? 0) > 0;
+  const surfaces = getSurfaces(form, yaml, rawRanges, hasExtras);
   const yamlValues = yaml ?? {};
 
   const x = form.form === "L2" ? parseRangeField(yamlValues, "x", { ...DEFAULT_RANGE }, rawRanges) : { ...DEFAULT_RANGE };
@@ -502,12 +550,19 @@ export function parsePlot3D(source: string, parseYaml: YamlParser): CompiledPlot
   const opacity = yaml?.opacity === undefined ? undefined : parseOpacity(yaml.opacity, "opacity");
   const wireframeValue = yaml?.wireframe;
   if (wireframeValue !== undefined && typeof wireframeValue !== "boolean") invalid("wireframe 必须是布尔值。");
+  const contoursValue = yaml?.contours;
+  if (contoursValue !== undefined && typeof contoursValue !== "boolean") invalid("contours 必须是布尔值。");
+  const floorProjectionValue = yaml?.floorProjection;
+  if (floorProjectionValue !== undefined && typeof floorProjectionValue !== "boolean") {
+    invalid("floorProjection 必须是布尔值。");
+  }
   const titleValue = yaml?.title;
   if (titleValue !== undefined && typeof titleValue !== "string") invalid("title 必须是字符串。");
   if (typeof titleValue === "string" && titleValue.length > 100) {
     throw new FastVizError("CONFIG_LIMIT", "title 不能超过 100 个字符。");
   }
   const style = parseStyle(yaml?.style);
+  const finish = parseFinish(yaml?.finish);
   const colormapExplicit = yaml?.colormap !== undefined;
 
   const spec: Plot3DSpec = {
@@ -515,13 +570,19 @@ export function parsePlot3D(source: string, parseYaml: YamlParser): CompiledPlot
     surfaces,
     ...(curvesSpec !== undefined && curvesSpec.length > 0 ? { curves: curvesSpec } : {}),
     ...(pointsSpec !== undefined && pointsSpec.length > 0 ? { points: pointsSpec } : {}),
+    ...(vectorsSpec !== undefined && vectorsSpec.length > 0 ? { vectors: vectorsSpec } : {}),
     x: x ?? { ...DEFAULT_RANGE },
     y: y ?? { ...DEFAULT_RANGE },
     z,
     params,
+    ...(paramPresets !== undefined && paramPresets.length > 0 ? { paramPresets } : {}),
+    ...(readoutSpec !== undefined && readoutSpec.length > 0 ? { readout: readoutSpec } : {}),
     resolution,
     colormap: parseColormap(yaml?.colormap, style),
     ...(style !== null ? { style } : {}),
+    ...(finish !== null ? { finish } : {}),
+    ...(contoursValue === true ? { contours: true } : {}),
+    ...(floorProjectionValue === true ? { floorProjection: true } : {}),
     ...(opacity !== undefined ? { opacity } : {}),
     wireframe: wireframeValue ?? false,
     view: parseView(yaml?.view),
@@ -549,6 +610,15 @@ export function parsePlot3D(source: string, parseYaml: YamlParser): CompiledPlot
       return {
         type: "explicit",
         z: withContext<CompiledExpression>(surface.z, ["x", "y", ...paramNames]),
+        ...(surface.resolution !== undefined ? { resolution: surface.resolution } : {}),
+      };
+    }
+    if (surface.type === "implicit") {
+      const parsed = parseImplicitEquation(surface.expr, surface.iso, `implicit[${index}]`);
+      return {
+        type: "implicit",
+        expr: withContext<CompiledExpression>(parsed.compileExpr, ["x", "y", "z", ...paramNames]),
+        iso: parsed.iso ?? 0,
         ...(surface.resolution !== undefined ? { resolution: surface.resolution } : {}),
       };
     }
@@ -601,11 +671,49 @@ export function parsePlot3D(source: string, parseYaml: YamlParser): CompiledPlot
     };
   });
 
+  const compiledVectors: CompiledPlot3D["vectors"] = (vectorsSpec ?? []).map((vec, index) => {
+    const withContext = (expression: string): CompiledExpression => {
+      try {
+        return compileExpression(expression, [...paramNames]);
+      } catch (error) {
+        if (error instanceof FastVizError) {
+          throw new FastVizError(error.code, `第 ${index + 1} 个 3D 向量：${error.message}`, error.detail);
+        }
+        throw error;
+      }
+    };
+    return {
+      x: withContext(vec.x),
+      y: withContext(vec.y),
+      z: withContext(vec.z),
+      dx: withContext(vec.dx),
+      dy: withContext(vec.dy),
+      dz: withContext(vec.dz),
+    };
+  });
+
+  const compiledReadout: CompiledPlot3D["readout"] = (readoutSpec ?? []).map((item, index) => {
+    try {
+      return {
+        label: item.label,
+        expr: compileExpression(item.expr, [...paramNames]),
+        ...(item.precision !== undefined ? { precision: item.precision } : {}),
+      };
+    } catch (error) {
+      if (error instanceof FastVizError) {
+        throw new FastVizError(error.code, `第 ${index + 1} 个读数项：${error.message}`, error.detail);
+      }
+      throw error;
+    }
+  });
+
   return {
     spec,
     surfaces: compiledSurfaces,
     curves: compiledCurves,
     points: compiledPoints,
+    vectors: compiledVectors,
+    readout: compiledReadout,
     paramNames,
   };
 }

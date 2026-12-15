@@ -2,7 +2,7 @@ import { FastVizError } from "../errors";
 import type { CompiledExpression } from "../expr";
 import { autoRange } from "./autoRange";
 import { LIMITS } from "./limits";
-import type { CurveData, Range } from "../types";
+import type { CurveData, Point2DData, Range, Vector2DData } from "../types";
 
 const PARAMETRIC_SAMPLES = 1024;
 
@@ -198,4 +198,38 @@ export function sampleParametric2D(
 function appendParametricBreak(points: number[], value: number): void {
   if (points.length > 0 && Number.isNaN(points.at(-1))) return;
   points.push(value, Number.NaN);
+}
+
+export function sampleVector2D(
+  xExpr: CompiledExpression,
+  yExpr: CompiledExpression,
+  dxExpr: CompiledExpression,
+  dyExpr: CompiledExpression,
+  paramValues: number[],
+): Vector2DData {
+  const vars = new Float64Array(paramValues.length);
+  for (let p = 0; p < paramValues.length; p += 1) vars[p] = paramValues[p] ?? Number.NaN;
+  const x = xExpr.evaluate(vars);
+  const y = yExpr.evaluate(vars);
+  const dx = dxExpr.evaluate(vars);
+  const dy = dyExpr.evaluate(vars);
+  if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(dx) && Number.isFinite(dy)) {
+    return { x, y, dx, dy, valid: true };
+  }
+  return { x: 0, y: 0, dx: 0, dy: 0, valid: false };
+}
+
+export function samplePoint2D(
+  xExpr: CompiledExpression,
+  yExpr: CompiledExpression,
+  paramValues: number[],
+): Point2DData {
+  const vars = new Float64Array(paramValues.length);
+  for (let p = 0; p < paramValues.length; p += 1) vars[p] = paramValues[p] ?? Number.NaN;
+  const x = xExpr.evaluate(vars);
+  const y = yExpr.evaluate(vars);
+  if (Number.isFinite(x) && Number.isFinite(y)) {
+    return { x, y, valid: true };
+  }
+  return { x: 0, y: 0, valid: false };
 }

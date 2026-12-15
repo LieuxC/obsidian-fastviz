@@ -1,36 +1,254 @@
 import { describe, expect, it } from "vitest";
+import { FastVizError } from "../../src/core/errors";
 import { parseSandboxConfig } from "../../src/sandbox/sandboxConfig";
 
-const parseYaml = (source: string): unknown => {
+const parseSimpleYaml = (source: string): unknown => {
+  const trimmed = source.trim();
+  if (trimmed.startsWith("{")) {
+    return JSON.parse(trimmed);
+  }
   const result: Record<string, unknown> = {};
   for (const line of source.split("\n")) {
     const separator = line.indexOf(":");
     if (separator < 0) continue;
     const key = line.slice(0, separator).trim();
     const raw = line.slice(separator + 1).trim();
-    result[key] = /^\d+$/.test(raw) ? Number(raw) : raw;
+    if (raw === "true") result[key] = true;
+    else if (raw === "false") result[key] = false;
+    else if (/^-?\d+(\.\d+)?$/.test(raw)) result[key] = Number(raw);
+    else result[key] = raw;
   }
   return result;
 };
 
 describe("parseSandboxConfig", () => {
-  it("accepts raw inline HTML and inherits the default network policy", () => {
-    const config = parseSandboxConfig(" \n <html><body>demo</body></html>", parseYaml, "none");
+  it("accepts raw inline HTML and inherits defaults", () => {
+    const config = parseSandboxConfig(" \n <html><body>demo</body></html>", parseSimpleYaml, "none");
 
     expect(config.html).toContain("<html>");
     expect(config.src).toBeNull();
     expect(config.network).toBe("none");
     expect(config.autoHeight).toBe(true);
+    expect(config.props).toBeNull();
+    expect(config.params).toEqual([]);
+    expect(config.paramPresets).toEqual([]);
+    expect(config.style).toBeNull();
+    expect(config.ui).toBe(false);
   });
 
-  it("parses a referenced HTML file and fixed height", () => {
-    const config = parseSandboxConfig("src: demos/cube.html\nheight: 520\nnetwork: cdn", parseYaml, "none");
+  it("parses a referenced HTML file, fixed height, style, and ui flag", () => {
+    const config = parseSandboxConfig(
+      "src: demos/cube.html\nheight: 520\nnetwork: cdn\nstyle: ocean\nui: true",
+      parseSimpleYaml,
+      "none",
+    );
 
-    expect(config).toMatchObject({ src: "demos/cube.html", height: 520, autoHeight: false, network: "cdn" });
+    expect(config).toMatchObject({
+      src: "demos/cube.html",
+      height: 520,
+      autoHeight: false,
+      network: "cdn",
+      style: "ocean",
+      ui: true,
+    });
   });
 
-  it("rejects unknown keys and paths that leave the vault", () => {
-    expect(() => parseSandboxConfig("src: demo.html\nextra: true", parseYaml, "cdn")).toThrow("未知键");
-    expect(() => parseSandboxConfig("src: ../outside.html", parseYaml, "cdn")).toThrow("相对路径");
+  it("rejects unknown keys, invalid style/ui, and paths leaving the vault", () => {
+    expect(() => parseSandboxConfig("src: demo.html\nextra: true", parseSimpleYaml, "cdn")).toThrow("未知键");
+    expect(() => parseSandboxConfig("src: ../outside.html", parseSimpleYaml, "cdn")).toThrow("相对路径");
+    expect(() => parseSandboxConfig("src: demo.html\nstyle: neon", parseSimpleYaml, "cdn")).toThrow(FastVizError);
+    expect(() => parseSandboxConfig("src: demo.html\nui: yes", parseSimpleYaml, "cdn")).toThrow(FastVizError);
+  });
+
+  it("parses valid JSON props and enforces the 64 KB byte cap", () => {
+    const ok = parseSandboxConfig(
+      JSON.stringify({
+        src: "demos/chart.html",
+        props: { title: "Demo", layers: [1, 2, 3], nested: { flag: true, empty: null } },
+      }),
+      parseSimpleYaml,
+      "none",
+    );
+    expect(ok.props).toEqual({
+      title: "Demo",
+      layers: [1, 2, 3],
+      nested: { flag: true, empty: null },
+    });
+
+    const maxBytes = 65_536;
+    const exactFiller = "a".repeat(maxBytes - '{"k":""}'.length);
+    const exactConfig = parseSandboxConfig(
+      "src: demos/chart.html",
+      () => ({ src: "demos/chart.html", props: { k: exactFiller } }),
+      "none",
+    );
+    expect((exactConfig.props?.k as string).length).toBe(exactFiller.length);
+
+    const overFiller = "a".repeat(maxBytes - '{"k":""}'.length + 1);
+    let limitError: unknown;
+    try {
+      parseSandboxConfig(
+        "src: demos/chart.html",
+        () => ({ src: "demos/chart.html", props: { k: overFiller } }),
+        "none",
+      );
+    } catch (error) {
+      limitError = error;
+    }
+    expect(limitError).toBeInstanceOf(FastVizError);
+    expect((limitError as FastVizError).code).toBe("CONFIG_LIMIT");
+  });
+
+  it("rejects non-plain, non-JSON-serializable, and circular props", () => {
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+
+    const badPayloads: unknown[] = [
+      [1, 2, 3],
+      { fn: () => 1 },
+      { sym: Symbol("x") },
+      { big: 42n },
+      { nan: Number.NaN },
+      { inf: Number.POSITIVE_INFINITY },
+      { date: new Date() },
+      { undef: undefined },
+      circular,
+    ];
+
+    for (const bad of badPayloads) {
+      let caught: unknown;
+      try {
+        parseSandboxConfig("src: demo.html", () => ({ src: "demo.html", props: bad }), "none");
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(FastVizError);
+      expect((caught as FastVizError).code).toBe("CONFIG_INVALID");
+    }
+  });
+
+  it("parses numeric sliders, boolean toggles, and presets in array and record forms", () => {
+    const arrayPresetsConfig = parseSandboxConfig(
+      "src: demos/sim.html",
+      () => ({
+        src: "demos/sim.html",
+        params: {
+          freq: [1, 10, 4],
+          amp: { min: 0, max: 2, value: 5, step: 0.25 },
+          damping: { type: "number", min: 0, max: 1 },
+          showGrid: { type: "boolean", value: true },
+          showVector: { type: "boolean" },
+          presets: [
+            { label: "共振", values: { freq: 20, showGrid: false } },
+            { label: "默认", values: { amp: 1, showVector: true } },
+          ],
+        },
+      }),
+      "none",
+    );
+
+    expect(arrayPresetsConfig.params).toEqual([
+      { type: "number", name: "freq", min: 1, max: 10, value: 4, step: 0.09 },
+      { type: "number", name: "amp", min: 0, max: 2, value: 2, step: 0.25 },
+      { type: "number", name: "damping", min: 0, max: 1, value: 0.5, step: 0.01 },
+      { type: "boolean", name: "showGrid", value: true },
+      { type: "boolean", name: "showVector", value: false },
+    ]);
+    expect(arrayPresetsConfig.paramPresets).toEqual([
+      { label: "共振", values: { freq: 10, showGrid: false } },
+      { label: "默认", values: { amp: 1, showVector: true } },
+    ]);
+
+    const recordPresetsConfig = parseSandboxConfig(
+      "src: demos/sim.html",
+      () => ({
+        src: "demos/sim.html",
+        params: {
+          k: [0, 5, 1],
+          paused: { type: "boolean", value: false },
+          presets: {
+            "静态": { k: 0, paused: true },
+          },
+        },
+      }),
+      "none",
+    );
+    expect(recordPresetsConfig.paramPresets).toEqual([
+      { label: "静态", values: { k: 0, paused: true } },
+    ]);
+  });
+
+  it("validates sandbox param limits, types, unknown keys, and preset value types", () => {
+    const tooManyParams: Record<string, unknown> = {};
+    for (let i = 0; i < 13; i += 1) {
+      tooManyParams[`p${i}`] = [0, 1, 0.5];
+    }
+    expect(() => parseSandboxConfig("src: d.html", () => ({ src: "d.html", params: tooManyParams }), "none"))
+      .toThrow(FastVizError);
+
+    const tooManyPresets: Record<string, Record<string, number>> = {};
+    for (let i = 0; i < 13; i += 1) {
+      tooManyPresets[`preset-${i}`] = { a: 0.5 };
+    }
+    expect(() => parseSandboxConfig(
+      "src: d.html",
+      () => ({ src: "d.html", params: { a: [0, 1, 0.5], presets: tooManyPresets } }),
+      "none",
+    )).toThrow(FastVizError);
+
+    expect(() => parseSandboxConfig(
+      "src: d.html",
+      () => ({ src: "d.html", params: { a: { type: "string", value: "hi" } } }),
+      "none",
+    )).toThrow("不支持类型");
+
+    expect(() => parseSandboxConfig(
+      "src: d.html",
+      () => ({ src: "d.html", params: { flag: { type: "boolean", min: 0 } } }),
+      "none",
+    )).toThrow("未知键");
+
+    expect(() => parseSandboxConfig(
+      "src: d.html",
+      () => ({ src: "d.html", params: { flag: { type: "boolean", value: "true" } } }),
+      "none",
+    )).toThrow("布尔值");
+
+    expect(() => parseSandboxConfig(
+      "src: d.html",
+      () => ({
+        src: "d.html",
+        params: {
+          a: [0, 1, 0.5],
+          flag: { type: "boolean", value: true },
+          presets: [{ label: "bad", values: { a: true } }],
+        },
+      }),
+      "none",
+    )).toThrow("有限数字");
+
+    expect(() => parseSandboxConfig(
+      "src: d.html",
+      () => ({
+        src: "d.html",
+        params: {
+          flag: { type: "boolean", value: true },
+          presets: [{ label: "bad", values: { flag: 1 } }],
+        },
+      }),
+      "none",
+    )).toThrow("布尔值");
+
+    expect(() => parseSandboxConfig(
+      "src: d.html",
+      () => ({
+        src: "d.html",
+        params: {
+          a: [0, 1, 0.5],
+          presets: [{ label: "missing", values: { unknownParam: 1 } }],
+        },
+      }),
+      "none",
+    )).toThrow("未声明的参数");
   });
 });

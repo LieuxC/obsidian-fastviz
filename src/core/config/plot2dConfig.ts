@@ -1,8 +1,26 @@
 import { FastVizError } from "../errors";
 import { compileExpression, evaluateConstant, type CompiledExpression } from "../expr";
-import { CONSTANTS, FUNCTIONS } from "../expr/functions";
-import { PLOT_STYLES, type Curve2D, type ParamSpec, type Plot2DSpec, type PlotStyle, type Range } from "../types";
+import { LIMITS } from "../sampling/limits";
+import {
+  PLOT_STYLES,
+  type Curve2D,
+  type Plot2DSpec,
+  type PlotStyle,
+  type Point2DSpec,
+  type Range,
+  type Vector2DSpec,
+} from "../types";
+import { parseColor } from "./color";
 import { detectForm, type SourceForm, type YamlParser } from "./detect";
+import {
+  exprString,
+  invalid,
+  isRecord,
+  numberValue,
+  parseLabel,
+  parseNumericParamsAndPresets,
+  parseReadout,
+} from "./paramHelpers";
 
 export type { YamlParser } from "./detect";
 
@@ -15,24 +33,28 @@ export interface CompiledPlot2D {
     | { type: "function"; y: CompiledExpression }
     | { type: "parametric"; x: CompiledExpression; y: CompiledExpression; t: Range }
   >;
+  vectors: Array<{
+    x: CompiledExpression;
+    y: CompiledExpression;
+    dx: CompiledExpression;
+    dy: CompiledExpression;
+  }>;
+  points: Array<{
+    x: CompiledExpression;
+    y: CompiledExpression;
+  }>;
+  readout: Array<{
+    label: string;
+    expr: CompiledExpression;
+    precision?: number;
+  }>;
   paramNames: string[];
 }
 
 const DEFAULT_X: Range = { min: -10, max: 10 };
-const DEFAULT_KEYS = ["y", "parametric", "x", "yRange", "params", "style", "height", "title"] as const;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function invalid(message: string): never {
-  throw new FastVizError("CONFIG_INVALID", message);
-}
-
-function numberValue(value: unknown, label: string): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) invalid(`${label}必须是有限数字。`);
-  return value;
-}
+const DEFAULT_KEYS = [
+  "y", "parametric", "vectors", "points", "x", "yRange", "params", "readout", "style", "height", "title",
+] as const;
 
 function parseRange(value: unknown, label: string): { range: Range; raw: RawRange } {
   if (!Array.isArray(value) || value.length !== 2) invalid(`${label}必须是包含两个端点的范围。`);
@@ -56,51 +78,6 @@ function parseRange(value: unknown, label: string): { range: Range; raw: RawRang
   return { range: { min, max }, raw: [rawMin, rawMax] };
 }
 
-function parseParams(value: unknown): ParamSpec[] {
-  if (value === undefined) return [];
-  if (!isRecord(value)) invalid("params 必须是参数对象。");
-  const entries = Object.entries(value);
-  if (entries.length > 6) throw new FastVizError("CONFIG_LIMIT", "参数数量不能超过 6 个。");
-
-  return entries.map(([name, raw]) => {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) invalid(`参数名“${name}”不是合法标识符。`);
-    if (["x", "y", "t"].includes(name) || Object.hasOwn(CONSTANTS, name) || Object.hasOwn(FUNCTIONS, name)) {
-      invalid(`参数名“${name}”与内置变量、常量或函数冲突。`);
-    }
-
-    let minValue: unknown;
-    let maxValue: unknown;
-    let initialValue: unknown;
-    let stepValue: unknown;
-    if (Array.isArray(raw)) {
-      if (raw.length !== 3) invalid(`参数“${name}”的简写格式必须为 [min, max, value]。`);
-      [minValue, maxValue, initialValue] = raw;
-    } else if (isRecord(raw)) {
-      const unknown = Object.keys(raw).find((key) => !["min", "max", "value", "step"].includes(key));
-      if (unknown !== undefined) {
-        throw new FastVizError("CONFIG_UNKNOWN_KEY", `参数“${name}”包含未知键“${unknown}”。`);
-      }
-      minValue = raw.min;
-      maxValue = raw.max;
-      initialValue = raw.value;
-      stepValue = raw.step;
-    } else {
-      invalid(`参数“${name}”必须是参数对象或 [min, max, value]。`);
-    }
-
-    const min = numberValue(minValue, `参数“${name}”的 min`);
-    const max = numberValue(maxValue, `参数“${name}”的 max`);
-    const span = max - min;
-    if (!(min < max) || !Number.isFinite(span)) invalid(`参数“${name}”范围必须有限且递增。`);
-    const initial = initialValue === undefined
-      ? min + span / 2
-      : numberValue(initialValue, `参数“${name}”的 value`);
-    const step = stepValue === undefined ? span / 100 : numberValue(stepValue, `参数“${name}”的 step`);
-    if (!(step > 0)) invalid(`参数“${name}”的 step 必须大于 0。`);
-    return { name, min, max, value: Math.min(max, Math.max(min, initial)), step };
-  });
-}
-
 function parseParametric(value: unknown): ParametricInput[] {
   if (value === undefined) return [];
   const entries = Array.isArray(value) ? value : [value];
@@ -115,6 +92,76 @@ function parseParametric(value: unknown): ParametricInput[] {
     }
     if (entry.t === undefined) invalid(`第 ${index + 1} 个参数曲线必须包含 t 范围。`);
     return { x: entry.x.trim(), y: entry.y.trim(), t: entry.t };
+  });
+}
+
+function parseVectors2D(value: unknown): Vector2DSpec[] | undefined {
+  if (value === undefined) return undefined;
+  const inputs = Array.isArray(value) ? value : [value];
+  if (inputs.length > LIMITS.maxVectors2D) {
+    throw new FastVizError("CONFIG_LIMIT", `2D 向量数量不能超过 ${LIMITS.maxVectors2D} 个。`);
+  }
+  return inputs.map((item, index) => {
+    if (!isRecord(item)) invalid(`第 ${index + 1} 个 2D 向量必须是对象。`);
+    const allowed = new Set(["x", "y", "dx", "dy", "color", "width", "dashed", "label"]);
+    const unknown = Object.keys(item).find((key) => !allowed.has(key));
+    if (unknown !== undefined) {
+      throw new FastVizError("CONFIG_UNKNOWN_KEY", `vectors[${index}] 包含未知键“${unknown}”。`);
+    }
+    const spec: Vector2DSpec = {
+      x: item.x === undefined ? "0" : exprString(item.x, `vectors[${index}].x`),
+      y: item.y === undefined ? "0" : exprString(item.y, `vectors[${index}].y`),
+      dx: exprString(item.dx, `vectors[${index}].dx`),
+      dy: exprString(item.dy, `vectors[${index}].dy`),
+    };
+    if (item.color !== undefined) {
+      spec.color = parseColor(item.color, `vectors[${index}].color`, false);
+    }
+    if (item.width !== undefined) {
+      const width = numberValue(item.width, `vectors[${index}].width`);
+      if (width < 0.5 || width > 6) {
+        throw new FastVizError("CONFIG_LIMIT", `vectors[${index}].width 必须在 0.5 到 6 之间。`);
+      }
+      spec.width = width;
+    }
+    if (item.dashed !== undefined) {
+      if (typeof item.dashed !== "boolean") invalid(`vectors[${index}].dashed 必须是布尔值。`);
+      spec.dashed = item.dashed;
+    }
+    if (item.label !== undefined) spec.label = parseLabel(item.label, `vectors[${index}].label`);
+    return spec;
+  });
+}
+
+function parsePoints2D(value: unknown): Point2DSpec[] | undefined {
+  if (value === undefined) return undefined;
+  const inputs = Array.isArray(value) ? value : [value];
+  if (inputs.length > LIMITS.maxPoints2D) {
+    throw new FastVizError("CONFIG_LIMIT", `2D 标记点数量不能超过 ${LIMITS.maxPoints2D} 个。`);
+  }
+  return inputs.map((item, index) => {
+    if (!isRecord(item)) invalid(`第 ${index + 1} 个 2D 点必须是对象。`);
+    const allowed = new Set(["x", "y", "color", "size", "label"]);
+    const unknown = Object.keys(item).find((key) => !allowed.has(key));
+    if (unknown !== undefined) {
+      throw new FastVizError("CONFIG_UNKNOWN_KEY", `points[${index}] 包含未知键“${unknown}”。`);
+    }
+    const spec: Point2DSpec = {
+      x: exprString(item.x, `points[${index}].x`),
+      y: exprString(item.y, `points[${index}].y`),
+    };
+    if (item.color !== undefined) {
+      spec.color = parseColor(item.color, `points[${index}].color`, false);
+    }
+    if (item.size !== undefined) {
+      const size = numberValue(item.size, `points[${index}].size`);
+      if (size < 2 || size > 18) {
+        throw new FastVizError("CONFIG_LIMIT", `points[${index}].size 必须在 2 到 18 之间。`);
+      }
+      spec.size = size;
+    }
+    if (item.label !== undefined) spec.label = parseLabel(item.label, `points[${index}].label`);
+    return spec;
   });
 }
 
@@ -155,12 +202,12 @@ function curveSources(form: SourceForm, yaml: Record<string, unknown> | undefine
   return (sources as string[]).map((source) => source.trim());
 }
 
-function compileWithContext<T>(expression: string, variables: string[], index: number): T {
+function compileWithContext(expression: string, variables: string[], label: string): CompiledExpression {
   try {
-    return compileExpression(expression, variables) as T;
+    return compileExpression(expression, variables);
   } catch (error) {
     if (error instanceof FastVizError) {
-      throw new FastVizError(error.code, `第 ${index + 1} 条曲线：${error.message}`, error.detail);
+      throw new FastVizError(error.code, `${label}：${error.message}`, error.detail);
     }
     throw error;
   }
@@ -170,7 +217,7 @@ export function parsePlot2D(source: string, parseYaml: YamlParser): CompiledPlot
   const form = detectForm(source);
   const yaml = form.form === "L2" ? parseYamlObject(form.text, parseYaml) : undefined;
   const rawRanges: Record<string, RawRange> = {};
-  const params = parseParams(yaml?.params);
+  const { params, paramPresets } = parseNumericParamsAndPresets(yaml?.params, ["x", "y", "t"]);
   const functions = curveSources(form, yaml);
   const parametric = form.form === "L2" ? parseParametric(yaml?.parametric) : [];
   const curveSpecs: Curve2D[] = [
@@ -187,7 +234,13 @@ export function parsePlot2D(source: string, parseYaml: YamlParser): CompiledPlot
       };
     }),
   ];
-  if (curveSpecs.length === 0) invalid("配置至少需要一个函数或参数曲线。");
+  const vectorSpecs = form.form === "L2" ? parseVectors2D(yaml?.vectors) : undefined;
+  const pointSpecs = form.form === "L2" ? parsePoints2D(yaml?.points) : undefined;
+  const readoutSpecs = form.form === "L2" ? parseReadout(yaml?.readout) : undefined;
+
+  if (curveSpecs.length + (vectorSpecs?.length ?? 0) + (pointSpecs?.length ?? 0) === 0) {
+    invalid("配置至少需要一个函数、参数曲线、向量或标记点。");
+  }
   if (curveSpecs.length > 8) throw new FastVizError("CONFIG_LIMIT", "曲线数量不能超过 8 条。");
 
   const xExplicit = yaml?.x !== undefined;
@@ -215,9 +268,13 @@ export function parsePlot2D(source: string, parseYaml: YamlParser): CompiledPlot
   const spec: Plot2DSpec = {
     kind: "plot",
     curves: curveSpecs,
+    ...(vectorSpecs !== undefined && vectorSpecs.length > 0 ? { vectors: vectorSpecs } : {}),
+    ...(pointSpecs !== undefined && pointSpecs.length > 0 ? { points: pointSpecs } : {}),
     x,
     y,
     params,
+    ...(paramPresets !== undefined && paramPresets.length > 0 ? { paramPresets } : {}),
+    ...(readoutSpecs !== undefined && readoutSpecs.length > 0 ? { readout: readoutSpecs } : {}),
     ...(style !== null ? { style } : {}),
     height,
     title: (title as string | undefined) ?? null,
@@ -229,19 +286,54 @@ export function parsePlot2D(source: string, parseYaml: YamlParser): CompiledPlot
 
   const paramNames = params.map((param) => param.name);
   const compiledCurves: CompiledPlot2D["curves"] = curveSpecs.map((curve, index) => {
+    const label = `第 ${index + 1} 条曲线`;
     if (curve.type === "function") {
       return {
         type: "function",
-        y: compileWithContext<CompiledExpression>(curve.y, ["x", ...paramNames], index),
+        y: compileWithContext(curve.y, ["x", ...paramNames], label),
       };
     }
     const variables = ["t", ...paramNames];
     return {
       type: "parametric",
-      x: compileWithContext<CompiledExpression>(curve.x, variables, index),
-      y: compileWithContext<CompiledExpression>(curve.y, variables, index),
+      x: compileWithContext(curve.x, variables, label),
+      y: compileWithContext(curve.y, variables, label),
       t: curve.t,
     };
   });
-  return { spec, curves: compiledCurves, paramNames };
+
+  const compiledVectors: CompiledPlot2D["vectors"] = (vectorSpecs ?? []).map((vec, index) => {
+    const label = `第 ${index + 1} 个 2D 向量`;
+    const variables = [...paramNames];
+    return {
+      x: compileWithContext(vec.x, variables, label),
+      y: compileWithContext(vec.y, variables, label),
+      dx: compileWithContext(vec.dx, variables, label),
+      dy: compileWithContext(vec.dy, variables, label),
+    };
+  });
+
+  const compiledPoints: CompiledPlot2D["points"] = (pointSpecs ?? []).map((pt, index) => {
+    const label = `第 ${index + 1} 个 2D 点`;
+    const variables = [...paramNames];
+    return {
+      x: compileWithContext(pt.x, variables, label),
+      y: compileWithContext(pt.y, variables, label),
+    };
+  });
+
+  const compiledReadout: CompiledPlot2D["readout"] = (readoutSpecs ?? []).map((item, index) => ({
+    label: item.label,
+    expr: compileWithContext(item.expr, [...paramNames], `第 ${index + 1} 个读数项`),
+    ...(item.precision !== undefined ? { precision: item.precision } : {}),
+  }));
+
+  return {
+    spec,
+    curves: compiledCurves,
+    vectors: compiledVectors,
+    points: compiledPoints,
+    readout: compiledReadout,
+    paramNames,
+  };
 }

@@ -1,12 +1,16 @@
 import { ResourceBag } from "../core/runtime/resourceBag";
+import type { PlotStyle, SandboxParamPresetSpec, SandboxParamSpec, ThemeInfo } from "../core/types";
 import type { Services } from "../main";
-import type { ThemeInfo } from "../core/types";
+import { getSandboxStylePalette } from "../render/styles";
+import { createSandboxParamControls, type SandboxParamControlsHandle } from "../render/ui/paramControls";
 
 export interface SandboxModel {
   key: string;
   srcdoc: string;
+  htmlHash: string;
   snapshotUrl: string | null;
   height: number;
+  paramValues: Record<string, number | boolean>;
 }
 
 export type SandboxState = "STATIC" | "LOADED" | "DISPOSED";
@@ -16,6 +20,10 @@ export interface SandboxViewOptions {
   model: SandboxModel;
   title: string;
   autoHeight: boolean;
+  params?: SandboxParamSpec[];
+  paramPresets?: SandboxParamPresetSpec[];
+  style?: PlotStyle | null;
+  ui?: boolean;
   services: Services;
 }
 
@@ -40,16 +48,20 @@ export class SandboxView {
   readonly id = `fastviz-sandbox-${Math.random().toString(36).slice(2)}`;
   readonly root: HTMLDivElement;
   readonly stage: HTMLDivElement;
+  readonly paramsBar: HTMLDivElement;
   private readonly staticLayer: HTMLDivElement;
   private readonly badge: HTMLSpanElement;
   private readonly reloadButton: HTMLButtonElement;
   private readonly resources: ResourceBag;
+  private paramControlsHandle: SandboxParamControlsHandle | null = null;
   private state: SandboxState = "STATIC";
   private iframe: HTMLIFrameElement | null = null;
   private lease: ReturnType<Services["sandboxPool"]["request"]> = null;
   private hiddenTimer: number | null = null;
   private visible = false;
-  private unloading = false;
+  private unloadPromise: Promise<void> | null = null;
+  private srcdocEpoch = 0;
+  private pendingReactivate = false;
   private nextSnapshotId = 1;
   private pendingSnapshot: { id: number; resolve: (url: string | null) => void; timer: number } | null = null;
   private pendingHeight: number | null = null;
@@ -62,6 +74,7 @@ export class SandboxView {
 
     this.root = doc.createElement("div");
     this.root.className = "fastviz fastviz-sandbox";
+    this.root.dataset.plotStyle = this.resolvedStyle();
 
     const header = doc.createElement("div");
     header.className = "fastviz-header";
@@ -92,8 +105,29 @@ export class SandboxView {
     this.badge.className = "fastviz-badge";
     this.badge.hidden = true;
     this.stage.append(this.staticLayer, this.badge);
-    this.root.append(header, this.stage);
+
+    this.paramsBar = doc.createElement("div");
+    this.paramsBar.className = "fastviz-params";
+    this.paramsBar.hidden = true;
+
+    this.root.append(header, this.stage, this.paramsBar);
     host.replaceChildren(this.root);
+
+    const params = options.params ?? [];
+    const paramPresets = options.paramPresets ?? [];
+    if (params.length > 0 || paramPresets.length > 0) {
+      const handle = createSandboxParamControls(this.paramsBar, {
+        params,
+        presets: paramPresets,
+        values: model.paramValues,
+        diagnostics: services.diagnostics,
+        scheduler: services.scheduler,
+        onInput: (values) => this.applyParams(values),
+        onChange: (values) => this.applyParams(values),
+      });
+      this.paramControlsHandle = handle;
+      this.resources.add(handle);
+    }
 
     this.resources.listen(this.staticLayer, "click", () => { void this.activate("user"); });
     this.resources.listen(this.reloadButton, "click", () => { void this.reload(); });
@@ -104,7 +138,11 @@ export class SandboxView {
     this.resources.add(unobserve);
     this.resources.add(services.theme.subscribe((theme) => this.sendTheme(theme)));
     if (services.onSettingsChange !== undefined) {
-      this.resources.add(services.onSettingsChange(() => this.syncBadge()));
+      this.resources.add(services.onSettingsChange(() => {
+        this.syncBadge();
+        this.root.dataset.plotStyle = this.resolvedStyle();
+        this.sendTheme(services.theme.current);
+      }));
     }
   }
 
@@ -113,9 +151,13 @@ export class SandboxView {
   }
 
   onRevoke(): void {
+    this.paramControlsHandle?.stopAutoplay();
+    this.srcdocEpoch += 1;
+    this.pendingReactivate = false;
     this.abortSnapshotWait();
-    this.unloading = false;
-    void this.unload(false, false, false);
+    if (this.unloadPromise === null) {
+      void this.unload(false, false, false);
+    }
   }
 
   renderFrame(): void {
@@ -125,21 +167,72 @@ export class SandboxView {
     this.pendingHeight = null;
   }
 
+  async updateSrcdoc(nextSrcdoc: string, nextHtmlHash?: string): Promise<void> {
+    if (this.state === "DISPOSED") return;
+    const epoch = ++this.srcdocEpoch;
+    if (this.state === "LOADED") {
+      this.pendingReactivate = true;
+    }
+    this.clearHiddenTimer();
+    this.options.model.srcdoc = nextSrcdoc;
+    if (nextHtmlHash !== undefined) {
+      this.options.model.htmlHash = nextHtmlHash;
+    }
+    this.options.model.snapshotUrl = null;
+
+    if (this.unloadPromise !== null) {
+      this.abortSnapshotWait();
+      await this.unloadPromise;
+    } else if (this.state === "LOADED") {
+      await this.unload(false, false, false);
+    }
+
+    if (this.resources.disposed || this.srcdocEpoch !== epoch) return;
+    const shouldReactivate = this.pendingReactivate;
+    this.pendingReactivate = false;
+    if (shouldReactivate) {
+      await this.activate("user");
+      return;
+    }
+    this.renderStatic();
+  }
+
   dispose(): void {
     if (this.state === "DISPOSED") return;
+    this.paramControlsHandle?.stopAutoplay();
+    this.srcdocEpoch += 1;
+    this.pendingReactivate = false;
     this.clearHiddenTimer();
     this.state = "DISPOSED";
     this.abortSnapshotWait();
-    this.unloading = false;
+    this.unloadPromise = null;
     this.finishUnload(this.iframe);
     this.resources.dispose();
   }
 
+  private resolvedStyle(): PlotStyle {
+    return this.options.style ?? this.options.services.settings().defaultPlotStyle;
+  }
+
+  private applyParams(values: Record<string, number | boolean>): void {
+    this.options.model.paramValues = { ...values };
+    if (this.state === "LOADED") {
+      this.post({ type: "fastviz:params", params: { ...this.options.model.paramValues } });
+    }
+  }
+
   private async reload(): Promise<void> {
     if (this.state === "DISPOSED") return;
-    if (this.state === "LOADED") {
+    const epoch = ++this.srcdocEpoch;
+    this.pendingReactivate = false;
+    this.clearHiddenTimer();
+    if (this.unloadPromise !== null) {
+      this.abortSnapshotWait();
+      await this.unloadPromise;
+    } else if (this.state === "LOADED") {
       await this.unload(false, false, false);
     }
+    if (this.resources.disposed || this.srcdocEpoch !== epoch) return;
     await this.activate("user");
   }
 
@@ -154,6 +247,7 @@ export class SandboxView {
       }
       return;
     }
+    this.paramControlsHandle?.stopAutoplay();
     if (this.state !== "LOADED") return;
     this.post({ type: "fastviz:suspend" });
     this.clearHiddenTimer();
@@ -206,6 +300,7 @@ export class SandboxView {
 
     if (message.type === "fastviz:ready") {
       this.sendTheme(this.options.services.theme.current);
+      this.post({ type: "fastviz:params", params: { ...this.options.model.paramValues } });
       if (!this.visible) this.post({ type: "fastviz:suspend" });
     } else if (message.type === "fastviz:resize") {
       if (!this.options.autoHeight || typeof message.height !== "number" || !Number.isFinite(message.height)) return;
@@ -226,7 +321,11 @@ export class SandboxView {
   }
 
   private sendTheme(theme: ThemeInfo): void {
-    this.post({ type: "fastviz:theme", theme });
+    if (this.state !== "LOADED") return;
+    const style = this.resolvedStyle();
+    const useThemeAccent = (this.options.style ?? null) === null;
+    const palette = getSandboxStylePalette(style, theme, useThemeAccent);
+    this.post({ type: "fastviz:theme", theme, palette });
   }
 
   private post(message: unknown): void {
@@ -237,39 +336,59 @@ export class SandboxView {
     }
   }
 
-  private async unload(
+  private unload(
     captureSnapshot: boolean,
     waitForSnapshot: boolean,
     allowAutoReactivate: boolean,
   ): Promise<void> {
-    if (this.unloading) return;
-    if (this.state === "STATIC" && this.iframe === null && this.lease === null) return;
-    this.unloading = true;
-    this.clearHiddenTimer();
-    const iframe = this.iframe;
-    if (captureSnapshot && iframe !== null) {
-      const snapshot = await this.requestSnapshot(waitForSnapshot ? 500 : 0);
-      if (snapshot !== null) this.options.model.snapshotUrl = snapshot;
-      if (this.state === "DISPOSED" || this.iframe !== iframe) {
-        this.unloading = false;
-        return;
-      }
+    if (this.unloadPromise !== null) return this.unloadPromise;
+    if (this.state === "STATIC" && this.iframe === null && this.lease === null) {
+      return Promise.resolve();
     }
+    const run = async (): Promise<void> => {
+      this.paramControlsHandle?.stopAutoplay();
+      this.clearHiddenTimer();
+      const startIframe = this.iframe;
+      const startEpoch = this.srcdocEpoch;
+      if (captureSnapshot && startIframe !== null) {
+        const snapshot = await this.requestSnapshot(waitForSnapshot ? 500 : 0);
+        if (
+          snapshot !== null
+          && this.state !== "DISPOSED"
+          && this.iframe === startIframe
+          && this.srcdocEpoch === startEpoch
+        ) {
+          this.options.model.snapshotUrl = snapshot;
+        }
+        if (this.state === "DISPOSED" || this.iframe !== startIframe) {
+          return;
+        }
+      }
 
-    this.pendingSnapshot?.resolve(null);
-    if (this.pendingSnapshot !== null) this.resources.clearTimeout(this.pendingSnapshot.timer);
-    this.pendingSnapshot = null;
-    this.finishUnload(iframe);
-    if (this.state !== "DISPOSED") {
-      this.state = "STATIC";
-      this.staticLayer.hidden = false;
-      this.renderStatic();
-      this.syncBadge();
-      if (allowAutoReactivate && this.visible && this.options.services.settings().autoActivate) {
-        void this.activate("auto");
+      this.abortSnapshotWait();
+      this.finishUnload(startIframe);
+      if (this.state !== "DISPOSED") {
+        this.state = "STATIC";
+        this.staticLayer.hidden = false;
+        this.renderStatic();
+        this.syncBadge();
+        if (
+          allowAutoReactivate
+          && this.srcdocEpoch === startEpoch
+          && this.visible
+          && this.options.services.settings().autoActivate
+        ) {
+          void this.activate("auto");
+        }
       }
-    }
-    this.unloading = false;
+    };
+    const promise = run().finally(() => {
+      if (this.unloadPromise === promise) {
+        this.unloadPromise = null;
+      }
+    });
+    this.unloadPromise = promise;
+    return promise;
   }
 
   private finishUnload(iframe: HTMLIFrameElement | null): void {

@@ -1,0 +1,206 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SandboxView, type SandboxModel } from "../../src/sandbox/sandboxView";
+import { createMockDom, createMockServices, type MockElement } from "./domStub";
+
+describe("SandboxView", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function createModel(overrides?: Partial<SandboxModel>): SandboxModel {
+    return {
+      key: "note.md::abc",
+      srcdoc: "<!doctype html><body>v1</body>",
+      htmlHash: "h1",
+      snapshotUrl: null,
+      height: 360,
+      paramValues: { freq: 2, showGrid: true },
+      ...overrides,
+    };
+  }
+
+  it("renders param controls, sets plotStyle, keeps only reload button, and posts params & theme on ready", async () => {
+    const { doc, host } = createMockDom();
+    const env = createMockServices();
+    const model = createModel();
+
+    const view = new SandboxView({
+      host,
+      model,
+      title: "Pendulum",
+      autoHeight: true,
+      params: [
+        { type: "number", name: "freq", min: 0.5, max: 5, value: 2, step: 0.1 },
+        { type: "boolean", name: "showGrid", value: true },
+      ],
+      paramPresets: [
+        { label: "Fast", values: { freq: 4.5, showGrid: false } },
+      ],
+      style: "ocean",
+      services: env.services,
+    });
+
+    const rootEl = view.root as unknown as MockElement;
+    expect(rootEl.dataset.plotStyle).toBe("ocean");
+
+    const buttons = rootEl.findAll((el) => el.tagName === "button" && el.classList.contains("fastviz-tool-button"));
+    expect(buttons.map((b) => b.textContent)).toEqual(["重新加载"]);
+    expect(buttons.some((b) => b.textContent.includes("保存"))).toBe(false);
+
+    const paramsBar = view.paramsBar as unknown as MockElement;
+    expect(paramsBar.hidden).toBe(false);
+    const rangeInput = paramsBar.findAll((el) => el.tagName === "input" && el.type === "range")[0];
+    const toggleInput = paramsBar.findAll((el) => el.tagName === "input" && el.type === "checkbox")[0];
+    const presetBtn = paramsBar.findAll((el) => el.classList.contains("fastviz-param-preset-btn"))[0];
+    expect(rangeInput).toBeDefined();
+    expect(toggleInput).toBeDefined();
+    expect(presetBtn).toBeDefined();
+
+    // Activate via visibility
+    env.setVisible(view.stage, true);
+    expect(view.currentState).toBe("LOADED");
+
+    const iframe = (view.stage as unknown as MockElement).findAll((el) => el.tagName === "iframe")[0]!;
+    const postSpy = iframe.contentWindow!.postMessage;
+
+    // Simulate ready handshake
+    doc.defaultView.dispatchMessage({ type: "fastviz:ready" }, iframe.contentWindow);
+    expect(postSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "fastviz:theme",
+        theme: env.services.theme.current,
+        palette: expect.objectContaining({ style: "ocean" }),
+      }),
+      "*",
+    );
+    expect(postSpy).toHaveBeenCalledWith(
+      { type: "fastviz:params", params: { freq: 2, showGrid: true } },
+      "*",
+    );
+
+    postSpy.mockClear();
+
+    // Slider input updates model & posts fastviz:params
+    rangeInput!.value = "3.5";
+    rangeInput!.dispatchEvent({ type: "input" });
+    expect(model.paramValues.freq).toBe(3.5);
+    expect(postSpy).toHaveBeenCalledWith(
+      { type: "fastviz:params", params: { freq: 3.5, showGrid: true } },
+      "*",
+    );
+
+    // Checkbox toggle updates model & posts fastviz:params
+    toggleInput!.checked = false;
+    toggleInput!.dispatchEvent({ type: "change" });
+    expect(model.paramValues.showGrid).toBe(false);
+    expect(postSpy).toHaveBeenCalledWith(
+      { type: "fastviz:params", params: { freq: 3.5, showGrid: false } },
+      "*",
+    );
+
+    // Preset click updates all affected params & posts fastviz:params
+    presetBtn!.dispatchEvent({ type: "click" });
+    expect(model.paramValues).toEqual({ freq: 4.5, showGrid: false });
+    expect(postSpy).toHaveBeenCalledWith(
+      { type: "fastviz:params", params: { freq: 4.5, showGrid: false } },
+      "*",
+    );
+
+    view.dispose();
+    expect(env.diagnostics.snapshot()).toMatchObject({
+      listeners: 0,
+      timers: 0,
+      observers: 0,
+      liveSandboxes: 0,
+    });
+  });
+
+  it("stops autoplay on hide, revoke, and dispose, and preserves paramValues across updateSrcdoc", async () => {
+    const { host } = createMockDom();
+    const env = createMockServices();
+    const model = createModel({ paramValues: { freq: 2 } });
+
+    const view = new SandboxView({
+      host,
+      model,
+      title: "Autoplay Test",
+      autoHeight: false,
+      params: [{ type: "number", name: "freq", min: 0, max: 10, value: 2, step: 0.5 }],
+      services: env.services,
+    });
+
+    env.setVisible(view.stage, true);
+    expect(view.currentState).toBe("LOADED");
+
+    const paramsBar = view.paramsBar as unknown as MockElement;
+    const playBtn = paramsBar.findAll((el) => el.classList.contains("fastviz-param-play"))[0]!;
+
+    // Start autoplay -> scheduler queues rAF
+    playBtn.dispatchEvent({ type: "click" });
+    expect(playBtn.classList.contains("is-playing")).toBe(true);
+    expect(env.pendingRafCount()).toBe(1);
+
+    // Hiding immediately stops autoplay
+    env.setVisible(view.stage, false);
+    expect(playBtn.classList.contains("is-playing")).toBe(false);
+    expect(env.pendingRafCount()).toBe(0);
+
+    // Show again & re-start autoplay, then revoke -> stops autoplay
+    env.setVisible(view.stage, true);
+    playBtn.dispatchEvent({ type: "click" });
+    expect(playBtn.classList.contains("is-playing")).toBe(true);
+    view.onRevoke();
+    await vi.runAllTimersAsync();
+    expect(playBtn.classList.contains("is-playing")).toBe(false);
+    expect(env.pendingRafCount()).toBe(0);
+
+    // Re-activate via user click & updateSrcdoc preserving paramValues
+    model.paramValues = { freq: 7.5 };
+    (view.stage as unknown as MockElement).findAll((el) => el.classList.contains("fastviz-static"))[0]!.dispatchEvent({ type: "click" });
+    expect(view.currentState).toBe("LOADED");
+
+    await view.updateSrcdoc("<!doctype html><body>v2</body>", "h2");
+    expect(model.srcdoc).toBe("<!doctype html><body>v2</body>");
+    expect(model.htmlHash).toBe("h2");
+    expect(model.paramValues).toEqual({ freq: 7.5 });
+    expect(view.currentState).toBe("LOADED");
+    const nextIframe = (view.stage as unknown as MockElement).findAll((el) => el.tagName === "iframe")[0]!;
+    expect(nextIframe.srcdoc).toBe("<!doctype html><body>v2</body>");
+
+    view.dispose();
+    expect(env.diagnostics.snapshot()).toMatchObject({
+      listeners: 0,
+      timers: 0,
+      observers: 0,
+      liveSandboxes: 0,
+    });
+  });
+
+  it("tracks defaultPlotStyle changes when style is null and hides params bar when empty", () => {
+    const { host } = createMockDom();
+    const env = createMockServices({ defaultPlotStyle: "fresh" });
+    const model = createModel({ paramValues: {} });
+
+    const view = new SandboxView({
+      host,
+      model,
+      title: "Inherited Style",
+      autoHeight: false,
+      style: null,
+      services: env.services,
+    });
+
+    const rootEl = view.root as unknown as MockElement;
+    expect(rootEl.dataset.plotStyle).toBe("fresh");
+    expect((view.paramsBar as unknown as MockElement).hidden).toBe(true);
+
+    env.updateSettings({ defaultPlotStyle: "academic" });
+    expect(rootEl.dataset.plotStyle).toBe("academic");
+
+    view.dispose();
+  });
+});

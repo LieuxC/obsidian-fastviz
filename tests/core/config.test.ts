@@ -143,6 +143,126 @@ describe("plot3d config", () => {
       points: { x: "x0", y: "y0", z: "a*(x0^2+y0^2)", color: "#f43f5e", size: 5, label: "P" },
     });
   });
+
+  it("parses and round-trips plot3d vectors, params.presets, readout, and surface-less scenes", () => {
+    const parsed = parsePlot3D("vectors: ...", parseYamlStub({
+      vectors: [
+        { dx: "a", dy: 1, dz: 0.5, color: "sky", width: 2.5, dashed: true, label: "v1" },
+        { x: 1, y: 2, z: 3, dx: -1, dy: 0, dz: 1 },
+      ],
+      params: {
+        a: { min: -2, max: 2, value: 1 },
+        presets: [
+          { label: "正向", values: { a: 2 } },
+          { label: "反向", values: { a: -2 } },
+        ],
+      },
+      readout: [
+        { label: "模长", expr: "sqrt(a^2 + 1.25)", precision: 3 },
+        { label: "a值", expr: "a" },
+      ],
+    }));
+
+    expect(parsed.spec.surfaces).toHaveLength(0);
+    expect(parsed.spec.vectors).toHaveLength(2);
+    expect(parsed.spec.vectors?.[0]).toEqual({
+      x: "0",
+      y: "0",
+      z: "0",
+      dx: "a",
+      dy: "1",
+      dz: "0.5",
+      color: "#0ea5e9",
+      width: 2.5,
+      dashed: true,
+      label: "v1",
+    });
+    expect(parsed.spec.paramPresets).toEqual([
+      { label: "正向", values: { a: 2 } },
+      { label: "反向", values: { a: -2 } },
+    ]);
+    expect(parsed.spec.readout).toEqual([
+      { label: "模长", expr: "sqrt(a^2 + 1.25)", precision: 3 },
+      { label: "a值", expr: "a" },
+    ]);
+    expect(parsed.vectors).toHaveLength(2);
+    expect(parsed.readout).toHaveLength(2);
+
+    const roundTrip = plot3dToYamlObject(parsed.spec);
+    expect(roundTrip).toEqual({
+      vectors: [
+        { dx: "a", dy: "1", dz: "0.5", color: "#0ea5e9", width: 2.5, dashed: true, label: "v1" },
+        { x: "1", y: "2", z: "3", dx: "-1", dy: "0", dz: "1" },
+      ],
+      params: {
+        a: { min: -2, max: 2, value: 1 },
+        presets: [
+          { label: "正向", values: { a: 2 } },
+          { label: "反向", values: { a: -2 } },
+        ],
+      },
+      readout: [
+        { label: "模长", expr: "sqrt(a^2 + 1.25)", precision: 3 },
+        { label: "a值", expr: "a" },
+      ],
+    });
+  });
+
+  it("supports readout single-object and shorthand-record forms plus record presets", () => {
+    const singleObj = parsePlot3D("z: a*x", parseYamlStub({
+      z: "a*x",
+      params: {
+        a: [0, 4, 1],
+        presets: { 零: { a: -5 }, 最大: { a: 10 } },
+      },
+      readout: { label: "斜率", expr: "a", precision: 2 },
+    }));
+    expect(singleObj.spec.paramPresets).toEqual([
+      { label: "零", values: { a: 0 } },
+      { label: "最大", values: { a: 4 } },
+    ]);
+    expect(singleObj.spec.readout).toEqual([{ label: "斜率", expr: "a", precision: 2 }]);
+
+    const shorthand = parsePlot3D("z: a*x", parseYamlStub({
+      z: "a*x",
+      params: { a: [0, 4, 1] },
+      readout: { 斜率: "a", 平方: "a^2" },
+    }));
+    expect(shorthand.spec.readout).toEqual([
+      { label: "斜率", expr: "a" },
+      { label: "平方", expr: "a^2" },
+    ]);
+  });
+
+  it("rejects invalid plot3d vectors, presets, readout, boolean params, and empty scenes", () => {
+    expectConfigError("z: x", { z: "x", params: { flag: { type: "boolean", value: true } } }, "CONFIG_UNKNOWN_KEY");
+    expectConfigError("title: empty", { title: "empty" }, "CONFIG_INVALID");
+    expectConfigError("vectors: []", {
+      vectors: Array.from({ length: 33 }, () => ({ dx: 1, dy: 0, dz: 0 })),
+    }, "CONFIG_LIMIT");
+    expectConfigError("vectors: {}", {
+      vectors: { dx: 1, dy: 0, dz: 0, width: 10 },
+    }, "CONFIG_LIMIT");
+    expectConfigError("vectors: {}", {
+      vectors: { dx: 1, dy: 0, dz: 0, color: "colormap" },
+    }, "CONFIG_INVALID");
+    expectConfigError("z: x", {
+      z: "x",
+      readout: { label: "v", expr: "1", unit: "m" },
+    }, "CONFIG_UNKNOWN_KEY");
+    expectConfigError("z: x", {
+      z: "x",
+      readout: { label: "v", expr: "1", precision: 9 },
+    }, "CONFIG_LIMIT");
+    expectConfigError("z: x", {
+      z: "x",
+      params: { a: [0, 1, 0], presets: { bad: { b: 1 } } },
+    }, "CONFIG_INVALID");
+    expectConfigError("z: x", {
+      z: "x",
+      params: { a: [0, 1, 0], presets: { bad: { a: true } } },
+    }, "CONFIG_INVALID");
+  });
 });
 
 describe("plot2d config", () => {
@@ -203,5 +323,53 @@ describe("plot2d config", () => {
       params: { a: { min: 0, max: 2, value: 1.5 } },
       style: "sunset",
     });
+  });
+
+  it("parses and round-trips plot2d vectors, points, presets, readout, and curve-less scenes", () => {
+    const parsed = parsePlot2D("vectors: ...", parseYamlStub({
+      vectors: { dx: "a", dy: "2", color: "#abc", width: 3, dashed: true, label: "u" },
+      points: [
+        { x: "a", y: 2, color: "rose", size: 6, label: "tip" },
+      ],
+      params: {
+        a: [0, 5, 1],
+        presets: [{ label: "三", values: { a: 3 } }],
+      },
+      readout: { 长度: "sqrt(a^2+4)" },
+    }));
+
+    expect(parsed.spec.curves).toHaveLength(0);
+    expect(parsed.spec.vectors).toEqual([
+      { x: "0", y: "0", dx: "a", dy: "2", color: "#aabbcc", width: 3, dashed: true, label: "u" },
+    ]);
+    expect(parsed.spec.points).toEqual([
+      { x: "a", y: "2", color: "#f43f5e", size: 6, label: "tip" },
+    ]);
+    expect(parsed.spec.readout).toEqual([{ label: "长度", expr: "sqrt(a^2+4)" }]);
+    expect(parsed.vectors).toHaveLength(1);
+    expect(parsed.points).toHaveLength(1);
+    expect(parsed.readout).toHaveLength(1);
+
+    expect(plot2dToYamlObject(parsed.spec)).toEqual({
+      vectors: { dx: "a", dy: "2", color: "#aabbcc", width: 3, dashed: true, label: "u" },
+      points: { x: "a", y: "2", color: "#f43f5e", size: 6, label: "tip" },
+      params: {
+        a: { min: 0, max: 5, value: 1 },
+        presets: [{ label: "三", values: { a: 3 } }],
+      },
+      readout: [{ label: "长度", expr: "sqrt(a^2+4)" }],
+    });
+  });
+
+  it("rejects polygons, boolean params, and out-of-range vector/point limits on plot", () => {
+    expect(() => parsePlot2D("y: x", parseYamlStub({ y: "x", polygons: [] })))
+      .toThrowError(expect.objectContaining({ code: "CONFIG_UNKNOWN_KEY" }));
+    expect(() => parsePlot2D("y: x", parseYamlStub({ y: "x", params: { b: { type: "boolean", value: false } } })))
+      .toThrowError(expect.objectContaining({ code: "CONFIG_UNKNOWN_KEY" }));
+    expect(() => parsePlot2D("points: {}", parseYamlStub({ points: { x: 1, y: 2, size: 30 } })))
+      .toThrowError(expect.objectContaining({ code: "CONFIG_LIMIT" }));
+    expect(() => parsePlot2D("vectors: []", parseYamlStub({
+      vectors: Array.from({ length: 33 }, () => ({ dx: 1, dy: 1 })),
+    }))).toThrowError(expect.objectContaining({ code: "CONFIG_LIMIT" }));
   });
 });

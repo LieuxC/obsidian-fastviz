@@ -1,6 +1,7 @@
 import {
   STYLE_DEFAULT_COLORMAP,
   type Colormap,
+  type Plot3DFinish,
   type Plot3DSpec,
   type PlotStyle,
   type ThemeInfo,
@@ -35,6 +36,30 @@ export const PLOT_STYLE_SHORT_LABELS: Readonly<Record<PlotStyle, string>> = {
   sunset: "暖霞",
   academic: "学术",
   monochrome: "极简",
+};
+
+export const PLOT_STYLE_SWATCHES: Readonly<Record<PlotStyle, string>> = {
+  fresh: "#0ea5e9",
+  ocean: "#0284c7",
+  sunset: "#f43f5e",
+  academic: "#0072b2",
+  monochrome: "#64748b",
+};
+
+export const PLOT3D_FINISH_LABELS: Readonly<Record<Plot3DFinish, string>> = {
+  standard: "标准",
+  glass: "液态玻璃",
+  clay: "雕塑陶瓷",
+  editorial: "科学插画",
+  holo: "全息微光",
+};
+
+export const PLOT3D_FINISH_DESCRIPTIONS: Readonly<Record<Plot3DFinish, string>> = {
+  standard: "经典 Phong 光照与柔和高光",
+  glass: "菲涅尔边缘通透高光与轻薄膜色散",
+  clay: "工作室 MatCap 哑光陶瓷与温润石膏质感",
+  editorial: "Gooch 冷暖色调与轮廓墨线，永不发黑",
+  holo: "深邃半透基底与边缘微光等高环",
 };
 
 const CURVE_PALETTES: Readonly<Record<PlotStyle, { light: readonly string[]; dark: readonly string[] }>> = {
@@ -144,6 +169,112 @@ export function getPlotStylePreset(style: PlotStyle, theme: ThemeInfo): PlotStyl
   }
 }
 
+export interface SandboxPalette {
+  style: PlotStyle;
+  mode: "light" | "dark";
+  accent: string;
+  panel: string;
+  border: string;
+  surface: string;
+  text: string;
+  muted: string;
+  grid: string;
+  font: string;
+  c1: string;
+  c2: string;
+  c3: string;
+  c4: string;
+  c5: string;
+  c6: string;
+}
+
+const STYLE_ACCENTS: Readonly<Record<PlotStyle, { light: string; dark: string }>> = {
+  fresh: { light: "#0ea5e9", dark: "#38bdf8" },
+  ocean: { light: "#0284c7", dark: "#38bdf8" },
+  sunset: { light: "#f43f5e", dark: "#fb7185" },
+  academic: { light: "#0072b2", dark: "#56b4e9" },
+  monochrome: { light: "#64748b", dark: "#94a3b8" },
+};
+
+function parseCssColorRgb(color: string): [number, number, number] | null {
+  const trimmed = color.trim();
+  if (/^#[0-9a-f]{3}$/i.test(trimmed)) {
+    const r = Number.parseInt(`${trimmed[1] ?? "0"}${trimmed[1] ?? "0"}`, 16);
+    const g = Number.parseInt(`${trimmed[2] ?? "0"}${trimmed[2] ?? "0"}`, 16);
+    const b = Number.parseInt(`${trimmed[3] ?? "0"}${trimmed[3] ?? "0"}`, 16);
+    return [r, g, b];
+  }
+  if (/^#[0-9a-f]{6}$/i.test(trimmed)) {
+    const r = Number.parseInt(trimmed.slice(1, 3), 16);
+    const g = Number.parseInt(trimmed.slice(3, 5), 16);
+    const b = Number.parseInt(trimmed.slice(5, 7), 16);
+    return [r, g, b];
+  }
+  const rgbMatch = /^rgba?\(\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})(?:\s*[,/]\s*[\d.]+%?)?\s*\)$/i.exec(trimmed);
+  if (rgbMatch !== null) {
+    const r = Math.min(255, Math.max(0, Number(rgbMatch[1])));
+    const g = Math.min(255, Math.max(0, Number(rgbMatch[2])));
+    const b = Math.min(255, Math.max(0, Number(rgbMatch[3])));
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return [r, g, b];
+    }
+  }
+  return null;
+}
+
+function rgbToHex(rgb: readonly [number, number, number]): string {
+  const channel = (n: number): string => Math.min(255, Math.max(0, Math.round(n))).toString(16).padStart(2, "0");
+  return `#${channel(rgb[0])}${channel(rgb[1])}${channel(rgb[2])}`;
+}
+
+function blendColors(base: string, target: string, ratio: number, fallback: string): string {
+  const a = parseCssColorRgb(base);
+  const b = parseCssColorRgb(target);
+  if (a === null || b === null) return fallback;
+  return rgbToHex([
+    a[0] + (b[0] - a[0]) * ratio,
+    a[1] + (b[1] - a[1]) * ratio,
+    a[2] + (b[2] - a[2]) * ratio,
+  ]);
+}
+
+export function getSandboxStylePalette(
+  style: PlotStyle,
+  theme: ThemeInfo,
+  useThemeAccent = false,
+): SandboxPalette {
+  const isDark = theme.mode === "dark";
+  const curvePalette = isDark ? CURVE_PALETTES[style].dark : CURVE_PALETTES[style].light;
+  const accent = useThemeAccent
+    ? theme.accentColor
+    : (isDark ? STYLE_ACCENTS[style].dark : STYLE_ACCENTS[style].light);
+
+  const panelFallback = isDark ? "#282c34" : "#f8fafc";
+  const borderFallback = isDark ? "#3b4048" : "#e2e8f0";
+  const panelTarget = isDark ? "#ffffff" : "#0f172a";
+  const panel = blendColors(theme.backgroundColor, panelTarget, isDark ? 0.05 : 0.035, panelFallback);
+  const border = blendColors(theme.gridColor, theme.backgroundColor, 0.15, borderFallback);
+
+  return {
+    style,
+    mode: theme.mode,
+    accent,
+    panel,
+    border,
+    surface: theme.backgroundColor,
+    text: theme.textColor,
+    muted: theme.mutedColor,
+    grid: theme.gridColor,
+    font: theme.fontFamily,
+    c1: curvePalette[0] ?? accent,
+    c2: curvePalette[1] ?? "#10b981",
+    c3: curvePalette[2] ?? "#f43f5e",
+    c4: curvePalette[3] ?? "#f59e0b",
+    c5: curvePalette[4] ?? "#8b5cf6",
+    c6: curvePalette[5] ?? "#06b6d4",
+  };
+}
+
 export interface ResolvedSurfaceAppearance {
   useColormap: boolean;
   solidHex: string;
@@ -183,6 +314,12 @@ function defaultSurfaceLabel(spec: Plot3DSpec, index: number): string {
     const expr = `z = ${surface.z}`;
     return expr.length > 24 ? `${expr.slice(0, 22)}…` : expr;
   }
+  if (surface.type === "implicit") {
+    const expr = surface.expr.includes("=")
+      ? surface.expr
+      : `${surface.expr} = ${surface.iso ?? 0}`;
+    return expr.length > 24 ? `${expr.slice(0, 22)}…` : expr;
+  }
   const zExpr = surface.z;
   const compact = `z = ${zExpr}`;
   return compact.length > 22 ? `参数面 ${index + 1}` : compact;
@@ -211,7 +348,7 @@ export function resolveSurfaceAppearance(
       ? (spec.opacity ?? (multiSurface ? 0.8 : 1))
       : 0.9;
   const wireframe = surface?.wireframe ?? spec.wireframe;
-  const emphasizeBorder = !useColormap || (multiSurface && index > 0);
+  const emphasizeBorder = surface?.type === "implicit" ? false : (!useColormap || (multiSurface && index > 0));
   const legendColor = useColormap ? (preset.curveColors[0] ?? "#0284c7") : solidHex;
   return {
     useColormap,

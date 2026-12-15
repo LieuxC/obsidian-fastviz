@@ -6,16 +6,19 @@ import { parsePlot3D } from "../src/core/config/plot3dConfig";
 import {
   clearLiveSnapshot,
   computeStablePlot3DZRange,
+  evaluateReadouts,
+  resolvePlot3DBounds,
   resolvePlot3DColormap,
+  resolvePlot3DFinish,
   resolvePlot3DStyle,
   samplePlot3D,
   samplePlot3DExtras,
   type Plot3DModel,
 } from "../src/core/runtime/plotModel";
-import type { PlotStyle } from "../src/core/types";
+import type { Plot3DFinish, PlotStyle } from "../src/core/types";
 import type { Services } from "../src/main";
 import { paintSurfaces } from "../src/render/software/surfacePainter";
-import { createPlotContainer, type PlotContainerElements } from "../src/render/ui/container";
+import { createPlotContainer, updateReadoutBar, type PlotContainerElements } from "../src/render/ui/container";
 import { exportStaticLayerPng } from "../src/render/ui/exportPng";
 import { renderErrorCard, toFastVizError } from "../src/render/ui/errorCard";
 import { createParamControls } from "../src/render/ui/paramControls";
@@ -74,7 +77,9 @@ export class PlotChild extends MarkdownRenderChild {
       this.container = elements;
 
       const defaultStyle = (): PlotStyle => this.options.services.settings().defaultPlotStyle;
+      const defaultFinish = (): Plot3DFinish => this.options.services.settings().defaultPlot3DFinish;
       elements.root.dataset.plotStyle = resolvePlot3DStyle(model, defaultStyle());
+      elements.root.dataset.plotFinish = resolvePlot3DFinish(model, defaultFinish());
       this.drawStatic(this.options.services.theme.current);
 
       const unsubscribeTheme = this.options.services.theme.subscribe((theme) => this.drawStatic(theme));
@@ -84,6 +89,9 @@ export class PlotChild extends MarkdownRenderChild {
         kind: "plot3d",
         diagnostics: this.options.services.diagnostics,
         style: resolvePlot3DStyle(model, defaultStyle()),
+        finish: resolvePlot3DFinish(model, defaultFinish()),
+        contours: model.contours,
+        floorProjection: model.floorProjection,
         wireframe: model.wireframe,
         onStyleChange: (style) => {
           if (this.controller !== null) {
@@ -92,6 +100,34 @@ export class PlotChild extends MarkdownRenderChild {
             model.styleOverride = style;
             clearLiveSnapshot(model);
             elements.root.dataset.plotStyle = style;
+            this.drawStatic(this.options.services.theme.current);
+          }
+        },
+        onFinishChange: (finish) => {
+          if (this.controller !== null) {
+            this.controller.setFinishOverride(finish);
+          } else {
+            model.finishOverride = finish;
+            clearLiveSnapshot(model);
+            elements.root.dataset.plotFinish = finish;
+            this.drawStatic(this.options.services.theme.current);
+          }
+        },
+        onToggleContours: (enabled) => {
+          if (this.controller !== null) {
+            this.controller.setContours(enabled);
+          } else {
+            model.contours = enabled;
+            clearLiveSnapshot(model);
+            this.drawStatic(this.options.services.theme.current);
+          }
+        },
+        onToggleFloorProjection: (enabled) => {
+          if (this.controller !== null) {
+            this.controller.setFloorProjection(enabled);
+          } else {
+            model.floorProjection = enabled;
+            clearLiveSnapshot(model);
             this.drawStatic(this.options.services.theme.current);
           }
         },
@@ -118,9 +154,10 @@ export class PlotChild extends MarkdownRenderChild {
       });
       this.resources.add(toolbar);
 
-      if (spec.params.length > 0) {
+      if (spec.params.length > 0 || (spec.paramPresets?.length ?? 0) > 0) {
         this.resources.add(createParamControls(elements.params, {
           params: spec.params,
+          presets: spec.paramPresets,
           values: model.paramValues,
           diagnostics: this.options.services.diagnostics,
           scheduler: this.options.services.scheduler,
@@ -128,6 +165,8 @@ export class PlotChild extends MarkdownRenderChild {
           onChange: (values) => this.applyParameters(values, true),
         }));
       }
+
+      updateReadoutBar(elements.readoutBar, evaluateReadouts(model.compiled.readout, model.paramValues));
 
       if (!isPrintContext(this.containerEl)) {
         this.controller = new Plot3DController({
@@ -141,10 +180,12 @@ export class PlotChild extends MarkdownRenderChild {
       if (this.options.services.onSettingsChange !== undefined) {
         this.resources.add(this.options.services.onSettingsChange((settings) => {
           toolbar.setStyle(resolvePlot3DStyle(model, settings.defaultPlotStyle));
+          toolbar.setFinish(resolvePlot3DFinish(model, settings.defaultPlot3DFinish));
           if (this.controller !== null) {
             this.controller.refreshSettings();
           } else {
             elements.root.dataset.plotStyle = resolvePlot3DStyle(model, settings.defaultPlotStyle);
+            elements.root.dataset.plotFinish = resolvePlot3DFinish(model, settings.defaultPlot3DFinish);
             this.drawStatic(this.options.services.theme.current);
           }
         }));
@@ -185,35 +226,48 @@ export class PlotChild extends MarkdownRenderChild {
   }
 
   private applyParameters(values: number[], fullResolution: boolean): void {
-    if (this.controller !== null) {
-      this.controller.queueParameterUpdate(values, fullResolution);
-      return;
-    }
     const model = this.model;
     if (model === null) return;
     const spec = model.compiled.spec;
-    model.paramValues = values.map((value, index) => {
+    const clamped = values.map((value, index) => {
       const param = spec.params[index];
       return param === undefined ? value : Math.min(param.max, Math.max(param.min, value));
     });
+    if (this.container !== null) {
+      updateReadoutBar(this.container.readoutBar, evaluateReadouts(model.compiled.readout, clamped));
+    }
+    if (this.controller !== null) {
+      this.controller.queueParameterUpdate(clamped, fullResolution);
+      return;
+    }
+    model.paramValues = clamped;
     clearLiveSnapshot(model);
     const resolution = fullResolution ? spec.resolution : Math.max(20, Math.floor(spec.resolution / 2));
     model.data = samplePlot3D(model.compiled, model.paramValues, resolution, model.baseZRange);
     const extras = samplePlot3DExtras(model.compiled, model.paramValues);
     model.curvesData = extras.curves;
     model.pointsData = extras.points;
+    model.vectorsData = extras.vectors;
     model.dataResolution = resolution;
     this.drawStatic(this.options.services.theme.current);
   }
 
   private drawStatic(theme: import("../src/core/types").ThemeInfo): void {
     if (this.failed || this.container === null || this.model === null) return;
-    const defaultStyle = this.options.services.settings().defaultPlotStyle;
-    const activeStyle = resolvePlot3DStyle(this.model, defaultStyle);
-    const activeColormap = resolvePlot3DColormap(this.model, defaultStyle);
+    const settings = this.options.services.settings();
+    const activeStyle = resolvePlot3DStyle(this.model, settings.defaultPlotStyle);
+    const activeFinish = resolvePlot3DFinish(this.model, settings.defaultPlot3DFinish);
+    const activeColormap = resolvePlot3DColormap(this.model, settings.defaultPlotStyle);
     const snapshot = this.model.liveSnapshot;
 
-    if (snapshot !== null && snapshot.mode === theme.mode && snapshot.style === activeStyle) {
+    if (
+      snapshot !== null
+      && snapshot.mode === theme.mode
+      && snapshot.style === activeStyle
+      && snapshot.finish === activeFinish
+      && snapshot.contours === this.model.contours
+      && snapshot.floorProjection === this.model.floorProjection
+    ) {
       if (this.snapshotElement === null) {
         const image = this.container.root.ownerDocument.createElement("img");
         image.className = "fastviz-snapshot";
@@ -244,7 +298,14 @@ export class PlotChild extends MarkdownRenderChild {
 
     const spec = this.model.compiled.spec;
     const width = this.container.stage.clientWidth || this.container.root.clientWidth || 640;
-    const zRange = this.model.data[0]?.zRange ?? this.model.baseZRange ?? spec.z ?? { min: -1, max: 1 };
+    const zRange = resolvePlot3DBounds(
+      spec,
+      this.model.data,
+      this.model.curvesData,
+      this.model.pointsData,
+      this.model.vectorsData,
+      this.model.baseZRange,
+    ).z;
     paintSurfaces(
       this.canvasContext,
       width,
@@ -261,6 +322,10 @@ export class PlotChild extends MarkdownRenderChild {
         hiddenSurfaces: this.model.hiddenSurfaces,
         curvesData: this.model.curvesData,
         pointsData: this.model.pointsData,
+        vectorsData: this.model.vectorsData,
+        finish: activeFinish,
+        contours: this.model.contours,
+        floorProjection: this.model.floorProjection,
       },
     );
   }
@@ -281,11 +346,15 @@ export class PlotChild extends MarkdownRenderChild {
       view: { ...spec.view },
       wireframe: spec.wireframe,
       styleOverride: null,
+      finishOverride: null,
+      contours: spec.contours === true,
+      floorProjection: spec.floorProjection === true,
       hiddenSurfaces: new Set<number>(),
       baseZRange,
       data: samplePlot3D(compiled, paramValues, spec.resolution, baseZRange),
       curvesData: extras.curves,
       pointsData: extras.points,
+      vectorsData: extras.vectors,
       dataResolution: spec.resolution,
       liveSnapshot: null,
     };
@@ -330,6 +399,9 @@ export class PlotChild extends MarkdownRenderChild {
       paramValues,
       wireframe: model.wireframe,
       style: model.styleOverride ?? model.compiled.spec.style ?? null,
+      finish: model.finishOverride ?? model.compiled.spec.finish ?? null,
+      contours: model.contours,
+      floorProjection: model.floorProjection,
     })).trimEnd();
     await saveViewToBlock(
       this.options.app,
@@ -343,10 +415,18 @@ export class PlotChild extends MarkdownRenderChild {
 
   private formulaSummary(spec: ReturnType<typeof parsePlot3D>["spec"]): string {
     const first = spec.surfaces[0];
-    if (first === undefined) return "3D";
+    if (first === undefined) {
+      const parts: string[] = [];
+      if ((spec.vectors?.length ?? 0) > 0) parts.push(`${spec.vectors!.length} 向量`);
+      if ((spec.curves?.length ?? 0) > 0) parts.push(`${spec.curves!.length} 曲线`);
+      if ((spec.points?.length ?? 0) > 0) parts.push(`${spec.points!.length} 点`);
+      return parts.length > 0 ? `3D (${parts.join(" · ")})` : "3D";
+    }
     const text = first.type === "explicit"
       ? `z = ${first.z}`
-      : `(${first.x}, ${first.y}, ${first.z})`;
+      : first.type === "implicit"
+        ? (first.expr.includes("=") ? first.expr : `${first.expr} = ${first.iso ?? 0}`)
+        : `(${first.x}, ${first.y}, ${first.z})`;
     const suffix = spec.surfaces.length > 1 ? ` +${spec.surfaces.length - 1}` : "";
     return text.length > 36 ? `${text.slice(0, 34)}…${suffix}` : `${text}${suffix}`;
   }
@@ -354,8 +434,11 @@ export class PlotChild extends MarkdownRenderChild {
   private ariaLabel(spec: ReturnType<typeof parsePlot3D>["spec"]): string {
     const formulas = spec.surfaces.map((surface) => surface.type === "explicit"
       ? `z = ${surface.z}`
-      : `x = ${surface.x}, y = ${surface.y}, z = ${surface.z}`);
+      : surface.type === "implicit"
+        ? (surface.expr.includes("=") ? surface.expr : `${surface.expr} = ${surface.iso ?? 0}`)
+        : `x = ${surface.x}, y = ${surface.y}, z = ${surface.z}`);
     const range = (value: { min: number; max: number }): string => `[${value.min}, ${value.max}]`;
-    return `3D 曲面：${formulas.join("；")}；x ∈ ${range(spec.x)}；y ∈ ${range(spec.y)}`;
+    const body = formulas.length > 0 ? formulas.join("；") : this.formulaSummary(spec);
+    return `3D 空间图：${body}；x ∈ ${range(spec.x)}；y ∈ ${range(spec.y)}`;
   }
 }

@@ -2,14 +2,16 @@ import type { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js
 import { cameraPosition, formatTick, makeBoxTransform } from "../../core/math";
 import {
   clearLiveSnapshot,
+  resolvePlot3DBounds,
   resolvePlot3DColormap,
+  resolvePlot3DFinish,
   resolvePlot3DStyle,
   samplePlot3D,
   samplePlot3DExtras,
   type Plot3DModel,
 } from "../../core/runtime/plotModel";
 import { ResourceBag } from "../../core/runtime/resourceBag";
-import type { Colormap, PlotStyle, Range, ThemeInfo, View3D } from "../../core/types";
+import type { Colormap, Plot3DFinish, PlotStyle, Range, ThemeInfo, Vector3DData, View3D } from "../../core/types";
 import type { Services } from "../../main";
 import { colormapCssGradient } from "../colormap";
 import { getPlotStylePreset, resolveSurfaceAppearance } from "../styles";
@@ -18,12 +20,24 @@ import type { PlotContainerElements } from "../ui/container";
 import { createAxes3D, type Axes3D } from "./axes3d";
 import { loadThree, type ThreeModules } from "./loadThree";
 import {
+  createFloorProjectionMaterial,
+  createSurfaceMaterial,
+  type ManagedMaterial,
+} from "./materials3d";
+import {
   buildCurve3DGeometry,
+  buildFloorProjectionGeometry,
   buildSurfaceBorderGeometry,
   buildSurfaceGeometry,
   buildSurfaceGridGeometry,
+  buildVector3DGeometry,
+  buildVector3DShaftGeometry,
+  computeVector3DMetrics,
   disposeSurfaceGeometry,
+  updateFloorProjectionGeometry,
   updateSurfaceGeometry,
+  VECTOR3D_CONE_HEIGHT,
+  type Vector3DMetrics,
 } from "./surfaceGeometry";
 
 type ThreeNamespace = typeof import("three");
@@ -52,12 +66,15 @@ interface SurfaceRuntimeEntry {
   solidGeometry: import("three").BufferGeometry;
   gridGeometry: import("three").BufferGeometry;
   borderGeometry: import("three").BufferGeometry | null;
-  solidMaterial: import("three").MeshPhongMaterial;
+  floorGeometry: import("three").BufferGeometry | null;
+  solidMaterialManaged: ManagedMaterial;
   gridMaterial: import("three").LineBasicMaterial;
   borderMaterial: import("three").LineBasicMaterial | null;
+  floorMaterialManaged: ManagedMaterial | null;
   solidMesh: import("three").Mesh;
   gridLines: import("three").LineSegments;
   borderLines: import("three").LineSegments | null;
+  floorMesh: import("three").Mesh | null;
 }
 
 interface CurveRuntimeEntry {
@@ -72,28 +89,44 @@ interface PointRuntimeEntry {
   sprite: import("three").Sprite;
 }
 
-function unionRange(ranges: Range[]): Range {
-  if (ranges.length === 0) return { min: -1, max: 1 };
-  return {
-    min: Math.min(...ranges.map((range) => range.min)),
-    max: Math.max(...ranges.map((range) => range.max)),
-  };
+interface VectorRuntimeEntry {
+  shaftGeometry: import("three").BufferGeometry;
+  headGeometry: import("three").BufferGeometry;
+  shaftMaterial: import("three").LineBasicMaterial;
+  headMaterial: import("three").MeshBasicMaterial;
+  shaftLines: import("three").LineSegments;
+  headMesh: import("three").Mesh;
+  labelTexture: import("three").CanvasTexture | null;
+  labelMaterial: import("three").SpriteMaterial | null;
+  labelSprite: import("three").Sprite | null;
 }
 
 function zRangeForModel(model: Plot3DModel): Range {
-  return model.data[0]?.zRange ?? model.baseZRange ?? model.compiled.spec.z ?? { min: -1, max: 1 };
+  return rangesForModel(model).z;
 }
 
 function rangesForModel(model: Plot3DModel): { x: Range; y: Range; z: Range } {
-  const xSpec = model.compiled.spec.x;
-  const ySpec = model.compiled.spec.y;
-  const surfaceX = model.data.map((surface) => surface.bounds.x);
-  const surfaceY = model.data.map((surface) => surface.bounds.y);
-  return {
-    x: surfaceX.length > 0 ? unionRange([xSpec, ...surfaceX]) : { ...xSpec },
-    y: surfaceY.length > 0 ? unionRange([ySpec, ...surfaceY]) : { ...ySpec },
-    z: zRangeForModel(model),
-  };
+  return resolvePlot3DBounds(
+    model.compiled.spec,
+    model.data,
+    model.curvesData,
+    model.pointsData,
+    model.vectorsData,
+    model.baseZRange,
+  );
+}
+
+function shouldProjectSurfaceToFloor(
+  surface: { kind?: "grid" | "mesh"; bounds: { z: Range } },
+  index: number,
+  useColormap: boolean,
+  zRange: Range,
+): boolean {
+  if (surface.kind === "mesh") return false;
+  const zSpan = Math.max(1e-6, zRange.max - zRange.min);
+  const surfaceSpan = surface.bounds.z.max - surface.bounds.z.min;
+  if (!(surfaceSpan > zSpan * 1e-3)) return false;
+  return index === 0 || useColormap;
 }
 
 function rangesApproximatelyEqual(
@@ -159,6 +192,7 @@ export class Plot3DController {
   private surfaceEntries: SurfaceRuntimeEntry[] = [];
   private curveEntries: CurveRuntimeEntry[] = [];
   private pointEntries: PointRuntimeEntry[] = [];
+  private vectorEntries: VectorRuntimeEntry[] = [];
   private legendElement: HTMLDivElement | null = null;
   private legendChips: Array<{ chip: HTMLButtonElement; dot: HTMLSpanElement; index: number }> = [];
   private hudElement: HTMLDivElement | null = null;
@@ -275,6 +309,27 @@ export class Plot3DController {
     this.refreshAppearance();
   }
 
+  setFinishOverride(finish: Plot3DFinish | null): void {
+    if (this.state === "DISPOSED") return;
+    this.options.model.finishOverride = finish;
+    clearLiveSnapshot(this.options.model);
+    this.refreshAppearance();
+  }
+
+  setContours(enabled: boolean): void {
+    if (this.state === "DISPOSED" || this.options.model.contours === enabled) return;
+    this.options.model.contours = enabled;
+    clearLiveSnapshot(this.options.model);
+    this.refreshAppearance();
+  }
+
+  setFloorProjection(enabled: boolean): void {
+    if (this.state === "DISPOSED" || this.options.model.floorProjection === enabled) return;
+    this.options.model.floorProjection = enabled;
+    clearLiveSnapshot(this.options.model);
+    this.refreshAppearance();
+  }
+
   refreshSettings(): void {
     if (this.state === "DISPOSED") return;
     this.syncBadge();
@@ -313,19 +368,26 @@ export class Plot3DController {
     return resolvePlot3DStyle(this.options.model, this.options.services.settings().defaultPlotStyle);
   }
 
+  private activeFinish(): Plot3DFinish {
+    return resolvePlot3DFinish(this.options.model, this.options.services.settings().defaultPlot3DFinish);
+  }
+
   private activeColormap(): Colormap {
     return resolvePlot3DColormap(this.options.model, this.options.services.settings().defaultPlotStyle);
   }
 
   private refreshAppearance(): void {
     const style = this.activeStyle();
+    const finish = this.activeFinish();
     this.options.elements.root.dataset.plotStyle = style;
+    this.options.elements.root.dataset.plotFinish = finish;
     this.updateColorbar();
     this.updateLegendAppearance();
     if (this.state === "LIVE") {
       this.syncRuntimeMaterials();
       this.updateRuntimeData(false);
       this.rebuildPointEntries();
+      this.rebuildVectorLabels();
       this.options.services.scheduler.request(this);
     } else {
       this.drawStaticSafely();
@@ -336,6 +398,7 @@ export class Plot3DController {
     const { stage } = this.options.elements;
     const doc = stage.ownerDocument;
     this.options.elements.root.dataset.plotStyle = this.activeStyle();
+    this.options.elements.root.dataset.plotFinish = this.activeFinish();
 
     const hud = doc.createElement("div");
     hud.className = "fastviz-hud-3d";
@@ -598,6 +661,7 @@ export class Plot3DController {
   private syncSurfaceVisibility(): void {
     const theme = this.options.services.theme.current;
     const preset = getPlotStylePreset(this.activeStyle(), theme);
+    const finish = this.activeFinish();
     const spec = this.options.model.compiled.spec;
     const hidden = this.options.model.hiddenSurfaces;
 
@@ -605,11 +669,16 @@ export class Plot3DController {
       const surfaceVisible = !hidden.has(index);
       const visual = resolveSurfaceAppearance(spec, index, preset);
       const effectiveWire = spec.surfaces[index]?.wireframe ?? this.options.model.wireframe;
-      const showGrid = surfaceVisible && (effectiveWire || preset.contourOpacity > 0);
+      const isMesh = this.options.model.data[index]?.kind === "mesh";
+      const ambientGrid = !isMesh && finish === "standard" && !this.options.model.contours && preset.contourOpacity > 0;
+      const showGrid = surfaceVisible && (effectiveWire || ambientGrid);
       entry.solidMesh.visible = surfaceVisible;
       entry.gridLines.visible = showGrid;
       if (entry.borderLines !== null) {
         entry.borderLines.visible = surfaceVisible && visual.emphasizeBorder;
+      }
+      if (entry.floorMesh !== null) {
+        entry.floorMesh.visible = surfaceVisible && this.options.model.floorProjection;
       }
     });
   }
@@ -809,18 +878,23 @@ export class Plot3DController {
 
     const theme = this.options.services.theme.current;
     const style = this.activeStyle();
+    const finish = this.activeFinish();
+    const contours = this.options.model.contours;
+    const floorProjection = this.options.model.floorProjection;
     const colormap = this.activeColormap();
     const preset = getPlotStylePreset(style, theme);
     const spec = this.options.model.compiled.spec;
     const box = makeBoxTransform(this.ranges);
     const zRange = zRangeForModel(this.options.model);
     const diagnostics = this.options.services.diagnostics;
+    const doc = this.options.elements.stage.ownerDocument;
 
     this.options.model.data.forEach((surface, index) => {
       const visual = resolveSurfaceAppearance(spec, index, preset);
       const effectiveWire = spec.surfaces[index]?.wireframe ?? this.options.model.wireframe;
       const solidRgb = visual.useColormap ? null : visual.solidRgb;
-      const isTranslucent = visual.opacity < 0.995;
+      const isSheer = finish === "glass" || finish === "holo";
+      const isTranslucent = isSheer || visual.opacity < 0.995;
 
       const solidGeometry = buildSurfaceGeometry(THREE, surface, box, zRange, colormap, diagnostics, solidRgb);
       const gridGeometry = buildSurfaceGridGeometry(THREE, surface, box, effectiveWire, diagnostics);
@@ -828,25 +902,22 @@ export class Plot3DController {
         ? buildSurfaceBorderGeometry(THREE, surface, box, diagnostics)
         : null;
 
-      const solidMaterial = new THREE.MeshPhongMaterial({
-        vertexColors: true,
-        side: THREE.DoubleSide,
-        shininess: preset.shininess,
-        specular: new THREE.Color(preset.specularColor),
-        transparent: isTranslucent,
+      const solidMaterialManaged = createSurfaceMaterial(THREE, {
+        finish,
+        contours,
         opacity: visual.opacity,
-        // Sheer floor patches (<0.72) skip depthWrite so floor grid shows through;
-        // auxiliary solid/semi-solid patches render before translucent primary surface so both above & below blend cleanly.
-        depthWrite: index === 0 ? true : visual.opacity >= 0.72,
-        polygonOffset: true,
-        polygonOffsetFactor: index === 0 ? 1.5 : 0.4 - index * 0.5,
-        polygonOffsetUnits: index === 0 ? 2 : -index * 2,
+        isPrimary: index === 0,
+        surfaceIndex: index,
+        preset,
+        theme,
+        doc,
+        diagnostics,
       });
 
       const gridMaterial = new THREE.LineBasicMaterial({
         color: effectiveWire ? theme.mutedColor : preset.contourColor,
         transparent: true,
-        opacity: (effectiveWire ? 0.36 : preset.contourOpacity) * Math.min(1, visual.opacity + 0.15),
+        opacity: (effectiveWire ? (surface.kind === "mesh" ? 0.20 : 0.36) : preset.contourOpacity) * Math.min(1, visual.opacity + 0.15),
         depthWrite: false,
       });
 
@@ -859,10 +930,10 @@ export class Plot3DController {
         })
         : null;
 
-      const solidMesh = new THREE.Mesh(solidGeometry, solidMaterial);
+      const solidMesh = new THREE.Mesh(solidGeometry, solidMaterialManaged.material);
       solidMesh.renderOrder = index === 0
-        ? (isTranslucent ? 8 : 1)
-        : (visual.opacity >= 0.72 ? 2 : 4);
+        ? (isTranslucent ? 8 : 2)
+        : (visual.opacity >= 0.72 && !isSheer ? 3 : 5);
 
       const gridLines = new THREE.LineSegments(gridGeometry, gridMaterial);
       gridLines.renderOrder = 9;
@@ -874,6 +945,17 @@ export class Plot3DController {
         borderLines.renderOrder = 10;
       }
 
+      let floorGeometry: import("three").BufferGeometry | null = null;
+      let floorMaterialManaged: ManagedMaterial | null = null;
+      let floorMesh: import("three").Mesh | null = null;
+      if (floorProjection && shouldProjectSurfaceToFloor(surface, index, visual.useColormap, zRange)) {
+        floorGeometry = buildFloorProjectionGeometry(THREE, surface, box, zRange, colormap, diagnostics, solidRgb);
+        floorMaterialManaged = createFloorProjectionMaterial(THREE, preset, theme);
+        floorMesh = new THREE.Mesh(floorGeometry, floorMaterialManaged.material);
+        floorMesh.renderOrder = 1;
+        scene.add(floorMesh);
+      }
+
       scene.add(solidMesh);
       scene.add(gridLines);
       if (borderLines !== null) scene.add(borderLines);
@@ -882,12 +964,15 @@ export class Plot3DController {
         solidGeometry,
         gridGeometry,
         borderGeometry,
-        solidMaterial,
+        floorGeometry,
+        solidMaterialManaged,
         gridMaterial,
         borderMaterial,
+        floorMaterialManaged,
         solidMesh,
         gridLines,
         borderLines,
+        floorMesh,
       });
     });
 
@@ -911,6 +996,189 @@ export class Plot3DController {
     });
 
     this.rebuildPointEntries();
+    this.buildVectorEntries();
+  }
+
+  private createVectorLabelSprite(
+    labelText: string,
+    theme: ThemeInfo,
+  ): {
+    labelTexture: import("three").CanvasTexture;
+    labelMaterial: import("three").SpriteMaterial;
+    labelSprite: import("three").Sprite;
+  } | null {
+    const THREE = this.THREE;
+    if (THREE === null) return null;
+    const doc = this.options.elements.stage.ownerDocument;
+    const canvas = doc.createElement("canvas");
+    const measureCtx = canvas.getContext("2d");
+    if (measureCtx === null) return null;
+
+    const fontSpec = `600 24px ${theme.fontFamily || "sans-serif"}`;
+    measureCtx.font = fontSpec;
+    const textWidth = Math.ceil(measureCtx.measureText(labelText).width);
+    canvas.height = 48;
+    canvas.width = Math.max(48, textWidth + 24);
+
+    const drawCtx = canvas.getContext("2d");
+    if (drawCtx === null) return null;
+    drawCtx.font = fontSpec;
+    drawCtx.textAlign = "center";
+    drawCtx.textBaseline = "middle";
+    drawCtx.lineWidth = 5;
+    drawCtx.strokeStyle = theme.backgroundColor;
+    drawCtx.strokeText(labelText, canvas.width / 2, canvas.height / 2);
+    drawCtx.fillStyle = theme.textColor;
+    drawCtx.fillText(labelText, canvas.width / 2, canvas.height / 2);
+
+    const labelTexture = new THREE.CanvasTexture(canvas);
+    labelTexture.colorSpace = THREE.SRGBColorSpace;
+    labelTexture.needsUpdate = true;
+    this.options.services.diagnostics.inc("textures");
+
+    const labelMaterial = new THREE.SpriteMaterial({
+      map: labelTexture,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const labelSprite = new THREE.Sprite(labelMaterial);
+    const worldHeight = 0.095;
+    labelSprite.scale.set((canvas.width / canvas.height) * worldHeight, worldHeight, 1);
+    labelSprite.renderOrder = 12;
+    return { labelTexture, labelMaterial, labelSprite };
+  }
+
+  private applyVectorPlacement(
+    entry: VectorRuntimeEntry,
+    vec: Vector3DData,
+    metrics: Vector3DMetrics,
+  ): void {
+    const THREE = this.THREE;
+    if (THREE === null) return;
+    const visible = vec.valid && metrics.boxLength >= 1e-6;
+    entry.shaftLines.visible = visible;
+    entry.headMesh.visible = visible;
+    if (entry.labelSprite !== null) {
+      entry.labelSprite.visible = visible;
+    }
+    if (!visible) return;
+
+    const [dx, dy, dz] = metrics.direction;
+    const [ex, ey, ez] = metrics.endBox;
+    const coneScale = Math.min(1, metrics.boxLength / VECTOR3D_CONE_HEIGHT);
+    const halfCone = (VECTOR3D_CONE_HEIGHT * coneScale) * 0.5;
+    entry.headMesh.scale.set(coneScale, coneScale, coneScale);
+    entry.headMesh.position.set(ex - dx * halfCone, ey - dy * halfCone, ez - dz * halfCone);
+    const upVec = new THREE.Vector3(0, 1, 0);
+    const dirVec = new THREE.Vector3(dx, dy, dz);
+    entry.headMesh.quaternion.setFromUnitVectors(upVec, dirVec);
+
+    if (entry.labelSprite !== null) {
+      entry.labelSprite.position.set(ex + dx * 0.04, ey + dy * 0.04, ez + dz * 0.04);
+    }
+  }
+
+  private buildVectorEntries(): void {
+    const THREE = this.THREE;
+    const scene = this.scene;
+    if (THREE === null || scene === null) return;
+
+    const theme = this.options.services.theme.current;
+    const preset = getPlotStylePreset(this.activeStyle(), theme);
+    const spec = this.options.model.compiled.spec;
+    const vectorsSpec = spec.vectors ?? [];
+    if (vectorsSpec.length === 0) return;
+
+    const box = makeBoxTransform(this.ranges);
+    const diagnostics = this.options.services.diagnostics;
+
+    this.options.model.vectorsData.forEach((vec, index) => {
+      const vecSpec = vectorsSpec[index];
+      const color = vecSpec?.color ?? preset.curveColors[(index + 2) % preset.curveColors.length] ?? theme.accentColor;
+      const built = buildVector3DGeometry(THREE, vec, box, vecSpec?.dashed === true, diagnostics);
+
+      const shaftMaterial = new THREE.LineBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.96,
+        depthWrite: false,
+      });
+      const headMaterial = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.96,
+      });
+      const shaftLines = new THREE.LineSegments(built.shaftGeometry, shaftMaterial);
+      shaftLines.renderOrder = 4;
+      const headMesh = new THREE.Mesh(built.headGeometry, headMaterial);
+      headMesh.renderOrder = 4;
+
+      scene.add(shaftLines);
+      scene.add(headMesh);
+
+      const labelBuilt = vecSpec?.label !== undefined
+        ? this.createVectorLabelSprite(vecSpec.label, theme)
+        : null;
+      if (labelBuilt !== null) {
+        scene.add(labelBuilt.labelSprite);
+      }
+
+      const entry: VectorRuntimeEntry = {
+        shaftGeometry: built.shaftGeometry,
+        headGeometry: built.headGeometry,
+        shaftMaterial,
+        headMaterial,
+        shaftLines,
+        headMesh,
+        labelTexture: labelBuilt?.labelTexture ?? null,
+        labelMaterial: labelBuilt?.labelMaterial ?? null,
+        labelSprite: labelBuilt?.labelSprite ?? null,
+      };
+      this.applyVectorPlacement(entry, vec, built);
+      this.vectorEntries.push(entry);
+    });
+  }
+
+  private rebuildVectorLabels(): void {
+    const scene = this.scene;
+    if (this.THREE === null || scene === null || this.vectorEntries.length === 0) return;
+    const theme = this.options.services.theme.current;
+    const vectorsSpec = this.options.model.compiled.spec.vectors ?? [];
+    const box = makeBoxTransform(this.ranges);
+    const diagnostics = this.options.services.diagnostics;
+
+    this.vectorEntries.forEach((entry, index) => {
+      if (entry.labelSprite !== null) {
+        scene.remove(entry.labelSprite);
+      }
+      if (entry.labelMaterial !== null) {
+        this.runCleanup(() => entry.labelMaterial?.dispose(), "3D vector label material disposal failed");
+      }
+      if (entry.labelTexture !== null) {
+        this.runCleanup(() => {
+          entry.labelTexture?.dispose();
+          diagnostics.dec("textures");
+        }, "3D vector label texture disposal failed");
+      }
+      entry.labelTexture = null;
+      entry.labelMaterial = null;
+      entry.labelSprite = null;
+
+      const labelText = vectorsSpec[index]?.label;
+      const vec = this.options.model.vectorsData[index];
+      if (labelText !== undefined && vec !== undefined) {
+        const labelBuilt = this.createVectorLabelSprite(labelText, theme);
+        if (labelBuilt !== null) {
+          entry.labelTexture = labelBuilt.labelTexture;
+          entry.labelMaterial = labelBuilt.labelMaterial;
+          entry.labelSprite = labelBuilt.labelSprite;
+          scene.add(labelBuilt.labelSprite);
+          const metrics = computeVector3DMetrics(vec, box);
+          this.applyVectorPlacement(entry, vec, metrics);
+        }
+      }
+    });
   }
 
   private rebuildPointEntries(): void {
@@ -1015,23 +1283,89 @@ export class Plot3DController {
   }
 
   private syncRuntimeMaterials(): void {
+    const THREE = this.THREE;
+    const scene = this.scene;
+    if (THREE === null || scene === null) return;
+
     const theme = this.options.services.theme.current;
     const preset = getPlotStylePreset(this.activeStyle(), theme);
+    const finish = this.activeFinish();
+    const contours = this.options.model.contours;
+    const floorProjection = this.options.model.floorProjection;
+    const colormap = this.activeColormap();
     const spec = this.options.model.compiled.spec;
+    const diagnostics = this.options.services.diagnostics;
+    const doc = this.options.elements.stage.ownerDocument;
+    const box = makeBoxTransform(this.ranges);
+    const zRange = zRangeForModel(this.options.model);
+    const isSheer = finish === "glass" || finish === "holo";
 
     this.surfaceEntries.forEach((entry, index) => {
       const visual = resolveSurfaceAppearance(spec, index, preset);
       const effectiveWire = spec.surfaces[index]?.wireframe ?? this.options.model.wireframe;
-      entry.solidMaterial.shininess = preset.shininess;
-      entry.solidMaterial.specular.setHex(preset.specularColor);
-      entry.solidMaterial.opacity = visual.opacity;
-      entry.solidMaterial.transparent = visual.opacity < 0.995;
-      entry.solidMaterial.needsUpdate = true;
+      const isTranslucent = isSheer || visual.opacity < 0.995;
 
+      const nextSolidManaged = createSurfaceMaterial(THREE, {
+        finish,
+        contours,
+        opacity: visual.opacity,
+        isPrimary: index === 0,
+        surfaceIndex: index,
+        preset,
+        theme,
+        doc,
+        diagnostics,
+      });
+      const prevSolidManaged = entry.solidMaterialManaged;
+      entry.solidMaterialManaged = nextSolidManaged;
+      entry.solidMesh.material = nextSolidManaged.material;
+      entry.solidMesh.renderOrder = index === 0
+        ? (isTranslucent ? 8 : 2)
+        : (visual.opacity >= 0.72 && !isSheer ? 3 : 5);
+      this.runCleanup(() => prevSolidManaged.dispose(diagnostics), "3D solid material disposal failed");
+
+      const isMesh = this.options.model.data[index]?.kind === "mesh";
       entry.gridMaterial.color.set(effectiveWire ? theme.mutedColor : preset.contourColor);
-      entry.gridMaterial.opacity = (effectiveWire ? 0.36 : preset.contourOpacity) * Math.min(1, visual.opacity + 0.15);
+      entry.gridMaterial.opacity = (effectiveWire ? (isMesh ? 0.20 : 0.36) : preset.contourOpacity) * Math.min(1, visual.opacity + 0.15);
       if (entry.borderMaterial !== null) {
         entry.borderMaterial.color.set(visual.solidHex);
+      }
+
+      const surface = this.options.model.data[index];
+      const wantsFloor = floorProjection
+        && surface !== undefined
+        && shouldProjectSurfaceToFloor(surface, index, visual.useColormap, zRange);
+
+      if (wantsFloor && surface !== undefined) {
+        const solidRgb = visual.useColormap ? null : visual.solidRgb;
+        if (entry.floorMesh === null) {
+          entry.floorGeometry = buildFloorProjectionGeometry(THREE, surface, box, zRange, colormap, diagnostics, solidRgb);
+          entry.floorMaterialManaged = createFloorProjectionMaterial(THREE, preset, theme);
+          entry.floorMesh = new THREE.Mesh(entry.floorGeometry, entry.floorMaterialManaged.material);
+          entry.floorMesh.renderOrder = 1;
+          scene.add(entry.floorMesh);
+        } else {
+          const nextFloorMat = createFloorProjectionMaterial(THREE, preset, theme);
+          const prevFloorMat = entry.floorMaterialManaged;
+          entry.floorMaterialManaged = nextFloorMat;
+          entry.floorMesh.material = nextFloorMat.material;
+          if (prevFloorMat !== null) {
+            this.runCleanup(() => prevFloorMat.dispose(diagnostics), "3D floor material disposal failed");
+          }
+        }
+      } else if (entry.floorMesh !== null) {
+        scene.remove(entry.floorMesh);
+        if (entry.floorGeometry !== null) {
+          const geo = entry.floorGeometry;
+          this.runCleanup(() => disposeSurfaceGeometry(geo, diagnostics), "3D floor geometry disposal failed");
+        }
+        if (entry.floorMaterialManaged !== null) {
+          const mat = entry.floorMaterialManaged;
+          this.runCleanup(() => mat.dispose(diagnostics), "3D floor material disposal failed");
+        }
+        entry.floorGeometry = null;
+        entry.floorMaterialManaged = null;
+        entry.floorMesh = null;
       }
     });
 
@@ -1040,6 +1374,14 @@ export class Plot3DController {
       const curveSpec = curvesSpec[index];
       const stroke = curveSpec?.color ?? preset.curveColors[(index + 2) % preset.curveColors.length] ?? theme.accentColor;
       entry.material.color.set(stroke);
+    });
+
+    const vectorsSpec = spec.vectors ?? [];
+    this.vectorEntries.forEach((entry, index) => {
+      const vecSpec = vectorsSpec[index];
+      const stroke = vecSpec?.color ?? preset.curveColors[(index + 2) % preset.curveColors.length] ?? theme.accentColor;
+      entry.shaftMaterial.color.set(stroke);
+      entry.headMaterial.color.set(stroke);
     });
 
     this.syncSurfaceVisibility();
@@ -1133,6 +1475,7 @@ export class Plot3DController {
       const extras = samplePlot3DExtras(model.compiled, pending.values);
       model.curvesData = extras.curves;
       model.pointsData = extras.points;
+      model.vectorsData = extras.vectors;
       model.dataResolution = pending.resolution;
 
       const nextRanges = rangesForModel(model);
@@ -1196,6 +1539,23 @@ export class Plot3DController {
         entry.borderGeometry = nextBorder;
         entry.borderLines.geometry = nextBorder;
       }
+
+      if (entry.floorMesh !== null && entry.floorGeometry !== null) {
+        const updatedFloor = updateFloorProjectionGeometry(
+          THREE,
+          entry.floorGeometry,
+          surface,
+          box,
+          zRange,
+          colormap,
+          diagnostics,
+          solidRgb,
+        );
+        if (updatedFloor !== entry.floorGeometry) {
+          entry.floorGeometry = updatedFloor;
+          entry.floorMesh.geometry = updatedFloor;
+        }
+      }
     }
 
     const curvesSpec = spec.curves ?? [];
@@ -1221,6 +1581,19 @@ export class Plot3DController {
       } else {
         entry.sprite.visible = false;
       }
+    }
+
+    const vectorsSpec = spec.vectors ?? [];
+    for (let index = 0; index < this.options.model.vectorsData.length; index += 1) {
+      const vec = this.options.model.vectorsData[index];
+      const entry = this.vectorEntries[index];
+      if (vec === undefined || entry === undefined) continue;
+      const metrics = computeVector3DMetrics(vec, box);
+      const nextShaft = buildVector3DShaftGeometry(THREE, metrics, vectorsSpec[index]?.dashed === true, diagnostics);
+      disposeSurfaceGeometry(entry.shaftGeometry, diagnostics);
+      entry.shaftGeometry = nextShaft;
+      entry.shaftLines.geometry = nextShaft;
+      this.applyVectorPlacement(entry, vec, metrics);
     }
 
     this.syncRuntimeMaterials();
@@ -1249,6 +1622,7 @@ export class Plot3DController {
     if (this.state === "LIVE") {
       this.syncRuntimeMaterials();
       this.rebuildPointEntries();
+      this.rebuildVectorLabels();
       this.options.services.scheduler.request(this);
     }
   }
@@ -1284,10 +1658,18 @@ export class Plot3DController {
           if (entry.borderGeometry !== null) disposeSurfaceGeometry(entry.borderGeometry, diagnostics);
         }, "3D border geometry disposal failed");
       }
-      this.runCleanup(() => entry.solidMaterial.dispose(), "3D solid material disposal failed");
+      if (entry.floorGeometry !== null) {
+        this.runCleanup(() => {
+          if (entry.floorGeometry !== null) disposeSurfaceGeometry(entry.floorGeometry, diagnostics);
+        }, "3D floor geometry disposal failed");
+      }
+      this.runCleanup(() => entry.solidMaterialManaged.dispose(diagnostics), "3D solid material disposal failed");
       this.runCleanup(() => entry.gridMaterial.dispose(), "3D grid material disposal failed");
       if (entry.borderMaterial !== null) {
         this.runCleanup(() => entry.borderMaterial?.dispose(), "3D border material disposal failed");
+      }
+      if (entry.floorMaterialManaged !== null) {
+        this.runCleanup(() => entry.floorMaterialManaged?.dispose(diagnostics), "3D floor material disposal failed");
       }
     }
     this.surfaceEntries = [];
@@ -1299,6 +1681,33 @@ export class Plot3DController {
     this.curveEntries = [];
 
     this.disposePointEntries();
+    this.disposeVectorEntries();
+  }
+
+  private disposeVectorEntries(): void {
+    const scene = this.scene;
+    const diagnostics = this.options.services.diagnostics;
+    for (const entry of this.vectorEntries) {
+      scene?.remove(entry.shaftLines);
+      scene?.remove(entry.headMesh);
+      this.runCleanup(() => disposeSurfaceGeometry(entry.shaftGeometry, diagnostics), "3D vector shaft geometry disposal failed");
+      this.runCleanup(() => disposeSurfaceGeometry(entry.headGeometry, diagnostics), "3D vector head geometry disposal failed");
+      this.runCleanup(() => entry.shaftMaterial.dispose(), "3D vector shaft material disposal failed");
+      this.runCleanup(() => entry.headMaterial.dispose(), "3D vector head material disposal failed");
+      if (entry.labelSprite !== null) {
+        scene?.remove(entry.labelSprite);
+      }
+      if (entry.labelMaterial !== null) {
+        this.runCleanup(() => entry.labelMaterial?.dispose(), "3D vector label material disposal failed");
+      }
+      if (entry.labelTexture !== null) {
+        this.runCleanup(() => {
+          entry.labelTexture?.dispose();
+          diagnostics.dec("textures");
+        }, "3D vector label texture disposal failed");
+      }
+    }
+    this.vectorEntries = [];
   }
 
   private release(captureSnapshot: boolean): void {
@@ -1318,6 +1727,9 @@ export class Plot3DController {
           url,
           mode: this.options.services.theme.current.mode,
           style: this.activeStyle(),
+          finish: this.activeFinish(),
+          contours: this.options.model.contours,
+          floorProjection: this.options.model.floorProjection,
           width: this.canvas.width,
           height: this.canvas.height,
         };

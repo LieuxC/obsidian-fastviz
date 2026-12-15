@@ -8,6 +8,7 @@ import {
   buildSurfaceBorderGeometry,
   buildSurfaceGeometry,
   buildSurfaceGridGeometry,
+  buildVector3DGeometry,
   disposeSurfaceGeometry,
   updateSurfaceGeometry,
 } from "../../src/render/three/surfaceGeometry";
@@ -132,6 +133,64 @@ describe("3D surface geometry", () => {
     disposeSurfaceGeometry(gridGeo, diagnostics);
     disposeSurfaceGeometry(borderGeo, diagnostics);
     disposeSurfaceGeometry(dashedCurve, diagnostics);
+    expect(diagnostics.snapshot().geometries).toBe(0);
+  });
+
+  it("builds solid and dashed 3D vector shaft + cone geometries and disposes without leaks", () => {
+    const diagnostics = new Diagnostics();
+    const box = makeBoxTransform({ x: { min: -2, max: 2 }, y: { min: -2, max: 2 }, z: { min: 0, max: 4 } });
+
+    const solidVec = buildVector3DGeometry(
+      THREE,
+      { x: 0, y: 0, z: 0, dx: 2, dy: 0, dz: 4, valid: true },
+      box,
+      false,
+      diagnostics,
+    );
+    expect(solidVec.valid).toBe(true);
+    expect(solidVec.boxLength).toBeGreaterThan(1);
+    expect(solidVec.shaftGeometry.getAttribute("position").count).toBe(2);
+    expect(solidVec.headGeometry.getAttribute("position").count).toBeGreaterThan(0);
+
+    const dashedVec = buildVector3DGeometry(
+      THREE,
+      { x: 0, y: 0, z: 0, dx: 2, dy: 2, dz: 2, valid: true },
+      box,
+      true,
+      diagnostics,
+    );
+    expect(dashedVec.valid).toBe(true);
+    expect(dashedVec.shaftGeometry.getAttribute("position").count).toBeGreaterThan(4);
+
+    const degenerateVec = buildVector3DGeometry(
+      THREE,
+      { x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: 0, valid: true },
+      box,
+      false,
+      diagnostics,
+    );
+    expect(degenerateVec.valid).toBe(false);
+    expect(degenerateVec.shaftGeometry.getAttribute("position").count).toBe(0);
+
+    const invalidVec = buildVector3DGeometry(
+      THREE,
+      { x: 0, y: 0, z: 0, dx: 1, dy: 0, dz: 0, valid: false },
+      box,
+      false,
+      diagnostics,
+    );
+    expect(invalidVec.valid).toBe(false);
+
+    expect(diagnostics.snapshot().geometries).toBe(8);
+
+    disposeSurfaceGeometry(solidVec.shaftGeometry, diagnostics);
+    disposeSurfaceGeometry(solidVec.headGeometry, diagnostics);
+    disposeSurfaceGeometry(dashedVec.shaftGeometry, diagnostics);
+    disposeSurfaceGeometry(dashedVec.headGeometry, diagnostics);
+    disposeSurfaceGeometry(degenerateVec.shaftGeometry, diagnostics);
+    disposeSurfaceGeometry(degenerateVec.headGeometry, diagnostics);
+    disposeSurfaceGeometry(invalidVec.shaftGeometry, diagnostics);
+    disposeSurfaceGeometry(invalidVec.headGeometry, diagnostics);
     expect(diagnostics.snapshot().geometries).toBe(0);
   });
 });

@@ -2,7 +2,7 @@ import { FastVizError } from "../../core/errors";
 import { formatTick } from "../../core/math";
 import type { Diagnostics } from "../../core/runtime/diagnostics";
 import type { FrameScheduler, Renderable } from "../../core/runtime/frameScheduler";
-import { resolvePlot2DStyle, samplePlot2D, type Plot2DModel } from "../../core/runtime/plotModel";
+import { resolvePlot2DStyle, samplePlot2D, samplePlot2DExtras, type Plot2DModel } from "../../core/runtime/plotModel";
 import { ResourceBag } from "../../core/runtime/resourceBag";
 import type { PlotStyle, Range, ThemeInfo, ThemeSource } from "../../core/types";
 import { getPlotStylePreset } from "../styles";
@@ -157,6 +157,12 @@ export class Plot2DView implements Renderable {
         this.options.model.xView,
         this.options.model.yView,
       );
+      const extras = samplePlot2DExtras(
+        this.options.model.compiled,
+        this.options.model.paramValues,
+      );
+      this.options.model.vectorsData = extras.vectors;
+      this.options.model.pointsData = extras.points;
     }
     this.renderSvg();
     if (this.lastHoverClient !== null && this.drag === null) {
@@ -430,6 +436,133 @@ export class Plot2DView implements Renderable {
         d,
       });
       curveLayer.append(path);
+    });
+
+    const theme = this.activeTheme();
+    const vectorsSpec = model.compiled.spec.vectors ?? [];
+    model.vectorsData.forEach((vec, index) => {
+      if (!vec.valid) return;
+      const spec = vectorsSpec[index];
+      const color = spec?.color ?? preset.curveColors[(index + model.data.length) % preset.curveColors.length] ?? theme.accentColor;
+      const width = spec?.width ?? 2.1;
+      const sx = geometry.mapX(vec.x);
+      const sy = geometry.mapY(vec.y);
+      const ex = geometry.mapX(vec.x + vec.dx);
+      const ey = geometry.mapY(vec.y + vec.dy);
+      if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(ex) || !Number.isFinite(ey)) return;
+
+      const sdx = ex - sx;
+      const sdy = ey - sy;
+      const screenLength = Math.hypot(sdx, sdy);
+      if (!(screenLength > 1e-3)) return;
+
+      const ux = sdx / screenLength;
+      const uy = sdy / screenLength;
+      const headLen = Math.min(12, Math.max(7, width * 3.6));
+      const trim = screenLength > 2 ? Math.min(headLen * 0.72, screenLength * 0.45) : 0;
+
+      const line = createSvgElement(doc, "line");
+      line.setAttribute("class", "fastviz-vector-shaft");
+      setSvgAttributes(line, {
+        x1: sx.toFixed(2),
+        y1: sy.toFixed(2),
+        x2: (ex - ux * trim).toFixed(2),
+        y2: (ey - uy * trim).toFixed(2),
+        stroke: color,
+        "stroke-width": width.toFixed(2),
+        "stroke-linecap": "round",
+      });
+      if (spec?.dashed === true) {
+        line.setAttribute("stroke-dasharray", "5 4");
+      }
+      curveLayer.append(line);
+
+      if (screenLength > 2) {
+        const halfWidth = headLen * 0.42;
+        const px = -uy;
+        const py = ux;
+        const bx = ex - ux * headLen;
+        const by = ey - uy * headLen;
+        const head = createSvgElement(doc, "polygon");
+        head.setAttribute("class", "fastviz-vector-head");
+        setSvgAttributes(head, {
+          points: [
+            `${ex.toFixed(2)},${ey.toFixed(2)}`,
+            `${(bx + px * halfWidth).toFixed(2)},${(by + py * halfWidth).toFixed(2)}`,
+            `${(bx - px * halfWidth).toFixed(2)},${(by - py * halfWidth).toFixed(2)}`,
+          ].join(" "),
+          fill: color,
+        });
+        curveLayer.append(head);
+      }
+
+      if (spec?.label !== undefined) {
+        const label = createSvgElement(doc, "text");
+        label.setAttribute("class", "fastviz-vector-label");
+        setSvgAttributes(label, {
+          x: (ex + ux * 6 + 4).toFixed(2),
+          y: (ey + uy * 6 - 4).toFixed(2),
+          fill: theme.textColor,
+          stroke: theme.backgroundColor,
+          "stroke-width": 3,
+          "paint-order": "stroke",
+          "font-size": 12,
+          "font-weight": 600,
+        });
+        label.textContent = spec.label;
+        curveLayer.append(label);
+      }
+    });
+
+    const pointsSpec = model.compiled.spec.points ?? [];
+    model.pointsData.forEach((pt, index) => {
+      if (!pt.valid) return;
+      const spec = pointsSpec[index];
+      const color = spec?.color ?? preset.curveColors[(index + model.data.length + vectorsSpec.length) % preset.curveColors.length] ?? "#f43f5e";
+      const radius = spec?.size ?? 4.5;
+      const sx = geometry.mapX(pt.x);
+      const sy = geometry.mapY(pt.y);
+      if (!Number.isFinite(sx) || !Number.isFinite(sy)) return;
+
+      const halo = createSvgElement(doc, "circle");
+      halo.setAttribute("class", "fastviz-point-halo");
+      setSvgAttributes(halo, {
+        cx: sx.toFixed(2),
+        cy: sy.toFixed(2),
+        r: (radius + 3).toFixed(2),
+        fill: color,
+        opacity: "0.24",
+      });
+      curveLayer.append(halo);
+
+      const dot = createSvgElement(doc, "circle");
+      dot.setAttribute("class", "fastviz-point-dot");
+      setSvgAttributes(dot, {
+        cx: sx.toFixed(2),
+        cy: sy.toFixed(2),
+        r: radius.toFixed(2),
+        fill: color,
+        stroke: theme.backgroundColor,
+        "stroke-width": "1.6",
+      });
+      curveLayer.append(dot);
+
+      if (spec?.label !== undefined) {
+        const label = createSvgElement(doc, "text");
+        label.setAttribute("class", "fastviz-point-label");
+        setSvgAttributes(label, {
+          x: (sx + radius + 5).toFixed(2),
+          y: (sy - 4).toFixed(2),
+          fill: theme.textColor,
+          stroke: theme.backgroundColor,
+          "stroke-width": 3,
+          "paint-order": "stroke",
+          "font-size": 12,
+          "font-weight": 600,
+        });
+        label.textContent = spec.label;
+        curveLayer.append(label);
+      }
     });
   }
 

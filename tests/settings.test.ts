@@ -127,8 +127,10 @@ describe("settings", () => {
   it("provides defaults and clamps persisted values", () => {
     expect(normalizeSettings(null)).toEqual(DEFAULT_SETTINGS);
     expect(DEFAULT_SETTINGS.defaultPlotStyle).toBe("fresh");
+    expect(DEFAULT_SETTINGS.defaultPlot3DFinish).toBe("standard");
     expect(normalizeSettings({
       defaultPlotStyle: "ocean",
+      defaultPlot3DFinish: "glass",
       autoActivate: false,
       maxLiveContexts: 99,
       maxLiveSandboxes: 0,
@@ -142,6 +144,7 @@ describe("settings", () => {
     })).toEqual({
       ...DEFAULT_SETTINGS,
       defaultPlotStyle: "ocean",
+      defaultPlot3DFinish: "glass",
       autoActivate: false,
       maxLiveContexts: 12,
       maxLiveSandboxes: 1,
@@ -151,6 +154,7 @@ describe("settings", () => {
       showDiagnosticsBadge: true,
     });
     expect(normalizeSettings({ defaultPlotStyle: "nonexistent" }).defaultPlotStyle).toBe("fresh");
+    expect(normalizeSettings({ defaultPlot3DFinish: "nonexistent" }).defaultPlot3DFinish).toBe("standard");
   });
 
   it("renders every setting with a description and persists control changes", async () => {
@@ -164,6 +168,7 @@ describe("settings", () => {
 
     expect(rows.map((row) => row.name)).toEqual([
       "默认图表风格",
+      "默认 3D 质感",
       "可见时自动激活",
       "WebGL 上下文上限",
       "沙箱运行上限",
@@ -179,6 +184,10 @@ describe("settings", () => {
     (rows.find((row) => row.name === "默认图表风格")?.onChange as ((v: string) => void) | undefined)?.("sunset");
     await Promise.resolve();
     expect(saved).toContainEqual({ defaultPlotStyle: "sunset" });
+
+    (rows.find((row) => row.name === "默认 3D 质感")?.onChange as ((v: string) => void) | undefined)?.("glass");
+    await Promise.resolve();
+    expect(saved).toContainEqual({ defaultPlot3DFinish: "glass" });
 
     (rows.find((row) => row.name === "WebGL 上下文上限")?.onChange as ((v: number) => void) | undefined)?.(6);
     await Promise.resolve();

@@ -1,9 +1,10 @@
 import { PluginSettingTab, Setting, type App, type Plugin } from "obsidian";
-import { PLOT_STYLES, type PlotStyle } from "./core/types";
-import { PLOT_STYLE_LABELS } from "./render/styles";
+import { PLOT3D_FINISHES, PLOT_STYLES, type Plot3DFinish, type PlotStyle } from "./core/types";
+import { PLOT3D_FINISH_LABELS, PLOT_STYLE_LABELS } from "./render/styles";
 
 export interface FastVizSettings {
   defaultPlotStyle: PlotStyle;
+  defaultPlot3DFinish: Plot3DFinish;
   autoActivate: boolean;
   maxLiveContexts: number;
   maxLiveSandboxes: number;
@@ -17,6 +18,7 @@ export interface FastVizSettings {
 
 export const DEFAULT_SETTINGS: FastVizSettings = {
   defaultPlotStyle: "fresh",
+  defaultPlot3DFinish: "standard",
   autoActivate: true,
   maxLiveContexts: 4,
   maxLiveSandboxes: 3,
@@ -64,12 +66,21 @@ function readPlotStyle(data: Record<string, unknown>): PlotStyle {
   return DEFAULT_SETTINGS.defaultPlotStyle;
 }
 
+function readPlot3DFinish(data: Record<string, unknown>): Plot3DFinish {
+  const raw = Object.hasOwn(data, "defaultPlot3DFinish") ? data.defaultPlot3DFinish : undefined;
+  if (typeof raw === "string" && (PLOT3D_FINISHES as readonly string[]).includes(raw)) {
+    return raw as Plot3DFinish;
+  }
+  return DEFAULT_SETTINGS.defaultPlot3DFinish;
+}
+
 export function normalizeSettings(value: unknown): FastVizSettings {
   const data = isRecord(value) ? value : {};
   const network = Object.hasOwn(data, "sandboxDefaultNetwork") ? data.sandboxDefaultNetwork : undefined;
 
   return {
     defaultPlotStyle: readPlotStyle(data),
+    defaultPlot3DFinish: readPlot3DFinish(data),
     autoActivate: readBoolean(data, "autoActivate", DEFAULT_SETTINGS.autoActivate),
     maxLiveContexts: readClampedNumber(data, "maxLiveContexts", DEFAULT_SETTINGS.maxLiveContexts, 1, 12, true),
     maxLiveSandboxes: readClampedNumber(data, "maxLiveSandboxes", DEFAULT_SETTINGS.maxLiveSandboxes, 1, 8, true),
@@ -114,6 +125,22 @@ export class FastVizSettingTab extends PluginSettingTab {
           .onChange((value) => {
             if ((PLOT_STYLES as readonly string[]).includes(value)) {
               this.save({ defaultPlotStyle: value as PlotStyle });
+            }
+          });
+      });
+
+    new Setting(containerEl)
+      .setName("默认 3D 质感")
+      .setDesc("未在 plot3d 代码块中指定 finish 时默认使用的 3D 表面渲染质感。")
+      .addDropdown((dropdown) => {
+        for (const finishId of PLOT3D_FINISHES) {
+          dropdown.addOption(finishId, PLOT3D_FINISH_LABELS[finishId]);
+        }
+        return dropdown
+          .setValue(this.host.settings.defaultPlot3DFinish)
+          .onChange((value) => {
+            if ((PLOT3D_FINISHES as readonly string[]).includes(value)) {
+              this.save({ defaultPlot3DFinish: value as Plot3DFinish });
             }
           });
       });

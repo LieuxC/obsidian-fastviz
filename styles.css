@@ -4,7 +4,8 @@
   --fv-accent: #0ea5e9;
   --fv-surface-bg: var(--background-primary);
   --fv-panel-bg: color-mix(in srgb, var(--background-secondary) 52%, var(--background-primary));
-  --fv-glass-bg: color-mix(in srgb, var(--background-primary) 80%, transparent);
+  --fv-glass-bg: color-mix(in srgb, var(--background-primary) 72%, transparent);
+  --fv-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 4px 16px -4px rgba(15, 23, 42, 0.12);
   --fv-border: color-mix(in srgb, var(--background-modifier-border) 85%, transparent);
   --fv-stage-tint: transparent;
 
@@ -14,7 +15,8 @@
   border-radius: 12px;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -8px rgba(15, 23, 42, 0.06);
   margin: 1.1em 0;
-  overflow: hidden;
+  overflow: visible;
+  position: relative;
   transition: border-color 180ms ease, box-shadow 180ms ease;
 }
 
@@ -67,17 +69,42 @@
   );
 }
 
+/* Finish-specific subtle stage atmosphere for 3D */
+.fastviz-plot3d[data-plot-finish="glass"] .fastviz-stage {
+  background-image:
+    radial-gradient(95% 85% at 22% 14%, rgba(125, 211, 252, 0.11) 0%, transparent 56%),
+    radial-gradient(90% 80% at 82% 86%, rgba(196, 181, 253, 0.09) 0%, transparent 58%),
+    var(--fv-stage-tint);
+}
+
+.fastviz-plot3d[data-plot-finish="clay"] .fastviz-stage {
+  background-image: radial-gradient(110% 90% at 36% 18%, rgba(254, 243, 199, 0.07) 0%, transparent 65%);
+}
+
+.fastviz-plot3d[data-plot-finish="editorial"] .fastviz-stage {
+  background-image: linear-gradient(180deg, rgba(254, 249, 239, 0.045) 0%, transparent 100%);
+}
+
+.fastviz-plot3d[data-plot-finish="holo"] .fastviz-stage {
+  background-image:
+    radial-gradient(100% 90% at 50% 50%, color-mix(in srgb, var(--fv-accent) 10%, transparent) 0%, transparent 72%),
+    var(--fv-stage-tint);
+}
+
 /* Header & Toolbar */
 .fastviz-header {
   align-items: center;
   background: var(--fv-panel-bg);
   border-bottom: 1px solid var(--fv-border);
+  border-radius: 11px 11px 0 0;
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
   justify-content: space-between;
   min-height: 2.35rem;
   padding: 0.38rem 0.7rem;
+  position: relative;
+  z-index: 6;
 }
 
 .fastviz-header-meta {
@@ -119,22 +146,136 @@
   margin-left: auto;
 }
 
-.fastviz-style-select {
-  appearance: auto;
-  background: var(--background-primary);
-  border: 1px solid var(--fv-border);
-  border-radius: 7px;
-  color: var(--text-normal);
-  cursor: pointer;
-  font-size: 0.76rem;
-  font-weight: 500;
-  height: 1.72rem;
-  padding: 0 0.45rem;
-  transition: border-color 140ms ease, background-color 140ms ease;
+/* Appearance Popover (Liquid Glass) */
+.fastviz-appearance-wrap {
+  position: relative;
 }
 
-.fastviz-style-select:hover {
-  border-color: color-mix(in srgb, var(--fv-accent) 45%, var(--background-modifier-border));
+.fastviz-appearance-trigger.is-open {
+  background: color-mix(in srgb, var(--fv-accent) 12%, var(--background-primary));
+  border-color: color-mix(in srgb, var(--fv-accent) 52%, transparent);
+  color: var(--text-normal);
+}
+
+.fastviz-appearance-dot {
+  border-radius: 999px;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.14);
+  display: inline-block;
+  flex-shrink: 0;
+  height: 0.54rem;
+  width: 0.54rem;
+}
+
+.fastviz-appearance-chevron {
+  opacity: 0.72;
+  transition: transform 150ms ease;
+}
+
+.fastviz-appearance-trigger.is-open .fastviz-appearance-chevron {
+  transform: rotate(180deg);
+}
+
+.fastviz-appearance-popover {
+  backdrop-filter: blur(18px) saturate(1.35);
+  -webkit-backdrop-filter: blur(18px) saturate(1.35);
+  background: color-mix(in srgb, var(--background-primary) 78%, transparent);
+  border: 1px solid color-mix(in srgb, var(--background-modifier-border) 90%, rgba(255, 255, 255, 0.25));
+  border-radius: 12px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    0 12px 32px -8px rgba(15, 23, 42, 0.22),
+    0 2px 8px rgba(15, 23, 42, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 0.58rem;
+  min-width: 15.8rem;
+  max-width: min(21rem, calc(100vw - 2rem));
+  padding: 0.65rem 0.72rem;
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 30;
+}
+
+.fastviz-appearance-popover[hidden] {
+  display: none !important;
+}
+
+.fastviz-appearance-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.34rem;
+}
+
+.fastviz-appearance-section + .fastviz-appearance-section {
+  border-top: 1px solid color-mix(in srgb, var(--fv-border) 75%, transparent);
+  padding-top: 0.5rem;
+}
+
+.fastviz-appearance-heading {
+  color: var(--text-muted);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.fastviz-appearance-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.fastviz-appearance-chip {
+  align-items: center;
+  background: color-mix(in srgb, var(--background-secondary) 55%, transparent);
+  border: 1px solid color-mix(in srgb, var(--fv-border) 88%, transparent);
+  border-radius: 999px;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  font-family: var(--font-interface);
+  font-size: 0.74rem;
+  font-weight: 500;
+  gap: 0.32rem;
+  height: 1.62rem;
+  line-height: 1;
+  padding: 0 0.56rem;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 80ms ease;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.fastviz-appearance-chip:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.fastviz-appearance-chip:active {
+  transform: translateY(0.5px);
+}
+
+.fastviz-appearance-chip.is-active {
+  background: color-mix(in srgb, var(--fv-accent) 16%, var(--background-primary));
+  border-color: color-mix(in srgb, var(--fv-accent) 58%, transparent);
+  color: var(--fv-accent);
+  font-weight: 600;
+}
+
+.fastviz-appearance-check {
+  border: 1.5px solid currentColor;
+  border-radius: 999px;
+  display: inline-block;
+  flex-shrink: 0;
+  height: 0.5rem;
+  opacity: 0.55;
+  transition: background-color 120ms ease, opacity 120ms ease;
+  width: 0.5rem;
+}
+
+.fastviz-appearance-toggle.is-active .fastviz-appearance-check {
+  background: currentColor;
+  opacity: 1;
 }
 
 .fastviz-tool-button {
@@ -185,6 +326,12 @@
   position: relative;
   user-select: none;
   width: 100%;
+}
+
+.fastviz > .fastviz-stage:last-child,
+.fastviz > .fastviz-params:last-child,
+.fastviz > .fastviz-readout:last-child {
+  border-radius: 0 0 11px 11px;
 }
 
 .fastviz-stage:focus-visible {
@@ -308,12 +455,12 @@
 }
 
 .fastviz-gizmo {
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(14px) saturate(1.25);
+  -webkit-backdrop-filter: blur(14px) saturate(1.25);
   background: var(--fv-glass-bg);
-  border: 1px solid var(--fv-border);
+  border: 1px solid color-mix(in srgb, var(--fv-border) 90%, rgba(255, 255, 255, 0.22));
   border-radius: 999px;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+  box-shadow: var(--fv-glass-highlight);
   display: block;
   overflow: visible;
 }
@@ -345,12 +492,12 @@
 
 .fastviz-hud-pills,
 .fastviz-hud-2d {
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(14px) saturate(1.25);
+  -webkit-backdrop-filter: blur(14px) saturate(1.25);
   background: var(--fv-glass-bg);
-  border: 1px solid var(--fv-border);
+  border: 1px solid color-mix(in srgb, var(--fv-border) 90%, rgba(255, 255, 255, 0.22));
   border-radius: 8px;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+  box-shadow: var(--fv-glass-highlight);
   display: inline-flex;
   gap: 2px;
   padding: 2px;
@@ -389,13 +536,13 @@
 /* 3D Colorbar Pill */
 .fastviz-colorbar {
   align-items: center;
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(14px) saturate(1.25);
+  -webkit-backdrop-filter: blur(14px) saturate(1.25);
   background: var(--fv-glass-bg);
-  border: 1px solid var(--fv-border);
+  border: 1px solid color-mix(in srgb, var(--fv-border) 90%, rgba(255, 255, 255, 0.22));
   border-radius: 999px;
   bottom: 0.6rem;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+  box-shadow: var(--fv-glass-highlight);
   display: inline-flex;
   gap: 0.38rem;
   padding: 0.18rem 0.52rem;
@@ -447,11 +594,12 @@
 
 .fastviz-legend-chip {
   align-items: center;
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(14px) saturate(1.25);
+  -webkit-backdrop-filter: blur(14px) saturate(1.25);
   background: var(--fv-glass-bg);
-  border: 1px solid var(--fv-border);
+  border: 1px solid color-mix(in srgb, var(--fv-border) 90%, rgba(255, 255, 255, 0.22));
   border-radius: 999px;
+  box-shadow: var(--fv-glass-highlight);
   color: var(--text-normal);
   cursor: pointer;
   display: inline-flex;
@@ -555,6 +703,40 @@
   z-index: 3;
 }
 
+/* Readout Bar */
+.fastviz-readout-bar:not([hidden]) {
+  align-items: center;
+  background: var(--fv-panel-bg);
+  border-top: 1px solid var(--fv-border);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.75rem;
+  padding: 0.42rem 0.75rem;
+}
+
+.fastviz-readout-item {
+  align-items: baseline;
+  background: color-mix(in srgb, var(--background-primary) 82%, transparent);
+  border: 1px solid var(--fv-border);
+  border-radius: 7px;
+  display: inline-flex;
+  font-size: 0.76rem;
+  gap: 0.42rem;
+  padding: 0.16rem 0.5rem;
+}
+
+.fastviz-readout-label {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.fastviz-readout-value {
+  color: var(--text-normal);
+  font-family: var(--font-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
 /* Modern Parameter Controls */
 .fastviz-params:not([hidden]) {
   background: var(--fv-panel-bg);
@@ -565,11 +747,50 @@
   padding: 0.58rem 0.75rem;
 }
 
+.fastviz-param-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  grid-column: 1 / -1;
+}
+
+.fastviz-param-preset-btn {
+  background: var(--background-primary);
+  border: 1px solid var(--fv-border);
+  border-radius: 999px;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 0.74rem;
+  font-weight: 500;
+  height: 1.5rem;
+  padding: 0 0.62rem;
+  transition: color 140ms ease, border-color 140ms ease, background-color 140ms ease;
+}
+
+.fastviz-param-preset-btn:hover {
+  background: var(--background-modifier-hover);
+  border-color: color-mix(in srgb, var(--fv-accent) 48%, var(--background-modifier-border));
+  color: var(--text-normal);
+}
+
 .fastviz-param-row {
   align-items: center;
   display: grid;
   gap: 0.55rem;
   grid-template-columns: auto minmax(2.4rem, auto) minmax(6rem, 1fr) 4.6rem;
+}
+
+.fastviz-param-row-toggle {
+  grid-template-columns: minmax(2.4rem, auto) auto;
+  justify-content: start;
+}
+
+.fastviz-param-toggle {
+  accent-color: var(--fv-accent);
+  cursor: pointer;
+  height: 1rem;
+  margin: 0;
+  width: 1rem;
 }
 
 .fastviz-param-play {
@@ -1043,6 +1264,7 @@
   .fastviz-pipeline-controls,
   .fastviz-pipeline-timeline-header,
   .fastviz-pipeline-tooltip,
+  .fastviz-readout-bar,
   .fastviz-params,
   .fastviz-hint {
     display: none !important;

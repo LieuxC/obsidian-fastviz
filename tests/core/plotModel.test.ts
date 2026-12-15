@@ -5,7 +5,10 @@ import {
   automaticPlot2DXRange,
   automaticPlot2DYRange,
   computeStablePlot3DZRange,
+  evaluateReadouts,
+  resolvePlot3DBounds,
   samplePlot2D,
+  samplePlot2DExtras,
   samplePlot3D,
   samplePlot3DExtras,
 } from "../../src/core/runtime/plotModel";
@@ -87,5 +90,69 @@ describe("2D model sampling", () => {
     const xAuto = automaticPlot2DXRange([curve!]);
     expect(xAuto.min).toBeCloseTo(-1.05, 1);
     expect(xAuto.max).toBeCloseTo(1.05, 1);
+  });
+
+  it("includes 3D vectors in stable zRange and resolvePlot3DBounds for surface-less scenes", () => {
+    const compiled = parsePlot3D("vectors: ...", () => ({
+      x: [-2, 2],
+      y: [-2, 2],
+      vectors: [
+        { x: 0, y: 0, z: 1, dx: "a", dy: 0, dz: "2*a" },
+      ],
+      params: { a: [0, 5, 2] },
+    }));
+
+    const stableZ = computeStablePlot3DZRange(compiled);
+    expect(stableZ).not.toBeNull();
+    expect(stableZ!.min).toBeLessThanOrEqual(1);
+    expect(stableZ!.max).toBeGreaterThanOrEqual(11);
+
+    const extras = samplePlot3DExtras(compiled, [4]);
+    expect(extras.vectors).toEqual([{ x: 0, y: 0, z: 1, dx: 4, dy: 0, dz: 8, valid: true }]);
+
+    const bounds = resolvePlot3DBounds(
+      compiled.spec,
+      [],
+      extras.curves,
+      extras.points,
+      extras.vectors,
+      stableZ,
+    );
+    expect(bounds.x).toEqual({ min: -2, max: 4 });
+    expect(bounds.y).toEqual({ min: -2, max: 2 });
+    expect(bounds.z).toEqual(stableZ);
+  });
+
+  it("evaluates readouts and computes 2D auto-ranges covering vectors and points", () => {
+    const compiled = parsePlot2D("vectors: ...", () => ({
+      vectors: [{ x: -1, y: 0, dx: "a", dy: 4 }],
+      points: [{ x: 6, y: -3 }],
+      params: { a: [-2, 5, 3] },
+      readout: [
+        { label: "长度", expr: "sqrt(a^2+16)", precision: 2 },
+        { label: "负零", expr: "-0.00001", precision: 2 },
+        { label: "简洁", expr: "a/2" },
+        { label: "奇异", expr: "1/(a-3)" },
+      ],
+    }));
+
+    const extras = samplePlot2DExtras(compiled, [3]);
+    expect(extras.vectors).toEqual([{ x: -1, y: 0, dx: 3, dy: 4, valid: true }]);
+    expect(extras.points).toEqual([{ x: 6, y: -3, valid: true }]);
+
+    const xAuto = automaticPlot2DXRange([], extras.vectors, extras.points);
+    const yAuto = automaticPlot2DYRange([], extras.vectors, extras.points);
+    expect(xAuto.min).toBeLessThan(-1);
+    expect(xAuto.max).toBeGreaterThan(6);
+    expect(yAuto.min).toBeLessThan(-3);
+    expect(yAuto.max).toBeGreaterThan(4);
+
+    const readouts = evaluateReadouts(compiled.readout, [3]);
+    expect(readouts).toEqual([
+      { label: "长度", value: 5, formatted: "5.00" },
+      { label: "负零", value: -0.00001, formatted: "0.00" },
+      { label: "简洁", value: 1.5, formatted: "1.5" },
+      { label: "奇异", value: Number.POSITIVE_INFINITY, formatted: "—" },
+    ]);
   });
 });

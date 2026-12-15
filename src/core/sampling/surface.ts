@@ -1,6 +1,6 @@
 import { FastVizError } from "../errors";
 import type { CompiledExpression } from "../expr";
-import type { Curve3DData, Point3DData, Range } from "../types";
+import type { Curve3DData, Point3DData, Range, Vector3DData } from "../types";
 import { LIMITS } from "./limits";
 
 export interface RawSurface {
@@ -189,4 +189,30 @@ export function samplePoint3D(
     return { x, y, z, valid: true };
   }
   return { x: 0, y: 0, z: 0, valid: false };
+}
+
+export function sampleVector3D(
+  xExpr: CompiledExpression,
+  yExpr: CompiledExpression,
+  zExpr: CompiledExpression,
+  dxExpr: CompiledExpression,
+  dyExpr: CompiledExpression,
+  dzExpr: CompiledExpression,
+  paramValues: number[],
+): Vector3DData {
+  const vars = new Float64Array(paramValues.length);
+  for (let p = 0; p < paramValues.length; p += 1) vars[p] = paramValues[p] ?? Number.NaN;
+  const x = xExpr.evaluate(vars);
+  const y = yExpr.evaluate(vars);
+  const z = zExpr.evaluate(vars);
+  const dx = dxExpr.evaluate(vars);
+  const dy = dyExpr.evaluate(vars);
+  const dz = dzExpr.evaluate(vars);
+  if (
+    Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)
+    && Number.isFinite(dx) && Number.isFinite(dy) && Number.isFinite(dz)
+  ) {
+    return { x, y, z, dx, dy, dz, valid: true };
+  }
+  return { x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: 0, valid: false };
 }

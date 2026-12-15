@@ -32,6 +32,49 @@ export const SDK_SOURCE = String.raw`(function () {
     return origGetContext.call(this, type, attrs);
   };
 
+  var boot = null;
+  try {
+    var rawBoot = window.__FASTVIZ_BOOTSTRAP__;
+    try { delete window.__FASTVIZ_BOOTSTRAP__; } catch (e) {}
+    if (typeof rawBoot === "string" && rawBoot.length > 0) {
+      boot = JSON.parse(rawBoot);
+    }
+  } catch (e) {
+    boot = null;
+  }
+
+  var props = (boot && boot.props && typeof boot.props === "object" && !Array.isArray(boot.props))
+    ? boot.props
+    : {};
+
+  var params = {};
+  var paramsInitialized = false;
+  function cloneParams() {
+    var out = {};
+    Object.keys(params).forEach(function (k) {
+      out[k] = params[k];
+    });
+    return out;
+  }
+  function writeParams(source) {
+    if (!source || typeof source !== "object" || Array.isArray(source)) return false;
+    var next = {};
+    Object.keys(source).forEach(function (k) {
+      if (k === "__proto__") return;
+      var v = source[k];
+      if (typeof v === "number" || typeof v === "boolean") {
+        next[k] = v;
+      }
+    });
+    params = next;
+    return true;
+  }
+  if (boot && boot.params && typeof boot.params === "object" && !Array.isArray(boot.params)) {
+    if (writeParams(boot.params) && Object.keys(params).length > 0) {
+      paramsInitialized = true;
+    }
+  }
+
   var suspended = false, queue = [], nextId = 1, origRaf = window.requestAnimationFrame.bind(window),
       origCaf = window.cancelAnimationFrame.bind(window), idMap = {};
   window.requestAnimationFrame = function (cb) {
@@ -44,11 +87,12 @@ export const SDK_SOURCE = String.raw`(function () {
     if (idMap[id] !== undefined) { origCaf(idMap[id]); delete idMap[id]; }
     queue = queue.filter(function (q) { return q.id !== id; });
   };
-  var listeners = { suspend: [], resume: [] };
+  var listeners = { suspend: [], resume: [], theme: [], params: [], visibility: [] };
   function setSuspended(v) {
     if (suspended === v) return;
     suspended = v;
     (v ? listeners.suspend : listeners.resume).forEach(function (f) { try { f(); } catch (e) {} });
+    listeners.visibility.forEach(function (f) { try { f(!v); } catch (e) {} });
     if (!v) {
       var q = queue; queue = [];
       q.forEach(function (item) { idMap[item.id] = origRaf(function (t) { delete idMap[item.id]; item.cb(t); }); });
@@ -80,14 +124,81 @@ export const SDK_SOURCE = String.raw`(function () {
     post({ type: "fastviz:snapshot", id: reqId, url: url });
   }
 
+  var activeStyle = (boot && typeof boot.style === "string")
+    ? boot.style
+    : (boot && boot.palette && typeof boot.palette.style === "string" ? boot.palette.style : "fresh");
   var theme = null;
-  function applyTheme(t) {
+  var palette = (boot && boot.palette && typeof boot.palette === "object") ? boot.palette : null;
+
+  function applyPaletteVars(p) {
+    if (!p || typeof p !== "object") return;
+    palette = p;
+    if (typeof p.style === "string") activeStyle = p.style;
+    var de = document.documentElement;
+    if (!de) return;
+    if (activeStyle) de.setAttribute("data-fastviz-style", activeStyle);
+    var s = de.style;
+    if (typeof p.accent === "string") { s.setProperty("--fv-accent", p.accent); s.setProperty("--accent", p.accent); }
+    if (typeof p.surface === "string") s.setProperty("--fv-surface", p.surface);
+    if (typeof p.panel === "string") s.setProperty("--fv-panel", p.panel);
+    if (typeof p.border === "string") s.setProperty("--fv-border", p.border);
+    if (typeof p.c1 === "string") s.setProperty("--fv-c1", p.c1);
+    if (typeof p.c2 === "string") s.setProperty("--fv-c2", p.c2);
+    if (typeof p.c3 === "string") s.setProperty("--fv-c3", p.c3);
+    if (typeof p.c4 === "string") s.setProperty("--fv-c4", p.c4);
+    if (typeof p.c5 === "string") s.setProperty("--fv-c5", p.c5);
+    if (typeof p.c6 === "string") s.setProperty("--fv-c6", p.c6);
+  }
+
+  function applyTheme(t, p, silent) {
     theme = t;
-    var s = document.documentElement.style;
-    document.documentElement.setAttribute("data-fastviz-theme", t.mode);
-    s.setProperty("--fv-text", t.textColor); s.setProperty("--fv-muted", t.mutedColor);
-    s.setProperty("--fv-accent", t.accentColor); s.setProperty("--fv-bg", t.backgroundColor);
-    window.dispatchEvent(new CustomEvent("fastviz:theme", { detail: t }));
+    if (p && typeof p === "object") {
+      palette = p;
+      if (typeof p.style === "string") activeStyle = p.style;
+    }
+    var de = document.documentElement;
+    if (de) {
+      de.setAttribute("data-fastviz-theme", t.mode);
+      de.setAttribute("data-theme", t.mode);
+      if (palette && typeof palette.style === "string") {
+        de.setAttribute("data-fastviz-style", palette.style);
+      } else if (activeStyle) {
+        de.setAttribute("data-fastviz-style", activeStyle);
+      }
+      var s = de.style;
+      s.setProperty("--fv-bg", t.backgroundColor);
+      s.setProperty("--bg", t.backgroundColor);
+      s.setProperty("--fv-text", t.textColor);
+      s.setProperty("--fg", t.textColor);
+      s.setProperty("--fv-muted", t.mutedColor);
+      s.setProperty("--muted", t.mutedColor);
+      s.setProperty("--fv-grid", t.gridColor);
+      s.setProperty("--grid", t.gridColor);
+      var accent = (palette && palette.accent) || t.accentColor;
+      s.setProperty("--fv-accent", accent);
+      s.setProperty("--accent", accent);
+      s.setProperty("--fv-font", t.fontFamily);
+      s.setProperty("--font", t.fontFamily);
+      if (palette) applyPaletteVars(palette);
+    }
+    if (!silent) {
+      listeners.theme.forEach(function (f) { try { f(t); } catch (e) {} });
+      window.dispatchEvent(new CustomEvent("fastviz:theme", { detail: t }));
+    }
+  }
+
+  function applyParams(nextParams) {
+    if (!writeParams(nextParams)) return;
+    paramsInitialized = true;
+    listeners.params.forEach(function (f) { try { f(cloneParams()); } catch (e) {} });
+  }
+
+  if (boot && boot.theme) {
+    applyTheme(boot.theme, palette, true);
+  } else if (palette) {
+    applyPaletteVars(palette);
+  } else if (activeStyle && document.documentElement) {
+    document.documentElement.setAttribute("data-fastviz-style", activeStyle);
   }
 
   window.addEventListener("message", function (ev) {
@@ -97,14 +208,37 @@ export const SDK_SOURCE = String.raw`(function () {
     if (d.type === "fastviz:suspend") setSuspended(true);
     else if (d.type === "fastviz:resume") setSuspended(false);
     else if (d.type === "fastviz:snapshot-request") snapshot(d.id);
-    else if (d.type === "fastviz:theme" && d.theme) applyTheme(d.theme);
+    else if (d.type === "fastviz:theme" && d.theme) applyTheme(d.theme, d.palette || null, false);
+    else if (d.type === "fastviz:params" && d.params) applyParams(d.params);
   });
 
   window.fastviz = {
-    get suspended() { return suspended; },
+    get props() { return props; },
+    get params() { return cloneParams(); },
+    get style() { return activeStyle; },
     get theme() { return theme; },
-    onSuspend: function (f) { listeners.suspend.push(f); },
-    onResume: function (f) { listeners.resume.push(f); }
+    get suspended() { return suspended; },
+    onParams: function (f) {
+      if (typeof f !== "function") return;
+      listeners.params.push(f);
+      if (paramsInitialized) { try { f(cloneParams()); } catch (e) {} }
+    },
+    onTheme: function (f) {
+      if (typeof f !== "function") return;
+      listeners.theme.push(f);
+      if (theme) { try { f(theme); } catch (e) {} }
+    },
+    onVisibility: function (f) {
+      if (typeof f !== "function") return;
+      listeners.visibility.push(f);
+    },
+    setHeight: function (px) {
+      if (typeof px === "number" && Number.isFinite(px)) {
+        post({ type: "fastviz:resize", height: px });
+      }
+    },
+    onSuspend: function (f) { if (typeof f === "function") listeners.suspend.push(f); },
+    onResume: function (f) { if (typeof f === "function") listeners.resume.push(f); }
   };
   post({ type: "fastviz:ready" });
 })();`;

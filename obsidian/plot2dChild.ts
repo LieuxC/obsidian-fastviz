@@ -6,13 +6,15 @@ import { hashString } from "../src/core/hash";
 import {
   automaticPlot2DXRange,
   automaticPlot2DYRange,
+  evaluateReadouts,
   resolvePlot2DStyle,
   samplePlot2D,
+  samplePlot2DExtras,
   type Plot2DModel,
 } from "../src/core/runtime/plotModel";
 import { ResourceBag } from "../src/core/runtime/resourceBag";
 import type { PlotStyle } from "../src/core/types";
-import { createPlotContainer, type PlotContainerElements } from "../src/render/ui/container";
+import { createPlotContainer, updateReadoutBar, type PlotContainerElements } from "../src/render/ui/container";
 import { exportStaticLayerPng } from "../src/render/ui/exportPng";
 import { renderErrorCard, toFastVizError } from "../src/render/ui/errorCard";
 import { createParamControls } from "../src/render/ui/paramControls";
@@ -59,17 +61,25 @@ export class Plot2DChild extends MarkdownRenderChild {
         ? `y = ${curve.y}`
         : `x = ${curve.x}, y = ${curve.y}`);
 
-      const firstLabel = expressions[0] ?? "2D";
+      const extrasSummary = (): string => {
+        const parts: string[] = [];
+        if ((spec.vectors?.length ?? 0) > 0) parts.push(`${spec.vectors!.length} 向量`);
+        if ((spec.points?.length ?? 0) > 0) parts.push(`${spec.points!.length} 点`);
+        return parts.length > 0 ? `2D (${parts.join(" · ")})` : "2D";
+      };
+
+      const firstLabel = expressions[0] ?? extrasSummary();
       const subtitle = expressions.length > 1
         ? `${firstLabel.length > 30 ? `${firstLabel.slice(0, 28)}…` : firstLabel} +${expressions.length - 1}`
         : (firstLabel.length > 36 ? `${firstLabel.slice(0, 34)}…` : firstLabel);
 
+      const ariaBody = expressions.length > 0 ? expressions.join("；") : extrasSummary();
       const elements = createPlotContainer(this.containerEl, {
         kind: "plot",
         height: spec.height,
         title: spec.title,
         subtitle,
-        ariaLabel: `2D 函数图：${expressions.join("；")}；x ∈ [${model.xView.min}, ${model.xView.max}]`,
+        ariaLabel: `2D 函数图：${ariaBody}；x ∈ [${model.xView.min}, ${model.xView.max}]`,
       });
       this.container = elements;
 
@@ -103,16 +113,23 @@ export class Plot2DChild extends MarkdownRenderChild {
       });
       this.resources.add(toolbar);
 
-      if (spec.params.length > 0) {
+      if (spec.params.length > 0 || (spec.paramPresets?.length ?? 0) > 0) {
+        const applyParams = (values: number[]): void => {
+          view.setParamValues(values);
+          updateReadoutBar(elements.readoutBar, evaluateReadouts(model.compiled.readout, model.paramValues));
+        };
         this.resources.add(createParamControls(elements.params, {
           params: spec.params,
+          presets: spec.paramPresets,
           values: model.paramValues,
           diagnostics: this.options.services.diagnostics,
           scheduler: this.options.services.scheduler,
-          onInput: (values) => view.setParamValues(values),
-          onChange: (values) => view.setParamValues(values),
+          onInput: applyParams,
+          onChange: applyParams,
         }));
       }
+
+      updateReadoutBar(elements.readoutBar, evaluateReadouts(model.compiled.readout, model.paramValues));
 
       if (this.options.services.onSettingsChange !== undefined) {
         this.resources.add(this.options.services.onSettingsChange((settings) => {
@@ -151,15 +168,19 @@ export class Plot2DChild extends MarkdownRenderChild {
   private createModel(key: string, sourceHash: string): Plot2DModel {
     const compiled = parsePlot2D(this.options.source, this.options.parseYaml);
     const paramValues = compiled.spec.params.map((param) => param.value);
-    const allParametric = compiled.spec.curves.every((curve) => curve.type === "parametric");
-    const autoFitX = compiled.spec.xExplicit !== true && allParametric;
+    const extras = samplePlot2DExtras(compiled, paramValues);
+    const allParametricOrNoCurves = compiled.spec.curves.length === 0
+      || compiled.spec.curves.every((curve) => curve.type === "parametric");
+    const autoFitX = compiled.spec.xExplicit !== true && allParametricOrNoCurves;
     let xView = { ...compiled.spec.x };
     if (__FASTVIZ_DEV__) console.debug(`[FastViz] sample ${key}`);
     const firstData = samplePlot2D(compiled, paramValues, xView, compiled.spec.y);
     if (autoFitX) {
-      xView = automaticPlot2DXRange(firstData);
+      xView = automaticPlot2DXRange(firstData, extras.vectors, extras.points);
     }
-    const yView = compiled.spec.y === null ? automaticPlot2DYRange(firstData) : { ...compiled.spec.y };
+    const yView = compiled.spec.y === null
+      ? automaticPlot2DYRange(firstData, extras.vectors, extras.points)
+      : { ...compiled.spec.y };
     const data = (compiled.spec.y === null || autoFitX)
       ? samplePlot2D(compiled, paramValues, xView, yView)
       : firstData;
@@ -175,6 +196,8 @@ export class Plot2DChild extends MarkdownRenderChild {
       yView,
       initialView: { x: { ...xView }, y: { ...yView } },
       data,
+      vectorsData: extras.vectors,
+      pointsData: extras.points,
     };
   }
 

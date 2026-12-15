@@ -1,3 +1,5 @@
+import type { ReadoutValue } from "../../core/types";
+
 export interface PlotContainerElements {
   root: HTMLDivElement;
   header: HTMLDivElement;
@@ -8,6 +10,7 @@ export interface PlotContainerElements {
   liveLayer: HTMLDivElement;
   hint: HTMLDivElement;
   badge: HTMLSpanElement;
+  readoutBar: HTMLDivElement;
   params: HTMLDivElement;
 }
 
@@ -66,11 +69,39 @@ export function createPlotContainer(parent: HTMLElement, options: PlotContainerO
   badge.hidden = true;
   stage.append(staticLayer, liveLayer, hint, badge);
 
+  const readoutBar = doc.createElement("div");
+  readoutBar.className = "fastviz-readout-bar";
+  readoutBar.hidden = true;
+  readoutBar.setAttribute("aria-live", "polite");
+
   const params = doc.createElement("div");
   params.className = "fastviz-params";
   params.hidden = true;
 
-  root.append(header, stage, params);
+  root.append(header, stage, readoutBar, params);
   parent.replaceChildren(root);
-  return { root, header, title, toolbar, stage, staticLayer, liveLayer, hint, badge, params };
+  return { root, header, title, toolbar, stage, staticLayer, liveLayer, hint, badge, readoutBar, params };
+}
+
+export function updateReadoutBar(bar: HTMLDivElement, items: readonly ReadoutValue[]): void {
+  if (items.length === 0) {
+    bar.replaceChildren();
+    bar.hidden = true;
+    return;
+  }
+  const doc = bar.ownerDocument;
+  const chips = items.map((item) => {
+    const chip = doc.createElement("div");
+    chip.className = "fastviz-readout-item";
+    const label = doc.createElement("span");
+    label.className = "fastviz-readout-label";
+    label.textContent = item.label;
+    const value = doc.createElement("span");
+    value.className = "fastviz-readout-value";
+    value.textContent = item.formatted;
+    chip.append(label, value);
+    return chip;
+  });
+  bar.replaceChildren(...chips);
+  bar.hidden = false;
 }

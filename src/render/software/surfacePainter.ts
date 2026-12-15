@@ -1,14 +1,17 @@
 import { FastVizError } from "../../core/errors";
 import { cameraPosition, formatTick, niceTicks } from "../../core/math";
+import { resolvePlot3DBounds } from "../../core/runtime/plotModel";
 import type {
   Colormap,
   Curve3DData,
+  Plot3DFinish,
   Plot3DSpec,
   PlotStyle,
   Point3DData,
   Range,
   SurfaceData,
   ThemeInfo,
+  Vector3DData,
   View3D,
 } from "../../core/types";
 import { sampleColormap } from "../colormap";
@@ -20,13 +23,19 @@ type Quad = {
   a: ScreenPoint;
   b: ScreenPoint;
   c: ScreenPoint;
-  d: ScreenPoint;
+  d: ScreenPoint | null;
+  ha: number;
+  hb: number;
+  hc: number;
+  hd: number;
   depth: number;
   color: string;
   opacity: number;
   showMesh: boolean;
   meshAlpha: number;
   meshColor: string;
+  contourAlpha: number;
+  contourColor: string;
 };
 
 export interface Paint3DExtras {
@@ -34,6 +43,10 @@ export interface Paint3DExtras {
   hiddenSurfaces?: ReadonlySet<number>;
   curvesData?: readonly Curve3DData[];
   pointsData?: readonly Point3DData[];
+  vectorsData?: readonly Vector3DData[];
+  finish?: Plot3DFinish;
+  contours?: boolean;
+  floorProjection?: boolean;
 }
 
 const MAX_CELLS_PER_SIDE = 48;
@@ -69,7 +82,7 @@ function quadLighting(
   d: number,
   viewDir: Vec3,
   keyLight: Vec3,
-): { diffuse: number; specular: number } {
+): { diffuse: number; specular: number; ndotv: number; ndotl: number } {
   const offsetA = a * 3;
   const offsetB = b * 3;
   const offsetC = c * 3;
@@ -85,16 +98,18 @@ function quadLighting(
   const nz = abx * bcy - aby * bcx;
   const normalLength = Math.hypot(nx, ny, nz);
   if (!(normalLength > 0) || !Number.isFinite(normalLength)) {
-    return { diffuse: 0.78, specular: 0 };
+    return { diffuse: 0.78, specular: 0, ndotv: 0.85, ndotl: 0.6 };
   }
   const ux = nx / normalLength;
   const uy = ny / normalLength;
   const uz = nz / normalLength;
-  const sign = (ux * viewDir[0] + uy * viewDir[1] + uz * viewDir[2]) < 0 ? -1 : 1;
+  const rawView = ux * viewDir[0] + uy * viewDir[1] + uz * viewDir[2];
+  const sign = rawView < 0 ? -1 : 1;
   const fnx = ux * sign;
   const fny = uy * sign;
   const fnz = uz * sign;
 
+  const ndotv = Math.min(1, Math.max(0, Math.abs(rawView)));
   const ndotl = Math.max(0, fnx * keyLight[0] + fny * keyLight[1] + fnz * keyLight[2]);
   const sky = 0.5 + 0.5 * fnz;
   const diffuse = 0.54 + 0.16 * sky + 0.34 * ndotl;
@@ -102,7 +117,7 @@ function quadLighting(
   const halfVec = normalize([keyLight[0] + viewDir[0], keyLight[1] + viewDir[1], keyLight[2] + viewDir[2]]);
   const ndoth = Math.max(0, fnx * halfVec[0] + fny * halfVec[1] + fnz * halfVec[2]);
   const specular = Math.pow(ndoth, 28) * 0.14;
-  return { diffuse, specular };
+  return { diffuse, specular, ndotv, ndotl };
 }
 
 function unionRange(ranges: Range[]): Range {
@@ -169,15 +184,17 @@ function normalizedVertices(
   return output;
 }
 
-function colorForQuad(
+function shadeQuadByFinish(
   z: number,
   zRange: Range,
   colormap: Colormap,
   solidRgb: [number, number, number] | null,
-  diffuse: number,
-  specular: number,
+  lighting: { diffuse: number; specular: number; ndotv: number; ndotl: number },
+  baseOpacity: number,
+  finish: Plot3DFinish,
+  isDark: boolean,
   color: Float32Array,
-): string {
+): { color: string; opacity: number } {
   let baseR: number;
   let baseG: number;
   let baseB: number;
@@ -193,10 +210,266 @@ function colorForQuad(
     baseG = color[1] ?? 0;
     baseB = color[2] ?? 0;
   }
-  const r = Math.min(255, Math.round((baseR * diffuse + specular) * 255));
-  const g = Math.min(255, Math.round((baseG * diffuse + specular) * 255));
-  const b = Math.min(255, Math.round((baseB * diffuse + specular) * 255));
-  return `rgb(${r}, ${g}, ${b})`;
+
+  let r = baseR * lighting.diffuse + lighting.specular;
+  let g = baseG * lighting.diffuse + lighting.specular;
+  let b = baseB * lighting.diffuse + lighting.specular;
+  let opacity = baseOpacity;
+
+  if (finish === "glass") {
+    const fresnel = Math.pow(1 - lighting.ndotv, 2.45);
+    const iridR = 0.54 + 0.46 * Math.cos(6.28318 * (lighting.ndotv * 0.65 + 0.02));
+    const iridG = 0.54 + 0.46 * Math.cos(6.28318 * (lighting.ndotv * 0.65 + 0.34));
+    const iridB = 0.54 + 0.46 * Math.cos(6.28318 * (lighting.ndotv * 0.65 + 0.67));
+    const tightSpec = Math.min(0.74, Math.pow(Math.min(1, lighting.specular / 0.14), 3.4) * 0.72);
+    if (isDark) {
+      const bodyScale = 0.46 + 0.34 * lighting.ndotl;
+      const bR = baseR * bodyScale;
+      const bG = baseG * bodyScale;
+      const bB = baseB * bodyScale;
+      const rimR = baseR * 0.48 + (0.86 * 0.58 + iridR * 0.42) * 0.52;
+      const rimG = baseG * 0.48 + (0.94 * 0.58 + iridG * 0.42) * 0.52;
+      const rimB = baseB * 0.48 + (1.0 * 0.58 + iridB * 0.42) * 0.52;
+      const m = fresnel * 0.72;
+      r = (bR * (1 - m) + rimR * m) * (1 - tightSpec) + 0.98 * tightSpec;
+      g = (bG * (1 - m) + rimG * m) * (1 - tightSpec) + 0.99 * tightSpec;
+      b = (bB * (1 - m) + rimB * m) * (1 - tightSpec) + 1.0 * tightSpec;
+      opacity = Math.min(0.84, Math.max(0.12, baseOpacity * 0.24 + fresnel * 0.50 + tightSpec * 0.32));
+    } else {
+      // Light theme: deepened crystalline rim absorption (never blows out to white on bright bowls)
+      const bodyScale = 0.68 + 0.22 * lighting.ndotl;
+      const bR = baseR * bodyScale;
+      const bG = baseG * bodyScale;
+      const bB = baseB * bodyScale;
+      const rimR = baseR * 0.46 * 0.70 + iridR * 0.62 * 0.30;
+      const rimG = baseG * 0.46 * 0.70 + iridG * 0.62 * 0.30;
+      const rimB = baseB * 0.46 * 0.70 + iridB * 0.62 * 0.30;
+      const m = fresnel * 0.74;
+      r = (bR * (1 - m) + rimR * m) * (1 - tightSpec) + tightSpec;
+      g = (bG * (1 - m) + rimG * m) * (1 - tightSpec) + tightSpec;
+      b = (bB * (1 - m) + rimB * m) * (1 - tightSpec) + tightSpec;
+      opacity = Math.min(0.82, Math.max(0.14, baseOpacity * 0.26 + fresnel * 0.46 + tightSpec * 0.30));
+    }
+  } else if (finish === "clay") {
+    const lum = baseR * 0.299 + baseG * 0.587 + baseB * 0.114;
+    const pR = baseR * 0.66 + lum * 1.04 * 0.34;
+    const pG = baseG * 0.66 + lum * 1.01 * 0.34;
+    const pB = baseB * 0.66 + lum * 0.96 * 0.34;
+    const studio = 0.58 + 0.44 * Math.pow(0.5 + 0.5 * lighting.ndotl, 0.85);
+    r = pR * studio;
+    g = pG * studio;
+    b = pB * studio;
+  } else if (finish === "editorial") {
+    const t = Math.min(1, Math.max(0, 0.5 + 0.5 * lighting.ndotl));
+    const coolR = (isDark ? 0.16 : 0.24) * 0.42 + baseR * 0.78 * 0.58;
+    const coolG = (isDark ? 0.25 : 0.36) * 0.42 + baseG * 0.78 * 0.58;
+    const coolB = (isDark ? 0.40 : 0.54) * 0.42 + baseB * 0.78 * 0.58;
+    const warmR = (isDark ? 0.96 : 0.99) * 0.46 + Math.min(1, baseR * 1.14) * 0.54;
+    const warmG = (isDark ? 0.90 : 0.95) * 0.46 + Math.min(1, baseG * 1.14) * 0.54;
+    const warmB = (isDark ? 0.78 : 0.85) * 0.46 + Math.min(1, baseB * 1.14) * 0.54;
+    r = coolR + (warmR - coolR) * t;
+    g = coolG + (warmG - coolG) * t;
+    b = coolB + (warmB - coolB) * t;
+    if (lighting.ndotv < 0.22) {
+      const edge = Math.min(1, (0.22 - lighting.ndotv) / 0.16) * (isDark ? 0.58 : 0.62);
+      const ink = isDark ? 0.94 : 0.12;
+      r = r * (1 - edge) + ink * edge;
+      g = g * (1 - edge) + ink * edge;
+      b = b * (1 - edge) + ink * edge;
+    }
+  } else if (finish === "holo") {
+    const fresnel = Math.pow(1 - lighting.ndotv, 1.8);
+    if (isDark) {
+      const bR = 0.03 * 0.52 + baseR * 0.48;
+      const bG = 0.08 * 0.52 + baseG * 0.48;
+      const bB = 0.16 * 0.52 + baseB * 0.48;
+      const glowR = Math.min(1, baseR * 1.32 + 0.10);
+      const glowG = Math.min(1, baseG * 1.32 + 0.10);
+      const glowB = Math.min(1, baseB * 1.32 + 0.10);
+      const m = Math.min(0.86, fresnel * 0.85);
+      r = bR * (1 - m) + glowR * m;
+      g = bG * (1 - m) + glowG * m;
+      b = bB * (1 - m) + glowB * m;
+      opacity = Math.min(0.88, Math.max(0.14, baseOpacity * 0.26 + fresnel * 0.56));
+    } else {
+      // Light mode: crisp energy-conserving translucent optical hologram (no white blowout)
+      const bR = 0.88 * 0.30 + baseR * 0.70;
+      const bG = 0.95 * 0.30 + baseG * 0.70;
+      const bB = 0.99 * 0.30 + baseB * 0.70;
+      const rimR = baseR * 0.52;
+      const rimG = baseG * 0.56;
+      const rimB = Math.min(1, baseB * 0.68 + 0.12);
+      const m = Math.min(0.76, fresnel * 0.74);
+      r = bR * (1 - m) + rimR * m;
+      g = bG * (1 - m) + rimG * m;
+      b = bB * (1 - m) + rimB * m;
+      opacity = Math.min(0.82, Math.max(0.16, baseOpacity * 0.28 + fresnel * 0.46));
+    }
+  }
+
+  const cr = Math.min(255, Math.max(0, Math.round(r * 255)));
+  const cg = Math.min(255, Math.max(0, Math.round(g * 255)));
+  const cb = Math.min(255, Math.max(0, Math.round(b * 255)));
+  return { color: `rgb(${cr}, ${cg}, ${cb})`, opacity };
+}
+
+function strokeQuadContours(
+  ctx: CanvasRenderingContext2D,
+  a: ScreenPoint,
+  b: ScreenPoint,
+  c: ScreenPoint,
+  d: ScreenPoint | null,
+  ha: number,
+  hb: number,
+  hc: number,
+  hd: number,
+  levels: number,
+  strokeStyle: string,
+  alpha: number,
+): void {
+  const minH = d !== null ? Math.min(ha, hb, hc, hd) : Math.min(ha, hb, hc);
+  const maxH = d !== null ? Math.max(ha, hb, hc, hd) : Math.max(ha, hb, hc);
+  if (maxH - minH < 1e-4) return;
+  const firstLevel = Math.ceil(minH * levels);
+  const lastLevel = Math.floor(maxH * levels);
+  if (firstLevel > lastLevel) return;
+
+  const corners: Array<[ScreenPoint, number]> = d !== null
+    ? [[a, ha], [b, hb], [c, hc], [d, hd]]
+    : [[a, ha], [b, hb], [c, hc]];
+  const edgeCount = corners.length;
+
+  ctx.save();
+  ctx.strokeStyle = strokeStyle;
+  ctx.lineCap = "round";
+
+  for (let level = firstLevel; level <= lastLevel; level += 1) {
+    if (level <= 0 || level >= levels) continue;
+    const iso = level / levels;
+    const pts: Array<[number, number]> = [];
+    for (let edge = 0; edge < edgeCount; edge += 1) {
+      const p0 = corners[edge];
+      const p1 = corners[(edge + 1) % edgeCount];
+      if (p0 === undefined || p1 === undefined) continue;
+      const h0 = p0[1];
+      const h1 = p1[1];
+      if ((h0 <= iso && h1 > iso) || (h1 <= iso && h0 > iso)) {
+        const denom = h1 - h0;
+        if (Math.abs(denom) < 1e-9) continue;
+        const t = (iso - h0) / denom;
+        pts.push([
+          p0[0].x + (p1[0].x - p0[0].x) * t,
+          p0[0].y + (p1[0].y - p0[0].y) * t,
+        ]);
+      }
+    }
+    if (pts.length >= 2) {
+      const isMajor = level % 3 === 0;
+      ctx.globalAlpha = isMajor ? Math.min(0.92, alpha * 1.45) : alpha;
+      ctx.lineWidth = isMajor ? 1.15 : 0.65;
+      ctx.beginPath();
+      ctx.moveTo(pts[0]![0], pts[0]![1]);
+      ctx.lineTo(pts[1]![0], pts[1]![1]);
+      if (pts.length === 4) {
+        ctx.moveTo(pts[2]![0], pts[2]![1]);
+        ctx.lineTo(pts[3]![0], pts[3]![1]);
+      }
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function drawFloorProjection2D(
+  ctx: CanvasRenderingContext2D,
+  surface: SurfaceData,
+  vertices: Float32Array,
+  project: (point: Vec3) => ScreenPoint | null,
+  zRange: Range,
+  colormap: Colormap,
+  visual: ResolvedSurfaceAppearance,
+  contourColor: string,
+  isDark: boolean,
+): void {
+  const normSpan = surfaceNormalizedSpan(vertices, surface.valid);
+  const maxCells = Math.max(4, Math.round(28 * Math.min(1, Math.max(0.22, normSpan / 1.8))));
+  const stride = Math.max(1, Math.ceil((surface.nu - 1) / maxCells));
+  const projected = new Array<ScreenPoint | null>(surface.nu * surface.nv);
+  const zAt = (index: number): number => surface.positions[index * 3 + 2] ?? 0;
+  const hAt = (index: number): number => {
+    const span = zRange.max - zRange.min;
+    return span > 0 ? Math.min(1, Math.max(0, (zAt(index) - zRange.min) / span)) : 0.5;
+  };
+  const colorBuf = new Float32Array(3);
+  const solidRgb = visual.useColormap ? null : visual.solidRgb;
+
+  const projectVertex = (index: number): ScreenPoint | null => {
+    if (projected[index] !== undefined) return projected[index] ?? null;
+    if (surface.valid[index] !== 1) {
+      projected[index] = null;
+      return null;
+    }
+    const offset = index * 3;
+    const pt = project([vertices[offset] ?? 0, vertices[offset + 1] ?? 0, -0.695]);
+    projected[index] = pt;
+    return pt;
+  };
+
+  const baseAlpha = isDark ? 0.065 : 0.045;
+  const lineAlpha = isDark ? 0.72 : 0.68;
+
+  for (let j = 0; j < surface.nv - 1; j += stride) {
+    const nextJ = Math.min(j + stride, surface.nv - 1);
+    for (let i = 0; i < surface.nu - 1; i += stride) {
+      const nextI = Math.min(i + stride, surface.nu - 1);
+      const a = j * surface.nu + i;
+      const b = j * surface.nu + nextI;
+      const c = nextJ * surface.nu + i;
+      const d = nextJ * surface.nu + nextI;
+      if (surface.valid[a] !== 1 || surface.valid[b] !== 1 || surface.valid[c] !== 1 || surface.valid[d] !== 1) continue;
+      const pA = projectVertex(a);
+      const pB = projectVertex(b);
+      const pC = projectVertex(c);
+      const pD = projectVertex(d);
+      if (pA === null || pB === null || pC === null || pD === null) continue;
+
+      const ha = hAt(a);
+      const hb = hAt(b);
+      const hc = hAt(c);
+      const hd = hAt(d);
+      const avgH = (ha + hb + hc + hd) / 4;
+
+      let rgbR: number;
+      let rgbG: number;
+      let rgbB: number;
+      if (solidRgb !== null) {
+        rgbR = solidRgb[0];
+        rgbG = solidRgb[1];
+        rgbB = solidRgb[2];
+      } else {
+        sampleColormap(colormap, avgH, colorBuf, 0);
+        rgbR = colorBuf[0] ?? 0;
+        rgbG = colorBuf[1] ?? 0;
+        rgbB = colorBuf[2] ?? 0;
+      }
+
+      ctx.save();
+      ctx.globalAlpha = baseAlpha;
+      ctx.fillStyle = `rgb(${Math.round(rgbR * 255)}, ${Math.round(rgbG * 255)}, ${Math.round(rgbB * 255)})`;
+      ctx.beginPath();
+      ctx.moveTo(pA.x, pA.y);
+      ctx.lineTo(pB.x, pB.y);
+      ctx.lineTo(pD.x, pD.y);
+      ctx.lineTo(pC.x, pC.y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      const lineScale = isDark ? 1.15 : 0.76;
+      const lineColor = `rgb(${Math.min(255, Math.round(rgbR * lineScale * 255))}, ${Math.min(255, Math.round(rgbG * lineScale * 255))}, ${Math.min(255, Math.round(rgbB * lineScale * 255))})`;
+      strokeQuadContours(ctx, pA, pB, pD, pC, ha, hb, hd, hc, 10, lineColor || contourColor, lineAlpha);
+    }
+  }
 }
 
 function surfaceNormalizedSpan(vertices: Float32Array, valid: Uint8Array): number {
@@ -218,6 +491,147 @@ function surfaceNormalizedSpan(vertices: Float32Array, valid: Uint8Array): numbe
   return Math.max(sx, sy);
 }
 
+function makeMeshTriangles(
+  surface: SurfaceData,
+  vertices: Float32Array,
+  camera: Vec3,
+  project: (point: Vec3) => ScreenPoint | null,
+  zRange: Range,
+  colormap: Colormap,
+  visual: ResolvedSurfaceAppearance,
+  contourColor: string,
+  mutedColor: string,
+  depthBias: number,
+  finish: Plot3DFinish,
+  contours: boolean,
+  isDark: boolean,
+  accentColor: string,
+): Quad[] {
+  const indices = surface.indices;
+  if (indices === undefined || indices.length < 3) return [];
+  const tris: Quad[] = [];
+  const viewDir = normalize(camera);
+  const right = normalize(cross([-viewDir[0], -viewDir[1], -viewDir[2]], [0, 0, 1]));
+  const up = normalize(cross(right, [-viewDir[0], -viewDir[1], -viewDir[2]]));
+  const keyLight = normalize([
+    viewDir[0] + right[0] * 0.45 + up[0] * 0.65,
+    viewDir[1] + right[1] * 0.45 + up[1] * 0.65,
+    viewDir[2] + right[2] * 0.45 + up[2] * 0.65,
+  ]);
+  const color = new Float32Array(3);
+  const solidRgb = visual.useColormap ? null : visual.solidRgb;
+  const vertexCount = surface.valid.length;
+  const projected = new Array<ScreenPoint | null>(vertexCount);
+  for (let v = 0; v < vertexCount; v += 1) {
+    if (surface.valid[v] !== 1) continue;
+    const o = v * 3;
+    projected[v] = project([vertices[o] ?? 0, vertices[o + 1] ?? 0, vertices[o + 2] ?? 0]);
+  }
+  const zSpan = zRange.max - zRange.min;
+  const zAt = (v: number): number => surface.positions[v * 3 + 2] ?? 0;
+  const hAt = (v: number): number => (zSpan > 0 ? Math.min(1, Math.max(0, (zAt(v) - zRange.min) / zSpan)) : 0.5);
+
+  const quadContourAlpha = contours
+    ? (finish === "holo" ? 0.68 : finish === "glass" ? 0.50 : 0.38)
+    : (finish === "holo" ? 0.24 : 0);
+  const quadContourColor = finish === "holo"
+    ? accentColor
+    : (finish === "editorial" ? (isDark ? "#f1f5f9" : "#1e293b") : contourColor);
+
+  const totalTris = Math.floor(indices.length / 3);
+  const triStep = totalTris > 6000 ? Math.ceil(totalTris / 6000) : 1;
+
+  for (let t = 0; t < totalTris; t += triStep) {
+    const a = indices[t * 3]!;
+    const b = indices[t * 3 + 1]!;
+    const c = indices[t * 3 + 2]!;
+    const pA = projected[a];
+    const pB = projected[b];
+    const pC = projected[c];
+    if (pA == null || pB == null || pC == null) continue;
+
+    const oa = a * 3;
+    const ob = b * 3;
+    const oc = c * 3;
+    let ux: number;
+    let uy: number;
+    let uz: number;
+    if (surface.normals !== undefined && surface.normals.length === vertexCount * 3) {
+      const gx = (surface.normals[oa] ?? 0) + (surface.normals[ob] ?? 0) + (surface.normals[oc] ?? 0);
+      const gy = (surface.normals[oa + 1] ?? 0) + (surface.normals[ob + 1] ?? 0) + (surface.normals[oc + 1] ?? 0);
+      const gz = (surface.normals[oa + 2] ?? 0) + (surface.normals[ob + 2] ?? 0) + (surface.normals[oc + 2] ?? 0);
+      const nLen = Math.hypot(gx, gy, gz);
+      if (nLen > 1e-9) {
+        ux = gx / nLen;
+        uy = gy / nLen;
+        uz = gz / nLen;
+      } else {
+        ux = 0; uy = 0; uz = 1;
+      }
+    } else {
+      const e1x = (vertices[ob] ?? 0) - (vertices[oa] ?? 0);
+      const e1y = (vertices[ob + 1] ?? 0) - (vertices[oa + 1] ?? 0);
+      const e1z = (vertices[ob + 2] ?? 0) - (vertices[oa + 2] ?? 0);
+      const e2x = (vertices[oc] ?? 0) - (vertices[oa] ?? 0);
+      const e2y = (vertices[oc + 1] ?? 0) - (vertices[oa + 1] ?? 0);
+      const e2z = (vertices[oc + 2] ?? 0) - (vertices[oa + 2] ?? 0);
+      const nx = e1y * e2z - e1z * e2y;
+      const ny = e1z * e2x - e1x * e2z;
+      const nz = e1x * e2y - e1y * e2x;
+      const nLen = Math.hypot(nx, ny, nz);
+      ux = nLen > 1e-12 ? nx / nLen : 0;
+      uy = nLen > 1e-12 ? ny / nLen : 0;
+      uz = nLen > 1e-12 ? nz / nLen : 1;
+    }
+
+    const rawView = ux * viewDir[0] + uy * viewDir[1] + uz * viewDir[2];
+    const sign = rawView < 0 ? -1 : 1;
+    const fnx = ux * sign;
+    const fny = uy * sign;
+    const fnz = uz * sign;
+    const ndotv = Math.min(1, Math.max(0, Math.abs(rawView)));
+    const ndotl = Math.max(0, fnx * keyLight[0] + fny * keyLight[1] + fnz * keyLight[2]);
+    const sky = 0.5 + 0.5 * fnz;
+    const diffuse = 0.54 + 0.16 * sky + 0.34 * ndotl;
+    const halfVec = normalize([keyLight[0] + viewDir[0], keyLight[1] + viewDir[1], keyLight[2] + viewDir[2]]);
+    const ndoth = Math.max(0, fnx * halfVec[0] + fny * halfVec[1] + fnz * halfVec[2]);
+    const specular = Math.pow(ndoth, 28) * 0.14;
+
+    const avgZ = (zAt(a) + zAt(b) + zAt(c)) / 3;
+    const depth = (pA.distance + pB.distance + pC.distance) / 3 + depthBias;
+    const shaded = shadeQuadByFinish(
+      avgZ,
+      zRange,
+      colormap,
+      solidRgb,
+      { diffuse, specular, ndotv, ndotl },
+      visual.opacity,
+      finish,
+      isDark,
+      color,
+    );
+    tris.push({
+      a: pA,
+      b: pB,
+      c: pC,
+      d: null,
+      ha: hAt(a),
+      hb: hAt(b),
+      hc: hAt(c),
+      hd: hAt(c),
+      depth,
+      color: shaded.color,
+      opacity: shaded.opacity,
+      showMesh: visual.wireframe,
+      meshAlpha: 0.22,
+      meshColor: mutedColor,
+      contourAlpha: quadContourAlpha,
+      contourColor: quadContourColor,
+    });
+  }
+  return tris;
+}
+
 function makeQuads(
   surface: SurfaceData,
   vertices: Float32Array,
@@ -230,6 +644,10 @@ function makeQuads(
   contourOpacity: number,
   mutedColor: string,
   depthBias: number,
+  finish: Plot3DFinish,
+  contours: boolean,
+  isDark: boolean,
+  accentColor: string,
 ): Quad[] {
   const quads: Quad[] = [];
   const normSpan = surfaceNormalizedSpan(vertices, surface.valid);
@@ -246,10 +664,21 @@ function makeQuads(
   const color = new Float32Array(3);
   const projected = new Array<ScreenPoint | null>(surface.nu * surface.nv);
   const zAt = (index: number): number => surface.positions[index * 3 + 2] ?? 0;
+  const hAt = (index: number): number => {
+    const span = zRange.max - zRange.min;
+    return span > 0 ? Math.min(1, Math.max(0, (zAt(index) - zRange.min) / span)) : 0.5;
+  };
   const solidRgb = visual.useColormap ? null : visual.solidRgb;
-  const meshAlpha = visual.wireframe ? 0.34 : contourOpacity * 0.65;
+  const ambientGrid = finish === "standard" && !contours && contourOpacity > 0;
+  const meshAlpha = visual.wireframe ? 0.34 : (ambientGrid ? contourOpacity * 0.65 : 0);
   const meshColor = visual.wireframe ? mutedColor : contourColor;
   const meshEvery = visual.wireframe ? 1 : 3;
+  const quadContourAlpha = contours
+    ? (finish === "holo" ? 0.68 : finish === "glass" ? 0.54 : 0.38)
+    : (finish === "holo" ? 0.24 : 0);
+  const quadContourColor = finish === "holo"
+    ? accentColor
+    : (finish === "editorial" ? (isDark ? "#f1f5f9" : "#1e293b") : contourColor);
 
   for (let j = 0; j < surface.nv; j += stride) {
     for (let i = 0; i < surface.nu; i += stride) {
@@ -319,20 +748,37 @@ function makeQuads(
         continue;
       }
 
-      const { diffuse, specular } = quadLighting(vertices, a, b, c, d, viewDir, keyLight);
+      const lighting = quadLighting(vertices, a, b, c, d, viewDir, keyLight);
       const averageZ = (zAt(a) + zAt(b) + zAt(c) + zAt(d)) / 4;
       const depth = (screenA.distance + screenB.distance + screenC.distance + screenD.distance) / 4 + depthBias;
+      const shaded = shadeQuadByFinish(
+        averageZ,
+        zRange,
+        colormap,
+        solidRgb,
+        lighting,
+        visual.opacity,
+        finish,
+        isDark,
+        color,
+      );
       quads.push({
         a: screenA,
         b: screenB,
         c: screenD,
         d: screenC,
+        ha: hAt(a),
+        hb: hAt(b),
+        hc: hAt(d),
+        hd: hAt(c),
         depth,
-        color: colorForQuad(averageZ, zRange, colormap, solidRgb, diffuse, specular, color),
-        opacity: visual.opacity,
+        color: shaded.color,
+        opacity: shaded.opacity,
         showMesh: meshAlpha > 0 && (cellRow % meshEvery === 0 || cellCol % meshEvery === 0),
         meshAlpha,
         meshColor,
+        contourAlpha: quadContourAlpha,
+        contourColor: quadContourColor,
       });
       cellCol += 1;
     }
@@ -600,6 +1046,83 @@ function drawCurvesAndPoints2D(
     }
     ctx.restore();
   });
+
+  const vectorsSpec = extras.spec?.vectors ?? [];
+  const vectorsData = extras.vectorsData ?? [];
+  vectorsData.forEach((vec, index) => {
+    if (!vec.valid) return;
+    const spec = vectorsSpec[index];
+    const color = spec?.color ?? presetColors[(index + 2) % presetColors.length] ?? theme.accentColor;
+    const width = spec?.width ?? 2.1;
+
+    const startScreen = project([
+      normalizeAxis(vec.x, bounds.x, 1),
+      normalizeAxis(vec.y, bounds.y, 1),
+      normalizeAxis(vec.z, bounds.z, 0.7),
+    ]);
+    const endScreen = project([
+      normalizeAxis(vec.x + vec.dx, bounds.x, 1),
+      normalizeAxis(vec.y + vec.dy, bounds.y, 1),
+      normalizeAxis(vec.z + vec.dz, bounds.z, 0.7),
+    ]);
+    if (startScreen === null || endScreen === null) return;
+
+    const sdx = endScreen.x - startScreen.x;
+    const sdy = endScreen.y - startScreen.y;
+    const screenLength = Math.hypot(sdx, sdy);
+    if (!(screenLength > 1e-3)) return;
+
+    const ux = sdx / screenLength;
+    const uy = sdy / screenLength;
+    const headLen = Math.min(11, Math.max(7, width * 3.6));
+
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = width;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    if (spec?.dashed === true) ctx.setLineDash([5, 3.8]);
+
+    ctx.beginPath();
+    ctx.moveTo(startScreen.x, startScreen.y);
+    if (screenLength > 2) {
+      const trim = Math.min(headLen * 0.7, screenLength * 0.45);
+      ctx.lineTo(endScreen.x - ux * trim, endScreen.y - uy * trim);
+    } else {
+      ctx.lineTo(endScreen.x, endScreen.y);
+    }
+    ctx.stroke();
+
+    if (screenLength > 2) {
+      const halfWidth = headLen * 0.42;
+      const px = -uy;
+      const py = ux;
+      const baseX = endScreen.x - ux * headLen;
+      const baseY = endScreen.y - uy * headLen;
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(endScreen.x, endScreen.y);
+      ctx.lineTo(baseX + px * halfWidth, baseY + py * halfWidth);
+      ctx.lineTo(baseX - px * halfWidth, baseY - py * halfWidth);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    if (spec?.label !== undefined) {
+      ctx.font = `600 11px ${theme.fontFamily || "sans-serif"}`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "bottom";
+      const lx = endScreen.x + ux * 6 + 4;
+      const ly = endScreen.y + uy * 6 - 3;
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = theme.backgroundColor;
+      ctx.strokeText(spec.label, lx, ly);
+      ctx.fillStyle = theme.textColor;
+      ctx.fillText(spec.label, lx, ly);
+    }
+    ctx.restore();
+  });
 }
 
 export function paintSurfaces(
@@ -627,11 +1150,36 @@ export function paintSurfaces(
   ctx.clearRect(0, 0, width, height);
 
   const preset = getPlotStylePreset(style, theme);
-  const xRange = unionRange(surfaces.map((surface) => surface.bounds.x));
-  const yRange = unionRange(surfaces.map((surface) => surface.bounds.y));
+  const resolvedBounds = surfaces.length === 0
+    ? resolvePlot3DBounds(
+      extras?.spec ?? { x: { min: -1, max: 1 }, y: { min: -1, max: 1 }, z: zRange },
+      surfaces,
+      extras?.curvesData ?? [],
+      extras?.pointsData ?? [],
+      extras?.vectorsData ?? [],
+      zRange,
+    )
+    : {
+      x: unionRange([
+        ...(extras?.spec !== undefined ? [extras.spec.x] : []),
+        ...surfaces.map((surface) => surface.bounds.x),
+      ]),
+      y: unionRange([
+        ...(extras?.spec !== undefined ? [extras.spec.y] : []),
+        ...surfaces.map((surface) => surface.bounds.y),
+      ]),
+      z: zRange,
+    };
+  const xRange = resolvedBounds.x;
+  const yRange = resolvedBounds.y;
   const bounds = { x: xRange, y: yRange, z: zRange };
   const camera = cameraPosition(view, Math.sqrt(1 + 1 + 0.49));
   const project = makeProjector(camera, width, height);
+
+  const finish: Plot3DFinish = extras?.finish ?? extras?.spec?.finish ?? "standard";
+  const contours = extras?.contours ?? (extras?.spec?.contours === true);
+  const floorProjection = extras?.floorProjection ?? (extras?.spec?.floorProjection === true);
+  const isDark = theme.mode === "dark";
 
   drawBackFrameAndFloor(ctx, project, bounds, theme, preset.floorGridOpacity);
 
@@ -657,24 +1205,64 @@ export function paintSurfaces(
         legendColor: preset.curveColors[index % preset.curveColors.length] ?? "#0ea5e9",
         label: `曲面 ${index + 1}`,
       };
-    const depthBias = index > 0 ? -0.008 * index : 0;
-    allQuads.push(
-      ...makeQuads(
+    const surfaceZSpan = surface.bounds.z.max - surface.bounds.z.min;
+    const totalZSpan = Math.max(1e-6, zRange.max - zRange.min);
+    if (floorProjection && surface.kind !== "mesh" && surfaceZSpan > totalZSpan * 1e-3 && (index === 0 || visual.useColormap)) {
+      drawFloorProjection2D(
+        ctx,
         surface,
         vertices,
-        camera,
         project,
         zRange,
         colormap,
         visual,
         preset.contourColor,
-        preset.contourOpacity,
-        theme.mutedColor,
-        depthBias,
-      ),
-    );
-    if (visual.emphasizeBorder) {
-      borders.push({ surface, vertices, color: visual.solidHex });
+        isDark,
+      );
+    }
+    const depthBias = index > 0 ? -0.008 * index : 0;
+    if (surface.kind === "mesh") {
+      allQuads.push(
+        ...makeMeshTriangles(
+          surface,
+          vertices,
+          camera,
+          project,
+          zRange,
+          colormap,
+          visual,
+          preset.contourColor,
+          theme.mutedColor,
+          depthBias,
+          finish,
+          contours,
+          isDark,
+          theme.accentColor,
+        ),
+      );
+    } else {
+      allQuads.push(
+        ...makeQuads(
+          surface,
+          vertices,
+          camera,
+          project,
+          zRange,
+          colormap,
+          visual,
+          preset.contourColor,
+          preset.contourOpacity,
+          theme.mutedColor,
+          depthBias,
+          finish,
+          contours,
+          isDark,
+          theme.accentColor,
+        ),
+      );
+      if (visual.emphasizeBorder) {
+        borders.push({ surface, vertices, color: visual.solidHex });
+      }
     }
   });
   allQuads.sort((a, b) => b.depth - a.depth);
@@ -686,7 +1274,7 @@ export function paintSurfaces(
     ctx.moveTo(quad.a.x, quad.a.y);
     ctx.lineTo(quad.b.x, quad.b.y);
     ctx.lineTo(quad.c.x, quad.c.y);
-    ctx.lineTo(quad.d.x, quad.d.y);
+    if (quad.d !== null) ctx.lineTo(quad.d.x, quad.d.y);
     ctx.closePath();
     ctx.fillStyle = quad.color;
     ctx.fill();
@@ -706,10 +1294,27 @@ export function paintSurfaces(
       ctx.moveTo(quad.a.x, quad.a.y);
       ctx.lineTo(quad.b.x, quad.b.y);
       ctx.lineTo(quad.c.x, quad.c.y);
-      ctx.lineTo(quad.d.x, quad.d.y);
+      if (quad.d !== null) ctx.lineTo(quad.d.x, quad.d.y);
       ctx.closePath();
       ctx.stroke();
       ctx.restore();
+    }
+
+    if (quad.contourAlpha > 0) {
+      strokeQuadContours(
+        ctx,
+        quad.a,
+        quad.b,
+        quad.c,
+        quad.d,
+        quad.ha,
+        quad.hb,
+        quad.hc,
+        quad.hd,
+        12,
+        quad.contourColor,
+        quad.contourAlpha,
+      );
     }
   }
 

@@ -1,11 +1,16 @@
 import {
   STYLE_DEFAULT_COLORMAP,
+  type ParamPresetSpec,
   type ParamSpec,
   type Plot2DSpec,
+  type Plot3DFinish,
   type Plot3DSpec,
   type PlotStyle,
   type Range,
+  type ReadoutSpec,
   type SurfaceAppearance,
+  type Vector2DSpec,
+  type Vector3DSpec,
   type View3D,
 } from "../types";
 
@@ -36,7 +41,11 @@ function hasOwnValue(record: Record<string, number> | undefined, key: string): b
   return record !== undefined && Object.hasOwn(record, key);
 }
 
-function serializeParams(specs: ParamSpec[], overrides: Record<string, number> | undefined): Record<string, unknown> {
+function serializeParams(
+  specs: ParamSpec[],
+  overrides: Record<string, number> | undefined,
+  presets?: ParamPresetSpec[],
+): Record<string, unknown> {
   const output: Record<string, unknown> = {};
   for (const param of specs) {
     const value = hasOwnValue(overrides, param.name) ? overrides?.[param.name] ?? param.value : param.value;
@@ -56,7 +65,52 @@ function serializeParams(specs: ParamSpec[], overrides: Record<string, number> |
       writable: true,
     });
   }
+  if (presets !== undefined && presets.length > 0) {
+    output.presets = presets.map((preset) => ({
+      label: preset.label,
+      values: { ...preset.values },
+    }));
+  }
   return output;
+}
+
+function serializeReadout(readout: readonly ReadoutSpec[]): Array<Record<string, unknown>> {
+  return readout.map((item) => {
+    const out: Record<string, unknown> = {
+      label: item.label,
+      expr: item.expr,
+    };
+    if (item.precision !== undefined) out.precision = item.precision;
+    return out;
+  });
+}
+
+function serializeVector3D(vec: Vector3DSpec): Record<string, unknown> {
+  const item: Record<string, unknown> = {};
+  if (vec.x !== "0") item.x = vec.x;
+  if (vec.y !== "0") item.y = vec.y;
+  if (vec.z !== "0") item.z = vec.z;
+  item.dx = vec.dx;
+  item.dy = vec.dy;
+  item.dz = vec.dz;
+  if (vec.color !== undefined) item.color = vec.color;
+  if (vec.width !== undefined) item.width = roundNumber(vec.width);
+  if (vec.dashed !== undefined) item.dashed = vec.dashed;
+  if (vec.label !== undefined) item.label = vec.label;
+  return item;
+}
+
+function serializeVector2D(vec: Vector2DSpec): Record<string, unknown> {
+  const item: Record<string, unknown> = {};
+  if (vec.x !== "0") item.x = vec.x;
+  if (vec.y !== "0") item.y = vec.y;
+  item.dx = vec.dx;
+  item.dy = vec.dy;
+  if (vec.color !== undefined) item.color = vec.color;
+  if (vec.width !== undefined) item.width = roundNumber(vec.width);
+  if (vec.dashed !== undefined) item.dashed = vec.dashed;
+  if (vec.label !== undefined) item.label = vec.label;
+  return item;
 }
 
 function hasSurfaceAppearance(surface: SurfaceAppearance): boolean {
@@ -84,6 +138,9 @@ export function plot3dToYamlObject(
     paramValues?: Record<string, number>;
     wireframe?: boolean;
     style?: PlotStyle | null;
+    finish?: Plot3DFinish | null;
+    contours?: boolean;
+    floorProjection?: boolean;
   } = {},
 ): Record<string, unknown> {
   const output: Record<string, unknown> = {};
@@ -102,11 +159,26 @@ export function plot3dToYamlObject(
       ...serializeSurfaceAppearance(surface),
     }]
     : []);
+  const implicit = spec.surfaces
+    .filter((surface): surface is Extract<Plot3DSpec["surfaces"][number], { type: "implicit" }> => surface.type === "implicit")
+    .map((surface) => {
+      const hasIso = surface.iso !== undefined && surface.iso !== 0;
+      if (!hasIso && !hasSurfaceAppearance(surface)) {
+        return surface.expr;
+      }
+      return {
+        expr: surface.expr,
+        ...(hasIso ? { iso: roundNumber(surface.iso!) } : {}),
+        ...serializeSurfaceAppearance(surface),
+      };
+    });
 
   if (explicit.length === 1) output.z = explicit[0];
   if (explicit.length > 1) output.z = explicit;
   if (parametric.length === 1) output.parametric = parametric[0];
   if (parametric.length > 1) output.parametric = parametric;
+  if (implicit.length === 1) output.implicit = implicit[0];
+  if (implicit.length > 1) output.implicit = implicit;
 
   if (spec.curves !== undefined && spec.curves.length > 0) {
     const serializedCurves = spec.curves.map((curve, index) => {
@@ -140,6 +212,11 @@ export function plot3dToYamlObject(
     output.points = serializedPoints.length === 1 ? serializedPoints[0] : serializedPoints;
   }
 
+  if (spec.vectors !== undefined && spec.vectors.length > 0) {
+    const serializedVectors = spec.vectors.map(serializeVector3D);
+    output.vectors = serializedVectors.length === 1 ? serializedVectors[0] : serializedVectors;
+  }
+
   if (spec.x.min !== DEFAULT_RANGE_3D.min || spec.x.max !== DEFAULT_RANGE_3D.max) {
     output.x = rangeValue(spec.rawRanges, "x", spec.x);
   }
@@ -147,13 +224,26 @@ export function plot3dToYamlObject(
     output.y = rangeValue(spec.rawRanges, "y", spec.y);
   }
   if (spec.z !== null) output.zRange = rangeValue(spec.rawRanges, "zRange", spec.z);
-  if (spec.params.length > 0) output.params = serializeParams(spec.params, overrides.paramValues);
+  if (spec.params.length > 0) {
+    output.params = serializeParams(spec.params, overrides.paramValues, spec.paramPresets);
+  }
+  if (spec.readout !== undefined && spec.readout.length > 0) {
+    output.readout = serializeReadout(spec.readout);
+  }
   if (spec.resolution !== DEFAULT_RESOLUTION) output.resolution = roundNumber(spec.resolution);
 
   const activeStyle = overrides.style !== undefined ? overrides.style : (spec.style ?? null);
   if (activeStyle !== null) {
     output.style = activeStyle;
   }
+  const activeFinish = overrides.finish !== undefined ? overrides.finish : (spec.finish ?? null);
+  if (activeFinish !== null && (activeFinish !== "standard" || spec.finish === "standard")) {
+    output.finish = activeFinish;
+  }
+  const activeContours = overrides.contours ?? (spec.contours === true);
+  if (activeContours) output.contours = true;
+  const activeFloorProjection = overrides.floorProjection ?? (spec.floorProjection === true);
+  if (activeFloorProjection) output.floorProjection = true;
   const expectedColormap = STYLE_DEFAULT_COLORMAP[activeStyle ?? "fresh"];
   if (spec.colormapExplicit === true && overrides.style === undefined) {
     output.colormap = spec.colormap;
@@ -201,6 +291,25 @@ export function plot2dToYamlObject(
   if (parametric.length === 1) output.parametric = parametric[0];
   if (parametric.length > 1) output.parametric = parametric;
 
+  if (spec.vectors !== undefined && spec.vectors.length > 0) {
+    const serializedVectors = spec.vectors.map(serializeVector2D);
+    output.vectors = serializedVectors.length === 1 ? serializedVectors[0] : serializedVectors;
+  }
+
+  if (spec.points !== undefined && spec.points.length > 0) {
+    const serializedPoints = spec.points.map((point) => {
+      const item: Record<string, unknown> = {
+        x: point.x,
+        y: point.y,
+      };
+      if (point.color !== undefined) item.color = point.color;
+      if (point.size !== undefined) item.size = roundNumber(point.size);
+      if (point.label !== undefined) item.label = point.label;
+      return item;
+    });
+    output.points = serializedPoints.length === 1 ? serializedPoints[0] : serializedPoints;
+  }
+
   const x = overrides.x ?? spec.x;
   const xUnchanged = x.min === spec.x.min && x.max === spec.x.max;
   if (x.min !== DEFAULT_RANGE_2D.min || x.max !== DEFAULT_RANGE_2D.max || spec.xExplicit === true) {
@@ -217,7 +326,12 @@ export function plot2dToYamlObject(
       : [roundNumber(y.min), roundNumber(y.max)];
   }
 
-  if (spec.params.length > 0) output.params = serializeParams(spec.params, overrides.paramValues);
+  if (spec.params.length > 0) {
+    output.params = serializeParams(spec.params, overrides.paramValues, spec.paramPresets);
+  }
+  if (spec.readout !== undefined && spec.readout.length > 0) {
+    output.readout = serializeReadout(spec.readout);
+  }
   const activeStyle = overrides.style !== undefined ? overrides.style : (spec.style ?? null);
   if (activeStyle !== null) output.style = activeStyle;
   if (spec.height !== DEFAULT_HEIGHT_2D) output.height = roundNumber(spec.height);

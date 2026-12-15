@@ -1,7 +1,13 @@
 import type { Diagnostics } from "../../core/runtime/diagnostics";
 import { ResourceBag } from "../../core/runtime/resourceBag";
-import { PLOT_STYLES, type PlotStyle } from "../../core/types";
-import { PLOT_STYLE_LABELS } from "../styles";
+import { PLOT3D_FINISHES, PLOT_STYLES, type Plot3DFinish, type PlotStyle } from "../../core/types";
+import {
+  PLOT3D_FINISH_DESCRIPTIONS,
+  PLOT3D_FINISH_LABELS,
+  PLOT_STYLE_LABELS,
+  PLOT_STYLE_SHORT_LABELS,
+  PLOT_STYLE_SWATCHES,
+} from "../styles";
 import { createSvgElement, setSvgAttributes } from "../svg/svgUtil";
 
 export interface ToolbarOptions {
@@ -13,6 +19,12 @@ export interface ToolbarOptions {
   onToggleWireframe?: (enabled: boolean) => void;
   style?: PlotStyle;
   onStyleChange?: (style: PlotStyle) => void;
+  finish?: Plot3DFinish;
+  onFinishChange?: (finish: Plot3DFinish) => void;
+  contours?: boolean;
+  onToggleContours?: (enabled: boolean) => void;
+  floorProjection?: boolean;
+  onToggleFloorProjection?: (enabled: boolean) => void;
   diagnostics?: Diagnostics;
   kind?: "plot3d" | "plot";
 }
@@ -20,6 +32,15 @@ export interface ToolbarOptions {
 export interface ToolbarHandle {
   (): void;
   setStyle(style: PlotStyle): void;
+  setFinish(finish: Plot3DFinish): void;
+  setContours(enabled: boolean): void;
+  setFloorProjection(enabled: boolean): void;
+  setWireframe(enabled: boolean): void;
+}
+
+function setClass(el: HTMLElement, className: string, active: boolean): void {
+  if (active) el.classList.add(className);
+  else el.classList.remove(className);
 }
 
 function makeIcon(doc: Document, pathData: string): SVGSVGElement {
@@ -65,46 +86,237 @@ export function createToolbar(parent: HTMLDivElement, options: ToolbarOptions): 
   const chartLabel = options.kind === "plot" ? "2D 函数图" : "3D 图";
   const items: HTMLElement[] = [];
 
-  let styleSelect: HTMLSelectElement | null = null;
-  if (options.onStyleChange !== undefined) {
-    const select = doc.createElement("select");
-    select.className = "fastviz-style-select";
-    select.title = "切换图表配色风格";
-    select.setAttribute("aria-label", `切换${chartLabel}配色风格`);
-    for (const styleId of PLOT_STYLES) {
-      const opt = doc.createElement("option");
-      opt.value = styleId;
-      opt.textContent = PLOT_STYLE_LABELS[styleId];
-      if (styleId === (options.style ?? "fresh")) opt.selected = true;
-      select.append(opt);
-    }
-    resources.listen(select, "change", () => {
-      const value = select.value as PlotStyle;
-      if ((PLOT_STYLES as readonly string[]).includes(value)) {
-        options.onStyleChange?.(value);
-      }
-    });
-    styleSelect = select;
-    items.push(select);
-  }
+  let currentStyle: PlotStyle = options.style ?? "fresh";
+  let currentFinish: Plot3DFinish = options.finish ?? "standard";
+  let currentContours = options.contours ?? false;
+  let currentFloorProjection = options.floorProjection ?? false;
+  let currentWireframe = options.wireframe ?? false;
 
-  if (options.onToggleWireframe !== undefined) {
-    let active = options.wireframe ?? false;
-    const wireBtn = createIconButton(
-      doc,
-      "网格",
-      "切换曲面网格线显示",
-      "M2 3.5h12M2 8h12M2 12.5h12M3.5 2v12M8 2v12M12.5 2v12",
-    );
-    wireBtn.setAttribute("aria-pressed", String(active));
-    if (active) wireBtn.classList.add("is-active");
-    resources.listen(wireBtn, "click", () => {
-      active = !active;
-      wireBtn.setAttribute("aria-pressed", String(active));
-      wireBtn.classList.toggle("is-active", active);
-      options.onToggleWireframe?.(active);
+  const hasAppearanceControls = options.onStyleChange !== undefined
+    || options.onFinishChange !== undefined
+    || options.onToggleContours !== undefined
+    || options.onToggleFloorProjection !== undefined
+    || options.onToggleWireframe !== undefined;
+
+  let appearanceDot: HTMLSpanElement | null = null;
+  let appearanceTrigger: HTMLButtonElement | null = null;
+  const styleButtons = new Map<PlotStyle, HTMLButtonElement>();
+  const finishButtons = new Map<Plot3DFinish, HTMLButtonElement>();
+  let contoursButton: HTMLButtonElement | null = null;
+  let floorProjectionButton: HTMLButtonElement | null = null;
+  let wireframeButton: HTMLButtonElement | null = null;
+
+  const syncTriggerTitle = (): void => {
+    if (appearanceTrigger === null) return;
+    const styleLabel = PLOT_STYLE_LABELS[currentStyle];
+    const finishText = options.onFinishChange !== undefined ? ` · ${PLOT3D_FINISH_LABELS[currentFinish]}` : "";
+    appearanceTrigger.title = `外观设置：${styleLabel}${finishText}`;
+  };
+
+  const syncStyleUI = (style: PlotStyle): void => {
+    currentStyle = style;
+    if (appearanceDot !== null) {
+      appearanceDot.style.backgroundColor = PLOT_STYLE_SWATCHES[style];
+    }
+    for (const [id, button] of styleButtons) {
+      const active = id === style;
+      setClass(button, "is-active", active);
+      button.setAttribute("aria-pressed", String(active));
+    }
+    syncTriggerTitle();
+  };
+
+  const syncFinishUI = (finish: Plot3DFinish): void => {
+    currentFinish = finish;
+    for (const [id, button] of finishButtons) {
+      const active = id === finish;
+      setClass(button, "is-active", active);
+      button.setAttribute("aria-pressed", String(active));
+    }
+    syncTriggerTitle();
+  };
+
+  const syncToggleButton = (button: HTMLButtonElement | null, active: boolean): void => {
+    if (button === null) return;
+    setClass(button, "is-active", active);
+    button.setAttribute("aria-pressed", String(active));
+  };
+
+  if (hasAppearanceControls) {
+    const wrap = doc.createElement("div");
+    wrap.className = "fastviz-appearance-wrap";
+
+    const trigger = doc.createElement("button");
+    trigger.type = "button";
+    trigger.className = "fastviz-tool-button fastviz-appearance-trigger";
+    trigger.setAttribute("aria-label", `调整${chartLabel}外观`);
+    trigger.setAttribute("aria-haspopup", "true");
+    trigger.setAttribute("aria-expanded", "false");
+
+    const dot = doc.createElement("span");
+    dot.className = "fastviz-appearance-dot";
+    dot.style.backgroundColor = PLOT_STYLE_SWATCHES[currentStyle];
+
+    const triggerText = doc.createElement("span");
+    triggerText.textContent = "外观";
+
+    const chevron = makeIcon(doc, "M4 6l4 4 4-4");
+    chevron.classList.add("fastviz-appearance-chevron");
+    trigger.append(dot, triggerText, chevron);
+
+    appearanceDot = dot;
+    appearanceTrigger = trigger;
+    syncTriggerTitle();
+
+    const popover = doc.createElement("div");
+    popover.className = "fastviz-appearance-popover";
+    popover.setAttribute("role", "dialog");
+    popover.setAttribute("aria-label", `${chartLabel}外观设置`);
+    popover.hidden = true;
+
+    const addSection = (titleText: string): HTMLDivElement => {
+      const section = doc.createElement("div");
+      section.className = "fastviz-appearance-section";
+      const heading = doc.createElement("div");
+      heading.className = "fastviz-appearance-heading";
+      heading.textContent = titleText;
+      const grid = doc.createElement("div");
+      grid.className = "fastviz-appearance-grid";
+      section.append(heading, grid);
+      popover.append(section);
+      return grid;
+    };
+
+    if (options.onStyleChange !== undefined) {
+      const grid = addSection("配色");
+      for (const styleId of PLOT_STYLES) {
+        const chip = doc.createElement("button");
+        chip.type = "button";
+        chip.className = "fastviz-appearance-chip";
+        chip.title = PLOT_STYLE_LABELS[styleId];
+        chip.setAttribute("aria-label", `配色：${PLOT_STYLE_LABELS[styleId]}`);
+        const swatch = doc.createElement("span");
+        swatch.className = "fastviz-appearance-dot";
+        swatch.style.backgroundColor = PLOT_STYLE_SWATCHES[styleId];
+        const label = doc.createElement("span");
+        label.textContent = PLOT_STYLE_SHORT_LABELS[styleId];
+        chip.append(swatch, label);
+        resources.listen(chip, "click", () => {
+          syncStyleUI(styleId);
+          options.onStyleChange?.(styleId);
+        });
+        styleButtons.set(styleId, chip);
+        grid.append(chip);
+      }
+      syncStyleUI(currentStyle);
+    }
+
+    if (options.onFinishChange !== undefined) {
+      const grid = addSection("3D 质感");
+      for (const finishId of PLOT3D_FINISHES) {
+        const chip = doc.createElement("button");
+        chip.type = "button";
+        chip.className = "fastviz-appearance-chip";
+        chip.title = PLOT3D_FINISH_DESCRIPTIONS[finishId];
+        chip.setAttribute("aria-label", `3D 质感：${PLOT3D_FINISH_LABELS[finishId]}`);
+        const label = doc.createElement("span");
+        label.textContent = PLOT3D_FINISH_LABELS[finishId];
+        chip.append(label);
+        resources.listen(chip, "click", () => {
+          syncFinishUI(finishId);
+          options.onFinishChange?.(finishId);
+        });
+        finishButtons.set(finishId, chip);
+        grid.append(chip);
+      }
+      syncFinishUI(currentFinish);
+    }
+
+    const hasToggles = options.onToggleContours !== undefined
+      || options.onToggleFloorProjection !== undefined
+      || options.onToggleWireframe !== undefined;
+
+    if (hasToggles) {
+      const grid = addSection("空间辅助");
+      const makeToggleChip = (
+        labelText: string,
+        ariaLabel: string,
+        initial: boolean,
+        onToggle: (next: boolean) => void,
+      ): HTMLButtonElement => {
+        const chip = doc.createElement("button");
+        chip.type = "button";
+        chip.className = "fastviz-appearance-chip fastviz-appearance-toggle";
+        chip.title = ariaLabel;
+        chip.setAttribute("aria-label", ariaLabel);
+        const indicator = doc.createElement("span");
+        indicator.className = "fastviz-appearance-check";
+        const label = doc.createElement("span");
+        label.textContent = labelText;
+        chip.append(indicator, label);
+        syncToggleButton(chip, initial);
+        resources.listen(chip, "click", () => {
+          const next = chip.getAttribute("aria-pressed") !== "true";
+          syncToggleButton(chip, next);
+          onToggle(next);
+        });
+        grid.append(chip);
+        return chip;
+      };
+
+      if (options.onToggleContours !== undefined) {
+        contoursButton = makeToggleChip("曲面等高线", "切换曲面等高线显示", currentContours, (next) => {
+          currentContours = next;
+          options.onToggleContours?.(next);
+        });
+      }
+      if (options.onToggleFloorProjection !== undefined) {
+        floorProjectionButton = makeToggleChip("底面投影", "切换底部等高线投影显示", currentFloorProjection, (next) => {
+          currentFloorProjection = next;
+          options.onToggleFloorProjection?.(next);
+        });
+      }
+      if (options.onToggleWireframe !== undefined) {
+        wireframeButton = makeToggleChip("参数网格", "切换曲面参数网格线显示", currentWireframe, (next) => {
+          currentWireframe = next;
+          options.onToggleWireframe?.(next);
+        });
+      }
+    }
+
+    let isOpen = false;
+    const setOpen = (next: boolean): void => {
+      if (isOpen === next) return;
+      isOpen = next;
+      popover.hidden = !next;
+      setClass(trigger, "is-open", next);
+      trigger.setAttribute("aria-expanded", String(next));
+    };
+
+    resources.listen(trigger, "click", (event) => {
+      event.stopPropagation();
+      setOpen(!isOpen);
     });
-    items.push(wireBtn);
+    resources.listen(popover, "pointerdown", (event) => {
+      event.stopPropagation();
+    });
+    if (typeof doc.addEventListener === "function") {
+      resources.listen(doc, "pointerdown", (event) => {
+        if (!isOpen) return;
+        const target = event.target as Node | null;
+        if (target !== null && typeof wrap.contains === "function" && wrap.contains(target)) return;
+        setOpen(false);
+      });
+      resources.listen(doc, "keydown", (event) => {
+        if (isOpen && (event as KeyboardEvent).key === "Escape") {
+          setOpen(false);
+          if (typeof trigger.focus === "function") trigger.focus();
+        }
+      });
+    }
+
+    wrap.append(trigger, popover);
+    items.push(wrap);
   }
 
   if (options.onEqualizeAspect !== undefined) {
@@ -151,13 +363,25 @@ export function createToolbar(parent: HTMLDivElement, options: ToolbarOptions): 
 
   const cleanup = (() => {
     resources.dispose();
-    parent.replaceChildren();
   }) as ToolbarHandle;
 
   cleanup.setStyle = (style: PlotStyle): void => {
-    if (styleSelect !== null && styleSelect.value !== style) {
-      styleSelect.value = style;
-    }
+    syncStyleUI(style);
+  };
+  cleanup.setFinish = (finish: Plot3DFinish): void => {
+    syncFinishUI(finish);
+  };
+  cleanup.setContours = (enabled: boolean): void => {
+    currentContours = enabled;
+    syncToggleButton(contoursButton, enabled);
+  };
+  cleanup.setFloorProjection = (enabled: boolean): void => {
+    currentFloorProjection = enabled;
+    syncToggleButton(floorProjectionButton, enabled);
+  };
+  cleanup.setWireframe = (enabled: boolean): void => {
+    currentWireframe = enabled;
+    syncToggleButton(wireframeButton, enabled);
   };
 
   return cleanup;

@@ -16,8 +16,8 @@ FastViz 的做法是**默认静态、按需激活、闲置回收**：滚出视�
 
 | 代码块 | 用途 | 渲染方式 |
 | --- | --- | --- |
-| `plot` | 2D 显式函数、参数曲线、多曲线对比 | 自适应采样 + SVG |
-| `plot3d` | 3D 显式曲面、参数曲面 | Canvas 2D 静态预览 + Three.js WebGL 按需激活 |
+| `plot` | 2D 函数、参数曲线、向量与标记点 | 自适应采样 + SVG |
+| `plot3d` | 3D 曲面、空间曲线、特征点与向量 | Canvas 2D 静态预览 + Three.js WebGL 按需激活 |
 | `fastviz-html` | 自定义交互式 HTML / Canvas / JS 小实验 | `sandbox="allow-scripts"` 隔离 iframe + CSP |
 | `fastviz` | 结构化工程可视化模板（目前内置 `pipeline-schedule`） | SVG 等轴测拓扑 + 双层 Canvas 时间轴 |
 
@@ -42,20 +42,30 @@ cos(x)
 
 也可以带 `y =` 前缀。采样器会自动加密高曲率区段，并在 `tan(x)`、`1/x` 这类渐近线或定义域边界处自动断开，不会把正负无穷连成一条竖线。
 
-### 带参数滑块与参数曲线（YAML 模式）
+### 带参数滑块、向量与读数（YAML 模式）
 
 ````markdown
 ```plot
-title: 李萨如图形与谐波
+title: 李萨如图形与旋转向量
 style: fresh
 x: [-pi, pi]
-yRange: [-1.5, 1.5]
+yRange: [-1.6, 1.6]
 y:
   - a * sin(k * x)
 parametric:
   - x: sin(3 * t)
     y: sin(2 * t)
     t: [-pi, pi]
+vectors:
+  - dx: a * cos(theta)
+    dy: a * sin(theta)
+    color: rose
+    label: v
+points:
+  - x: a * cos(theta)
+    y: a * sin(theta)
+    color: sky
+    label: P
 params:
   a: [0.2, 1.4, 1.0]
   k:
@@ -63,6 +73,14 @@ params:
     max: 6
     value: 2
     step: 0.1
+  theta: [0, 6.28, 0.8]
+  presets:
+    基础谐波: { a: 1.0, k: 2, theta: 0.8 }
+    高频对齐: { a: 1.2, k: 4, theta: 1.57 }
+readout:
+  - label: 向量模长
+    expr: a
+    precision: 2
 height: 340
 ```
 ````
@@ -73,9 +91,12 @@ height: 340
 | --- | --- | --- | --- |
 | `y` | `string \| string[]` | — | 显式函数 `y = f(x)`，变量为 `x` 及 `params` 中声明的参数 |
 | `parametric` | `object \| object[]` | — | 参数曲线 `{ x, y, t: [min, max] }`，变量为 `t` 及参数（可与 `y` 同时使用，总数 ≤ 8） |
-| `x` | `[min, max]` | `[-10, 10]` | 横轴初始范围；端点可写常量表达式（如 `"-2*pi"`）。仅含参数曲线且未写 `x` 时会自动包裹曲线范围 |
-| `yRange` | `[min, max]` | 自动 | 纵轴初始范围；省略时按采样点 2%～98% 分位数自动留白 |
-| `params` | `Record<string, ...>` | `{}` | 参数定义，支持简写 `[min, max, value?]` 或完整对象 `{ min, max, value?, step? }`（最多 8 个） |
+| `vectors` | `object \| object[]` | — | 2D 向量箭头 `{ x?, y?, dx, dy, color?, width?, dashed?, label? }`（≤ 32 个；`x`/`y` 默认 `"0"`；可单独构图无需曲线） |
+| `points` | `object \| object[]` | — | 2D 标记点 `{ x, y, color?, size?, label? }`（≤ 32 个；`size` `2`–`18`；可单独构图无需曲线） |
+| `x` | `[min, max]` | `[-10, 10]` | 横轴初始范围；端点可写常量表达式（如 `"-2*pi"`）。仅含参数曲线/向量/标记点且未写 `x` 时会自动适配范围 |
+| `yRange` | `[min, max]` | 自动 | 纵轴初始范围；省略时按曲线分位数及向量/点范围自动留白 |
+| `params` | `Record<string, ...>` | `{}` | 数值参数滑块（最多 6 个），支持 `[min, max, value]` 或 `{ min, max, value?, step? }`；另可写 `presets`（最多 12 个快捷按钮） |
+| `readout` | `object \| Array \| Record` | — | 只读标量读数栏（≤ 8 项），支持 `{ label, expr, precision? }`、数组或 `{ 标签: 表达式 }` 简写（`precision` 为 `0`–`8` 的整数） |
 | `style` | `string` | 跟随设置 | 配色预设：`fresh` / `ocean` / `sunset` / `academic` / `monochrome` |
 | `height` | `number` | `320` | 图表高度（`200`–`1200` 像素） |
 | `title` | `string` | `null` | 标题（≤ 100 字符） |
@@ -120,19 +141,53 @@ height: 400
 ```
 ````
 
+也可以省略曲面或叠加 `vectors`、`params.presets` 与 `readout` 演示三维向量与标量读数：
+
+````markdown
+```plot3d
+title: 空间向量与标量读数
+x: [-2, 2]
+y: [-2, 2]
+zRange: [0, 3]
+vectors:
+  - dx: a * cos(phi)
+    dy: a * sin(phi)
+    dz: h
+    color: rose
+    label: v
+params:
+  a: [0.5, 2.0, 1.4]
+  phi: [0, 6.28, 0.8]
+  h: [0.5, 2.5, 1.5]
+  presets:
+    - label: 水平参考
+      values: { a: 1.5, phi: 0, h: 0.5 }
+    - label: 高仰角
+      values: { a: 1.2, phi: 1.57, h: 2.2 }
+readout:
+  模长: sqrt(a^2 + h^2)
+```
+````
+
 ### `plot3d` 支持的字段
 
 | 字段 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `z` | `string \| object \| Array` | — | 显式曲面 `z = f(x, y)`；写成对象 `{ expr, color?, opacity?, resolution?, wireframe?, label? }` 可单独定制外观 |
-| `parametric` | `object \| object[]` | — | 参数曲面 `{ x, y, z, u, v, color?, opacity?, resolution?, wireframe?, label? }`（曲面总数 ≤ 4） |
+| `parametric` | `object \| object[]` | — | 参数曲面 `{ x, y, z, u, v, color?, opacity?, resolution?, wireframe?, label? }`（曲面总数 ≤ 4；YAML 模式下也可不写曲面，仅绘制空间曲线/点/向量） |
+| `implicit` | `string \| object \| Array` | — | 3D 隐式等值面 $F(x, y, z) = c$；支持简写字符串（含 `F(x,y,z) = c` 等式）或对象 `{ expr, iso?, color?, opacity?, resolution?, wireframe?, label? }`（体素细分度 `8`–`48`，默认 `28`，拖动滑块自动降至 `18`；适合费米面、原子/分子轨道与极小曲面） |
 | `curves` | `object \| object[]` | — | 3D 空间参数曲线 `{ x, y, z, t: [min, max], color?, dashed?, width?, label? }`（≤ 8 条，适合画投影垂线、交线或轨迹） |
 | `points` | `object \| object[]` | — | 3D 空间特征点 `{ x, y, z, color?, size?, label? }`（≤ 16 个，适合标注切点、极值点） |
-| `x`, `y` | `[min, max]` | `[-5, 5]` | 显式曲面的采样区间，支持 `"pi/2"` 等常量表达式 |
+| `vectors` | `object \| object[]` | — | 3D 空间向量箭头 `{ x?, y?, z?, dx, dy, dz, color?, width?, dashed?, label? }`（≤ 32 个；`x`/`y`/`z` 默认 `"0"`，WebGL 与 Canvas 2D 静态渲染器同步支持） |
+| `x`, `y` | `[min, max]` | `[-5, 5]` | 显式曲面的采样区间，支持 `"pi/2"` 等常量表达式（无曲面场景中也可用于显式指定轴范围） |
 | `zRange` | `[min, max]` | 自动 | 固定 Z 轴色带与坐标框范围；省略时自动过滤奇点尖峰，并在含参数滑块时锁定包络量纲防止跳动 |
-| `params` | `Record<string, ...>` | `{}` | 参数滑块定义，支持 `[min, max, value?]` 或 `{ min, max, value?, step? }`（≤ 6 个） |
+| `params` | `Record<string, ...>` | `{}` | 数值参数滑块定义（≤ 6 个），支持 `[min, max, value]` 或 `{ min, max, value?, step? }`；另支持 `presets` 快捷按钮（≤ 12 个） |
+| `readout` | `object \| Array \| Record` | — | 只读标量读数栏（≤ 8 项），支持 `{ label, expr, precision? }`、数组或 `{ 标签: 表达式 }` 简写（`precision` 为 `0`–`8` 的整数） |
 | `resolution` | `number` | `80` | 全局网格细分度（`10`–`200`）；微元贴片可在各自曲面内单独写 `resolution: 6` |
 | `style` | `string` | 跟随设置 | 视觉风格预设（见下表） |
+| `finish` | `string` | 跟随设置（`standard`） | 3D 表面渲染质感：`standard`（标准）/ `glass`（液态玻璃）/ `clay`（雕塑陶瓷）/ `editorial`（科学插画）/ `holo`（全息微光） |
+| `contours` | `boolean` | `false` | 是否在 3D 曲面上叠加屏幕空间抗锯齿等高线（也可在顶栏「外观 ▾」面板实时切换） |
+| `floorProjection` | `boolean` | `false` | 是否在底部坐标网格面上投影 2D 色彩与等高线（也可在顶栏「外观 ▾」面板实时切换） |
 | `colormap` | `string` | 跟随风格 | 色带：`fresh` / `ocean` / `sunset` / `viridis` / `coolwarm` / `plasma` / `ink` |
 | `opacity` | `number` | 单面 `1` / 多面 `0.8` | 主显式曲面透明度（`0.05`–`1`），便于透视观察切平面或底面投影 |
 | `wireframe` | `boolean` | `false` | 是否加密显示等参网格线（无三角剖分对角线干扰，也可在工具栏直接切换） |
@@ -142,9 +197,9 @@ height: 400
 
 ---
 
-## 视觉风格预设
+## 视觉风格预设与 3D 质感
 
-默认使用 `fresh`（清新薄荷），可以在插件设置里改全局默认值，也可以在单张图右上角下拉框切换后点「保存」写回代码块：
+默认使用 `fresh`（清新薄荷）配色与 `standard`（标准）3D 质感，可以在插件设置里改全局默认值，也可以点击单张图顶栏的 **「外观 ▾」** 轻液态玻璃面板实时试配配色、3D 质感与空间辅助开关，满意后点「保存」写回代码块：
 
 | `style` 值 | 名称 | 2D 曲线特征 | 默认 3D 色带 | 适用场景 |
 | --- | --- | --- | --- | --- |
@@ -153,6 +208,16 @@ height: 400
 | `sunset` | 暖霞柔光 | 玫瑰红 / 琥珀橙 / 紫罗兰暖色系 | `sunset` | 能量分布、热力学、势能面 |
 | `academic` | 经典学术 | Okabe-Ito 色盲友好调色板，无光晕锐利线条 | `viridis` | 论文草稿、打印或导出 PDF |
 | `monochrome` | 极简墨韵 | 石墨灰阶 + 单点冰蓝强调，带细密等高网格 | `ink` | 几何结构、线框分析 |
+
+3D 图表（`plot3d`）还支持 5 种与配色正交组合的表面质感（`finish`），并可自由叠加 `contours: true`（曲面等高线）与 `floorProjection: true`（底面等高线投影），WebGL 与 Canvas 2D 静态兜底同步支持：
+
+| `finish` 值 | 名称 | 视觉特征 |
+| --- | --- | --- |
+| `standard` | 标准（默认） | 经典 Phong 光照与柔和高光 |
+| `glass` | 液态玻璃 | 菲涅尔边缘通透高光 + 轻薄膜色散 + 细蚀刻线，多层透视层次极佳 |
+| `clay` | 雕塑陶瓷 | 程序化工作室 MatCap 哑光陶瓷/石膏质感，去塑料感 |
+| `editorial` | 科学插画 | Gooch 冷暖色调 + 轮廓墨线，背光面永不发黑，适合讲义与论文配图 |
+| `holo` | 全息微光 | 深邃半透基底 + 边缘微光与发光等高环，暗色主题尤为惊艳 |
 
 全部颜色均针对 Obsidian 亮色与暗色主题分别调校，切换主题时图表和导出 PNG 背景会自动同步。
 
@@ -229,7 +294,7 @@ height: 400
 ```
 ````
 
-或者用 YAML 引用 Vault 里的文件并控制网络策略：
+或者用 YAML 引用 Vault 里的文件，传入 `props`、宿主参数栏 `params`、配色 `style` 与轻量控件样式 `ui`：
 
 ````markdown
 ```fastviz-html
@@ -237,17 +302,47 @@ src: visualizations/pendulum.html
 title: 双摆相空间
 height: auto
 network: none
+style: ocean
+ui: true
+props:
+  damping: 0.02
+  trailLength: 180
+params:
+  g: [1, 20, 9.8]
+  showPhase:
+    type: boolean
+    value: true
+  presets:
+    地球重力: { g: 9.8, showPhase: true }
+    月球重力: { g: 1.62, showPhase: false }
 ```
 ````
 
+### YAML 配置字段（`fastviz-html`）
+
+| 字段 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `src` | `string` | — | 必填（YAML 模式），Vault 内 `.html` / `.htm` 相对路径（最大 2 MB）。磁盘文件修改后经 **300 ms 防抖自动热重载**，并保留当前参数栏状态 |
+| `title` | `string` | `"交互式 HTML 演示"` | 卡片标题（≤ 200 字符） |
+| `height` | `number \| "auto"` | `"auto"` | 高度（`120`–`2400` 像素或 `"auto"` 自适应） |
+| `network` | `"none" \| "cdn"` | 跟随设置 | CSP 策略：`none` 完全断网，`cdn` 仅放行常用 CDN 的 HTTPS 资源 |
+| `props` | `Record<string, unknown>` | `null` | 静态配置对象（可 JSON 序列化，序列化后 ≤ 64 KB），脚本通过 `window.fastviz.props` 读取 |
+| `params` | `Record<string, ...>` | `{}` | 宿主参数控制栏（≤ 12 个参数 + ≤ 12 个 `presets`），支持数值滑块（含 `▶` 自动播放）与布尔开关 `{ type: "boolean", value? }` |
+| `style` | `string` | 跟随设置 | 视觉风格预设（`fresh` / `ocean` / `sunset` / `academic` / `monochrome`），注入完整 `--fv-*` 调色板变量 |
+| `ui` | `boolean` | `false` | 为 `true` 时自动注入轻量 `.fv-*` 基础样式（`.fv-root`、`.fv-card`、`.fv-panel`、`.fv-row`、`.fv-col`、`.fv-grid`、`.fv-btn`、`.fv-btn-primary`、`.fv-input`、`.fv-select`、`.fv-range`、`.fv-badge`、`.fv-chip`、`.fv-label`、`.fv-muted`、`.fv-mono`、`.fv-stat`） |
+
 ### 沙箱机制与内置 `window.fastviz` SDK
 
-- iframe 固定为 `sandbox="allow-scripts"`（**不**含 `allow-same-origin`），内部脚本无法读取外层 Obsidian DOM、本地文件或 Node/Electron API。
+- iframe 固定为 `sandbox="allow-scripts"`（**不**含 `allow-same-origin`），内部脚本无法读取外层 Obsidian DOM、本地文件或 Node/Electron API；工具栏仅保留「重新加载」（不提供参数写回源码）。
 - `network: none` 时注入严格 CSP（`default-src 'none'`），完全断网；`network: cdn` 时仅放行 `unpkg.com`、`cdn.jsdelivr.net`、`cdnjs.cloudflare.com`、`esm.sh` 的 HTTPS 资源。
-- 宿主会自动注入轻量 SDK：
-  - 自动在 `:root` 上同步 Obsidian 当前主题的 CSS 变量：`--bg`、`--fg`、`--muted`、`--grid`、`--accent`、`--font`，以及 `data-theme="light|dark"`。
-  - 沙箱滚出视口时自动拦截 `requestAnimationFrame` 暂停动画，重新进入视口后恢复。
-  - 也可在脚本中主动调用 `window.fastviz.onTheme(cb)`、`window.fastviz.onVisibility(cb)`、`window.fastviz.setHeight(px)`。
+- **CSS 变量与主题属性（双向兼容）**：
+  - `:root` 属性：`data-fastviz-theme="light|dark"`、`data-theme="light|dark"`、`data-fastviz-style="<style>"`。
+  - 核心变量（`--fv-*` 与短别名同步写入）：`--fv-bg` / `--bg`、`--fv-text` / `--fg`、`--fv-muted` / `--muted`、`--fv-grid` / `--grid`、`--fv-accent` / `--accent`、`--fv-font` / `--font`。
+  - 调色板扩展变量：`--fv-surface`、`--fv-panel`、`--fv-border`、`--fv-c1`～`--fv-c6`（对应当前 `style` 的前 6 个主题色）。
+- **内置 `window.fastviz` API**：
+  - 只读状态属性：`window.fastviz.props`（静态配置对象，默认 `{}`）、`window.fastviz.params`（当前参数浅拷贝）、`window.fastviz.style`（当前风格名称）、`window.fastviz.theme`（当前主题对象）、`window.fastviz.suspended`（是否处于挂起状态）。
+  - 事件订阅与控制：`window.fastviz.onParams(cb)`（参数初始化与每次更新时触发）、`window.fastviz.onTheme(cb)`（同步支持 `window` 上的 `CustomEvent("fastviz:theme")`）、`window.fastviz.onVisibility(cb)`、`window.fastviz.setHeight(px)`、`window.fastviz.onSuspend(cb)`、`window.fastviz.onResume(cb)`。
+- 沙箱滚出视口时自动拦截 `requestAnimationFrame` 暂停动画（同时暂停宿主参数自动播放），重新进入视口后恢复。
 - **已知限制**：`setInterval` / `setTimeout` 驱动的循环不会被自动暂停；卸载前的静态快照仅自动截取页面中面积最大的 `<canvas>`，纯 DOM/SVG 页面卸载后显示占位卡片。
 
 ---

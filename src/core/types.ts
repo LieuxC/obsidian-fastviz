@@ -11,8 +11,42 @@ export interface ParamSpec {
   step: number;
 }
 
+export interface ParamPresetSpec {
+  label: string;
+  values: Record<string, number>;
+}
+
+export interface SandboxParamPresetSpec {
+  label: string;
+  values: Record<string, number | boolean>;
+}
+
+export interface BooleanParamSpec {
+  name: string;
+  value: boolean;
+}
+
+export type SandboxParamSpec =
+  | ({ type: "number" } & ParamSpec)
+  | ({ type: "boolean" } & BooleanParamSpec);
+
+export interface ReadoutSpec {
+  label: string;
+  expr: string;
+  precision?: number;
+}
+
+export interface ReadoutValue {
+  label: string;
+  value: number;
+  formatted: string;
+}
+
 export const PLOT_STYLES = ["fresh", "ocean", "sunset", "academic", "monochrome"] as const;
 export type PlotStyle = (typeof PLOT_STYLES)[number];
+
+export const PLOT3D_FINISHES = ["standard", "glass", "clay", "editorial", "holo"] as const;
+export type Plot3DFinish = (typeof PLOT3D_FINISHES)[number];
 
 export const COLORMAPS = ["fresh", "ocean", "sunset", "viridis", "coolwarm", "plasma", "ink"] as const;
 export type Colormap = (typeof COLORMAPS)[number];
@@ -41,7 +75,8 @@ export interface SurfaceAppearance {
 
 export type Surface3D =
   | ({ type: "explicit"; z: string } & SurfaceAppearance)
-  | ({ type: "parametric"; x: string; y: string; z: string; u: Range; v: Range } & SurfaceAppearance);
+  | ({ type: "parametric"; x: string; y: string; z: string; u: Range; v: Range } & SurfaceAppearance)
+  | ({ type: "implicit"; expr: string; iso?: number } & SurfaceAppearance);
 
 export interface Curve3DSpec {
   x: string;
@@ -63,18 +98,56 @@ export interface Point3DSpec {
   label?: string;
 }
 
+export interface Vector3DSpec {
+  x: string;
+  y: string;
+  z: string;
+  dx: string;
+  dy: string;
+  dz: string;
+  color?: string;
+  width?: number;
+  dashed?: boolean;
+  label?: string;
+}
+
+export interface Vector2DSpec {
+  x: string;
+  y: string;
+  dx: string;
+  dy: string;
+  color?: string;
+  width?: number;
+  dashed?: boolean;
+  label?: string;
+}
+
+export interface Point2DSpec {
+  x: string;
+  y: string;
+  color?: string;
+  size?: number;
+  label?: string;
+}
+
 export interface Plot3DSpec {
   kind: "plot3d";
   surfaces: Surface3D[];
   curves?: Curve3DSpec[];
   points?: Point3DSpec[];
+  vectors?: Vector3DSpec[];
   x: Range;
   y: Range;
   z: Range | null;
   params: ParamSpec[];
+  paramPresets?: ParamPresetSpec[];
+  readout?: ReadoutSpec[];
   resolution: number;
   colormap: Colormap;
   style?: PlotStyle | null;
+  finish?: Plot3DFinish | null;
+  contours?: boolean;
+  floorProjection?: boolean;
   opacity?: number;
   wireframe: boolean;
   view: View3D;
@@ -93,9 +166,13 @@ export type Curve2D =
 export interface Plot2DSpec {
   kind: "plot";
   curves: Curve2D[];
+  vectors?: Vector2DSpec[];
+  points?: Point2DSpec[];
   x: Range;
   y: Range | null;
   params: ParamSpec[];
+  paramPresets?: ParamPresetSpec[];
+  readout?: ReadoutSpec[];
   style?: PlotStyle | null;
   height: number;
   title: string | null;
@@ -122,12 +199,15 @@ export interface ThemeSource {
   subscribe(fn: (theme: ThemeInfo) => void): () => void;
 }
 
-/** 3D 采样结果。 */
+/** 3D 采样结果（网格曲面或隐式三角网格）。 */
 export interface SurfaceData {
+  kind?: "grid" | "mesh";
   nu: number;
   nv: number;
   positions: Float32Array;
   valid: Uint8Array;
+  indices?: Uint32Array;
+  normals?: Float32Array;
   zRange: Range;
   bounds: { x: Range; y: Range; z: Range };
 }
@@ -144,6 +224,33 @@ export interface Point3DData {
   x: number;
   y: number;
   z: number;
+  valid: boolean;
+}
+
+/** 3D 向量求值结果。 */
+export interface Vector3DData {
+  x: number;
+  y: number;
+  z: number;
+  dx: number;
+  dy: number;
+  dz: number;
+  valid: boolean;
+}
+
+/** 2D 向量求值结果。 */
+export interface Vector2DData {
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  valid: boolean;
+}
+
+/** 2D 标记点求值结果。 */
+export interface Point2DData {
+  x: number;
+  y: number;
   valid: boolean;
 }
 

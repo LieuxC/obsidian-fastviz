@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { FastVizError } from "../../src/core/errors";
 import { compileExpression } from "../../src/core/expr";
 import { autoRange, finalizeSurfaces } from "../../src/core/sampling/autoRange";
-import { sampleFunction2D } from "../../src/core/sampling/curve2d";
-import { sampleExplicit, sampleParametric } from "../../src/core/sampling/surface";
+import { sampleFunction2D, samplePoint2D, sampleVector2D } from "../../src/core/sampling/curve2d";
+import { sampleExplicit, sampleParametric, sampleVector3D } from "../../src/core/sampling/surface";
 
 describe("3D surface sampling", () => {
   it("samples a finite explicit surface into a (resolution + 1) grid", () => {
@@ -177,5 +177,65 @@ describe("2D function sampling", () => {
     const finitePoints = Array.from({ length: curve.points.length / 2 }, (_, i) => curve.points[i * 2 + 1] ?? Number.NaN)
       .filter((v) => Number.isFinite(v));
     expect(finitePoints.length).toBeGreaterThan(10);
+  });
+});
+
+describe("vector and point sampling", () => {
+  it("samples 3D vectors and marks non-finite evaluations invalid", () => {
+    const valid = sampleVector3D(
+      compileExpression("1", ["a"]),
+      compileExpression("a", ["a"]),
+      compileExpression("0", ["a"]),
+      compileExpression("2*a", ["a"]),
+      compileExpression("-1", ["a"]),
+      compileExpression("3", ["a"]),
+      [1.5],
+    );
+    expect(valid).toEqual({ x: 1, y: 1.5, z: 0, dx: 3, dy: -1, dz: 3, valid: true });
+
+    const invalid = sampleVector3D(
+      compileExpression("0", ["a"]),
+      compileExpression("0", ["a"]),
+      compileExpression("0", ["a"]),
+      compileExpression("1/a", ["a"]),
+      compileExpression("1", ["a"]),
+      compileExpression("1", ["a"]),
+      [0],
+    );
+    expect(invalid.valid).toBe(false);
+  });
+
+  it("samples 2D vectors and points with finite validation", () => {
+    const vecOk = sampleVector2D(
+      compileExpression("a", ["a"]),
+      compileExpression("1", ["a"]),
+      compileExpression("2", ["a"]),
+      compileExpression("a^2", ["a"]),
+      [2],
+    );
+    expect(vecOk).toEqual({ x: 2, y: 1, dx: 2, dy: 4, valid: true });
+
+    const vecBad = sampleVector2D(
+      compileExpression("0", ["a"]),
+      compileExpression("0", ["a"]),
+      compileExpression("sqrt(a)", ["a"]),
+      compileExpression("1", ["a"]),
+      [-1],
+    );
+    expect(vecBad.valid).toBe(false);
+
+    const ptOk = samplePoint2D(
+      compileExpression("a", ["a"]),
+      compileExpression("a+1", ["a"]),
+      [3],
+    );
+    expect(ptOk).toEqual({ x: 3, y: 4, valid: true });
+
+    const ptBad = samplePoint2D(
+      compileExpression("log(a)", ["a"]),
+      compileExpression("1", ["a"]),
+      [0],
+    );
+    expect(ptBad.valid).toBe(false);
   });
 });
