@@ -587,7 +587,7 @@ export function parsePlot3D(source: string, parseYaml: YamlParser): CompiledPlot
     wireframe: wireframeValue ?? false,
     view: parseView(yaml?.view),
     height,
-    title: (titleValue as string | undefined) ?? null,
+    title: titleValue ?? null,
   };
   if (Object.keys(rawRanges).length > 0) {
     Object.defineProperty(spec, "rawRanges", { value: rawRanges, enumerable: false, configurable: false });

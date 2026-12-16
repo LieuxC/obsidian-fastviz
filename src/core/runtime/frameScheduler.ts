@@ -11,8 +11,8 @@ export class FrameScheduler {
   private isDisposed = false;
 
   constructor(
-    private readonly raf: Raf = (callback) => requestAnimationFrame(callback),
-    private readonly caf: Caf = (id) => cancelAnimationFrame(id),
+    private readonly raf: Raf = (callback) => window.requestAnimationFrame(callback),
+    private readonly caf: Caf = (id) => window.cancelAnimationFrame(id),
   ) {}
 
   request(renderable: Renderable): void {

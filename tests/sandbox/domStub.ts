@@ -64,6 +64,7 @@ export interface MockElement {
   removeAttribute(name: string): void;
   append(...nodes: MockElement[]): void;
   replaceChildren(...nodes: MockElement[]): void;
+  createEl(tagName: string, o?: DomElementInfo | string, cb?: (el: MockElement) => void): MockElement;
   remove(): void;
   addEventListener(type: string, listener: EventListener): void;
   removeEventListener(type: string, listener: EventListener): void;
@@ -79,6 +80,36 @@ export interface MockDocument {
   };
   activeElement: MockElement | null;
   createElement(tagName: string): MockElement;
+}
+
+export function applyCreateElOptions(el: MockElement, o?: DomElementInfo | string): void {
+  if (typeof o === "string") {
+    el.className = o;
+    return;
+  }
+  if (o === undefined) return;
+  if (o.cls !== undefined) {
+    el.className = Array.isArray(o.cls) ? o.cls.join(" ") : o.cls;
+  }
+  if (typeof o.text === "string") {
+    el.textContent = o.text;
+  }
+  if (o.title !== undefined) {
+    el.title = o.title;
+  }
+  if (o.type !== undefined) {
+    el.type = o.type;
+  }
+  if (o.value !== undefined) {
+    el.value = o.value;
+  }
+  if (o.attr !== undefined) {
+    for (const [key, val] of Object.entries(o.attr)) {
+      if (val === null || val === undefined) continue;
+      el.setAttribute(key, String(val));
+      if (key === "type") el.type = String(val);
+    }
+  }
 }
 
 export function createMockDom(): { doc: MockDocument; host: HTMLElement } {
@@ -178,6 +209,13 @@ export function createMockDom(): { doc: MockDocument; host: HTMLElement } {
           for (const child of children) child.parentElement = null;
           children.length = 0;
           el.append(...nodes);
+        },
+        createEl(childTag: string, o?: DomElementInfo | string, cb?: (child: MockElement) => void): MockElement {
+          const child = el.ownerDocument.createElement(childTag);
+          applyCreateElOptions(child, o);
+          el.append(child);
+          cb?.(child);
+          return child;
         },
         remove() {
           if (el.parentElement === null) return;

@@ -316,20 +316,16 @@ describe("sandbox srcdoc & SDK", () => {
   });
 
   it("creates an iframe with the sole allow-scripts sandbox permission", () => {
-    const attributes = new Map<string, string>();
-    const iframe = {
-      setAttribute: vi.fn((name: string, value: string) => attributes.set(name, value)),
-      srcdoc: "",
-    } as unknown as HTMLIFrameElement;
-    const doc = { createElement: vi.fn(() => iframe) } as unknown as Document;
+    const doc = {} as unknown as Document;
 
     const created = createSandboxIframe(doc, "srcdoc", "demo");
 
-    expect(created).toBe(iframe);
-    expect(attributes.get("sandbox")).toBe("allow-scripts");
-    expect(attributes.get("referrerpolicy")).toBe("no-referrer");
-    expect(attributes.get("title")).toBe("demo");
-    expect(iframe.srcdoc).toBe("srcdoc");
-    expect([...attributes.keys()]).toEqual(["sandbox", "referrerpolicy", "title"]);
+    expect(created.tagName.toLowerCase()).toBe("iframe");
+    expect(created.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(created.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(created.getAttribute("title")).toBe("demo");
+    expect(created.srcdoc).toBe("srcdoc");
+    const attrs = (created as unknown as { attributes: Map<string, string> }).attributes;
+    expect([...attrs.keys()]).toEqual(["sandbox", "referrerpolicy", "title"]);
   });
 });

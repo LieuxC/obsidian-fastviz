@@ -433,11 +433,11 @@ function strokeQuadContours(
       ctx.globalAlpha = isMajor ? Math.min(0.92, alpha * 1.45) : alpha;
       ctx.lineWidth = isMajor ? 1.15 : 0.65;
       ctx.beginPath();
-      ctx.moveTo(pts[0]![0], pts[0]![1]);
-      ctx.lineTo(pts[1]![0], pts[1]![1]);
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      ctx.lineTo(pts[1][0], pts[1][1]);
       if (pts.length === 4) {
-        ctx.moveTo(pts[2]![0], pts[2]![1]);
-        ctx.lineTo(pts[3]![0], pts[3]![1]);
+        ctx.moveTo(pts[2][0], pts[2][1]);
+        ctx.lineTo(pts[3][0], pts[3][1]);
       }
       ctx.stroke();
     }
@@ -607,9 +607,9 @@ function makeMeshTriangles(
   const triStep = totalTris > 6000 ? Math.ceil(totalTris / 6000) : 1;
 
   for (let t = 0; t < totalTris; t += triStep) {
-    const a = indices[t * 3]!;
-    const b = indices[t * 3 + 1]!;
-    const c = indices[t * 3 + 2]!;
+    const a = indices[t * 3];
+    const b = indices[t * 3 + 1];
+    const c = indices[t * 3 + 2];
     const pA = projected[a];
     const pB = projected[b];
     const pC = projected[c];

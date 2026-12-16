@@ -82,6 +82,29 @@ class MockDomElement {
     this.append(...nodes);
   }
 
+  createEl(tag: string, o?: DomElementInfo | string, cb?: (el: MockDomElement) => void): MockDomElement {
+    const child = this.ownerDocument.createElement(tag);
+    if (typeof o === "string") {
+      child.className = o;
+    } else if (o !== undefined) {
+      if (o.cls !== undefined) child.className = Array.isArray(o.cls) ? o.cls.join(" ") : o.cls;
+      if (typeof o.text === "string") child.textContent = o.text;
+      if (o.title !== undefined) child.title = o.title;
+      if (o.type !== undefined) child.type = o.type;
+      if (o.value !== undefined) child.value = o.value;
+      if (o.attr !== undefined) {
+        for (const [k, v] of Object.entries(o.attr)) {
+          if (v === null || v === undefined) continue;
+          child.setAttribute(k, String(v));
+          if (k === "type") child.type = String(v);
+        }
+      }
+    }
+    this.append(child);
+    cb?.(child);
+    return child;
+  }
+
   remove(): void {
     if (this.parent === null) return;
     this.parent.children = this.parent.children.filter((c) => c !== this);

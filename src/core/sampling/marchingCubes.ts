@@ -240,9 +240,9 @@ export function sampleImplicit(
         let allPos = true;
         let hasNaN = false;
         for (let c = 0; c < 8; c += 1) {
-          const off = CORNER_OFFSETS[c]!;
+          const off = CORNER_OFFSETS[c];
           const gi = gridIdx(i + off[0], j + off[1], k + off[2]);
-          const val = values[gi]!;
+          const val = values[gi];
           cIdx[c] = gi;
           cVal[c] = val;
           cX[c] = off[0] === 0 ? x0 : x1;
@@ -258,11 +258,11 @@ export function sampleImplicit(
         if (hasNaN || allNeg || allPos) continue;
 
         for (let tIdx = 0; tIdx < 6; tIdx += 1) {
-          const tet = KUHN_TETS[tIdx]!;
+          const tet = KUHN_TETS[tIdx];
           const inside: number[] = [];
           const outside: number[] = [];
           for (let m = 0; m < 4; m += 1) {
-            const corner = tet[m]!;
+            const corner = tet[m];
             if ((cVal[corner] ?? 0) < 0) inside.push(corner);
             else outside.push(corner);
           }
@@ -271,36 +271,36 @@ export function sampleImplicit(
           if (inCount === 0 || inCount === 4) continue;
 
           const edge = (ca: number, cb: number): number => getEdgeVertex(
-            cIdx[ca]!,
-            cIdx[cb]!,
-            cX[ca]!,
-            cY[ca]!,
-            cZ[ca]!,
-            cX[cb]!,
-            cY[cb]!,
-            cZ[cb]!,
-            cVal[ca]!,
-            cVal[cb]!,
+            cIdx[ca],
+            cIdx[cb],
+            cX[ca],
+            cY[ca],
+            cZ[ca],
+            cX[cb],
+            cY[cb],
+            cZ[cb],
+            cVal[ca],
+            cVal[cb],
           );
 
           if (inCount === 1) {
-            const a = inside[0]!;
-            const b = outside[0]!;
-            const c = outside[1]!;
-            const d = outside[2]!;
+            const a = inside[0];
+            const b = outside[0];
+            const c = outside[1];
+            const d = outside[2];
             pushOrientedTri(edge(a, b), edge(a, c), edge(a, d));
           } else if (inCount === 3) {
-            const a = outside[0]!;
-            const b = inside[0]!;
-            const c = inside[1]!;
-            const d = inside[2]!;
+            const a = outside[0];
+            const b = inside[0];
+            const c = inside[1];
+            const d = inside[2];
             pushOrientedTri(edge(a, b), edge(a, c), edge(a, d));
           } else {
             // 2 inside, 2 outside -> quad split into 2 triangles
-            const a = inside[0]!;
-            const b = inside[1]!;
-            const c = outside[0]!;
-            const d = outside[1]!;
+            const a = inside[0];
+            const b = inside[1];
+            const c = outside[0];
+            const d = outside[1];
             const eAC = edge(a, c);
             const eAD = edge(a, d);
             const eBC = edge(b, c);
@@ -332,9 +332,9 @@ export function sampleImplicit(
   if (hasZeroNormal && indices.length >= 3) {
     const accum = new Float32Array(vertexCount * 3);
     for (let t = 0; t + 2 < indices.length; t += 3) {
-      const i0 = indices[t]! * 3;
-      const i1 = indices[t + 1]! * 3;
-      const i2 = indices[t + 2]! * 3;
+      const i0 = indices[t] * 3;
+      const i1 = indices[t + 1] * 3;
+      const i2 = indices[t + 2] * 3;
       const e1x = (positions[i1] ?? 0) - (positions[i0] ?? 0);
       const e1y = (positions[i1 + 1] ?? 0) - (positions[i0 + 1] ?? 0);
       const e1z = (positions[i1 + 2] ?? 0) - (positions[i0 + 2] ?? 0);

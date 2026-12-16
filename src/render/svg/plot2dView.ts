@@ -122,7 +122,7 @@ export class Plot2DView implements Renderable {
       this.svg.setAttribute("aria-label", options.stage.getAttribute("aria-label") ?? "2D 函数图");
       options.staticLayer.replaceChildren(this.svg);
 
-      this.buildHud(doc);
+      this.buildHud();
       this.installInteractions();
       if (options.theme !== undefined) {
         this.resources.add(options.theme.subscribe(() => {
@@ -271,7 +271,7 @@ export class Plot2DView implements Renderable {
     }
   }
 
-  private buildHud(doc: Document): void {
+  private buildHud(): void {
     this.syncStyleDataset();
     const { stage } = this.options;
     const swallow = (event: Event): void => {
@@ -279,8 +279,7 @@ export class Plot2DView implements Renderable {
     };
 
     // Top-left interactive legend (for multi-curve plots)
-    const legend = doc.createElement("div");
-    legend.className = "fastviz-legend";
+    const legend = stage.createEl("div", { cls: "fastviz-legend" });
     legend.hidden = true;
     this.resources.listen(legend, "pointerdown", swallow);
     this.resources.listen(legend, "dblclick", swallow);
@@ -301,51 +300,42 @@ export class Plot2DView implements Renderable {
       this.rebuildLegend();
       this.requestRender(false);
     });
-    stage.append(legend);
     this.legendElement = legend;
 
     // Top-right floating zoom controls
-    const hud = doc.createElement("div");
-    hud.className = "fastviz-hud-2d";
+    const hud = stage.createEl("div", { cls: "fastviz-hud-2d" });
     this.resources.listen(hud, "pointerdown", swallow);
     this.resources.listen(hud, "dblclick", swallow);
-    const zoomIn = doc.createElement("button");
-    zoomIn.type = "button";
-    zoomIn.className = "fastviz-hud-btn";
-    zoomIn.textContent = "+";
-    zoomIn.title = "放大视图";
-    zoomIn.setAttribute("aria-label", "放大视图");
+    const zoomIn = hud.createEl("button", {
+      cls: "fastviz-hud-btn",
+      text: "+",
+      title: "放大视图",
+      attr: { type: "button", "aria-label": "放大视图" },
+    });
     this.resources.listen(zoomIn, "click", (event) => {
       event.stopPropagation();
       this.zoomCenter(1 / 1.25);
     });
 
-    const zoomOut = doc.createElement("button");
-    zoomOut.type = "button";
-    zoomOut.className = "fastviz-hud-btn";
-    zoomOut.textContent = "−";
-    zoomOut.title = "缩小视图";
-    zoomOut.setAttribute("aria-label", "缩小视图");
+    const zoomOut = hud.createEl("button", {
+      cls: "fastviz-hud-btn",
+      text: "−",
+      title: "缩小视图",
+      attr: { type: "button", "aria-label": "缩小视图" },
+    });
     this.resources.listen(zoomOut, "click", (event) => {
       event.stopPropagation();
       this.zoomCenter(1.25);
     });
 
-    hud.append(zoomIn, zoomOut);
-    stage.append(hud);
     this.hudElement = hud;
 
     // Floating coordinate readout pill
-    const readout = doc.createElement("div");
-    readout.className = "fastviz-readout";
+    const readout = stage.createEl("div", { cls: "fastviz-readout" });
     readout.hidden = true;
-    const swatch = doc.createElement("span");
-    swatch.className = "fastviz-readout-dot";
+    const swatch = readout.createEl("span", { cls: "fastviz-readout-dot" });
     swatch.hidden = true;
-    const text = doc.createElement("span");
-    text.className = "fastviz-readout-text";
-    readout.append(swatch, text);
-    stage.append(readout);
+    const text = readout.createEl("span", { cls: "fastviz-readout-text" });
     this.readoutElement = readout;
     this.readoutSwatch = swatch;
     this.readoutText = text;
@@ -361,28 +351,27 @@ export class Plot2DView implements Renderable {
       return;
     }
     legend.hidden = false;
-    const doc = legend.ownerDocument;
     const preset = getPlotStylePreset(this.activeStyle(), this.activeTheme());
     curves.forEach((curve, index) => {
-      const chip = doc.createElement("button");
-      chip.type = "button";
       const hidden = this.options.model.hiddenCurves.has(index);
-      chip.className = `fastviz-legend-chip${hidden ? " is-muted" : ""}`;
+      const chip = legend.createEl("button", {
+        cls: `fastviz-legend-chip${hidden ? " is-muted" : ""}`,
+        title: hidden ? "点击显示该曲线" : "点击隐藏该曲线",
+        attr: {
+          type: "button",
+          "aria-pressed": String(!hidden),
+        },
+      });
       chip.dataset.curveIndex = String(index);
-      chip.setAttribute("aria-pressed", String(!hidden));
-      chip.title = hidden ? "点击显示该曲线" : "点击隐藏该曲线";
 
-      const dot = doc.createElement("span");
-      dot.className = "fastviz-legend-dot";
+      const dot = chip.createEl("span", { cls: "fastviz-legend-dot" });
       const color = preset.curveColors[index % preset.curveColors.length] ?? preset.curveColors[0] ?? "#0284c7";
       dot.style.background = color;
 
-      const label = doc.createElement("span");
-      label.className = "fastviz-legend-text";
-      label.textContent = curveExpressionLabel(curve);
-
-      chip.append(dot, label);
-      legend.append(chip);
+      chip.createEl("span", {
+        cls: "fastviz-legend-text",
+        text: curveExpressionLabel(curve),
+      });
     });
   }
 
@@ -590,13 +579,10 @@ export class Plot2DView implements Renderable {
       x: { ...this.options.model.xView },
       y: { ...this.options.model.yView },
     };
-    const capture = this.options.stage.setPointerCapture;
-    if (typeof capture === "function") {
-      try {
-        capture.call(this.options.stage, pointer.pointerId);
-      } catch {
-        // Pointer capture can be unavailable in embedded or synthetic DOMs.
-      }
+    try {
+      this.options.stage.setPointerCapture(pointer.pointerId);
+    } catch {
+      // Pointer capture can be unavailable in embedded or synthetic DOMs.
     }
     this.showHint("滚轮缩放已启用 · 双击重置");
   };
@@ -634,13 +620,10 @@ export class Plot2DView implements Renderable {
   private readonly handlePointerEnd = (event: Event): void => {
     const pointer = event as PointerEvent;
     if (this.drag?.pointerId !== pointer.pointerId) return;
-    const release = this.options.stage.releasePointerCapture;
-    if (typeof release === "function") {
-      try {
-        release.call(this.options.stage, pointer.pointerId);
-      } catch {
-        // Capture may already have been released by the browser.
-      }
+    try {
+      this.options.stage.releasePointerCapture(pointer.pointerId);
+    } catch {
+      // Capture may already have been released by the browser.
     }
     this.drag = null;
   };

@@ -3,6 +3,10 @@ import { CONSTANTS, FUNCTIONS } from "../expr/functions";
 import { LIMITS } from "../sampling/limits";
 import type { ParamPresetSpec, ParamSpec, ReadoutSpec } from "../types";
 
+function isUnknownArray(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value);
+}
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -138,7 +142,7 @@ export function parseNumericParamsAndPresets(
     let maxValue: unknown;
     let initialValue: unknown;
     let stepValue: unknown;
-    if (Array.isArray(raw)) {
+    if (isUnknownArray(raw)) {
       if (raw.length !== 3) invalid(`参数“${name}”的简写格式必须为 [min, max, value]。`);
       [minValue, maxValue, initialValue] = raw;
     } else if (isRecord(raw)) {

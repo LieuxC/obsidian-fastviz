@@ -37,7 +37,7 @@ export function createAxes3D(
   THREE: ThreeNamespace,
   bounds: Bounds3D,
   theme: ThemeInfo,
-  doc: Document,
+  _doc: Document,
   diagnostics: Diagnostics,
 ): Axes3D {
   const object = new THREE.Group();
@@ -130,7 +130,7 @@ export function createAxes3D(
     textTheme: ThemeInfo,
     isAxisTitle = false,
   ): void => {
-    const canvas = doc.createElement("canvas");
+    const canvas = createEl("canvas");
     const context = canvas.getContext("2d");
     if (context === null) throw new FastVizError("INTERNAL", "无法创建坐标刻度的 Canvas 2D 上下文。");
     canvas.height = 64;

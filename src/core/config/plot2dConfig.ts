@@ -277,7 +277,7 @@ export function parsePlot2D(source: string, parseYaml: YamlParser): CompiledPlot
     ...(readoutSpecs !== undefined && readoutSpecs.length > 0 ? { readout: readoutSpecs } : {}),
     ...(style !== null ? { style } : {}),
     height,
-    title: (title as string | undefined) ?? null,
+    title: title ?? null,
   };
   if (Object.keys(rawRanges).length > 0) {
     Object.defineProperty(spec, "rawRanges", { value: rawRanges, enumerable: false, configurable: false });

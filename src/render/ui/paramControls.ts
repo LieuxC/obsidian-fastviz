@@ -72,42 +72,47 @@ function appendNumericParamRow(
     onChange(): void;
   },
 ): (nextValue: number, forceNumberSync?: boolean) => void {
-  const row = doc.createElement("div");
-  row.className = "fastviz-param-row";
+  const row = parent.createEl("div", { cls: "fastviz-param-row" });
   const id = `fastviz-param-${nextParamControlId++}`;
 
-  const playBtn = doc.createElement("button");
-  playBtn.type = "button";
-  playBtn.className = "fastviz-param-play";
-  playBtn.textContent = "▶";
-  playBtn.title = `自动演示参数 ${param.name}`;
-  playBtn.setAttribute("aria-label", `自动演示参数 ${param.name}`);
-  playBtn.setAttribute("aria-pressed", "false");
+  const playBtn = row.createEl("button", {
+    cls: "fastviz-param-play",
+    text: "▶",
+    title: `自动演示参数 ${param.name}`,
+    attr: {
+      type: "button",
+      "aria-label": `自动演示参数 ${param.name}`,
+      "aria-pressed": "false",
+    },
+  });
 
-  const name = doc.createElement("label");
-  name.className = "fastviz-param-name";
+  const name = row.createEl("label", {
+    cls: "fastviz-param-name",
+    text: param.name,
+  });
   name.htmlFor = id;
-  name.textContent = param.name;
 
-  const input = doc.createElement("input");
+  const input = row.createEl("input", {
+    cls: "fastviz-param-input",
+    type: "range",
+    value: String(initialValue),
+    attr: { "aria-label": param.name },
+  });
   input.id = id;
-  input.className = "fastviz-param-input";
-  input.type = "range";
   input.min = String(param.min);
   input.max = String(param.max);
   input.step = String(param.step);
-  input.value = String(initialValue);
   input.style.setProperty("--fv-progress", progressPercent(initialValue, param));
-  input.setAttribute("aria-label", param.name);
 
-  const numberInput = doc.createElement("input");
-  numberInput.className = "fastviz-param-number";
-  numberInput.type = "number";
+  const numberInput = row.createEl("input", {
+    cls: "fastviz-param-number",
+    type: "number",
+    value: String(initialValue),
+    attr: { "aria-label": `${param.name} 数值` },
+  });
   numberInput.min = String(param.min);
   numberInput.max = String(param.max);
   numberInput.step = String(param.step);
-  numberInput.value = String(initialValue);
-  numberInput.setAttribute("aria-label", `${param.name} 数值`);
 
   const syncControls = (nextValue: number, forceNumberSync = false): void => {
     const clamped = Math.min(param.max, Math.max(param.min, nextValue));
@@ -212,30 +217,25 @@ function appendNumericParamRow(
     }
   }) as EventListener);
 
-  row.append(playBtn, name, input, numberInput);
-  parent.append(row);
   return syncControls;
 }
 
 function appendPresetButtons<T extends { label: string }>(
   parent: HTMLDivElement,
-  doc: Document,
   resources: ResourceBag,
   presets: readonly T[] | undefined,
   onSelect: (preset: T) => void,
 ): void {
   if (presets === undefined || presets.length === 0) return;
-  const bar = doc.createElement("div");
-  bar.className = "fastviz-param-presets";
+  const bar = parent.createEl("div", { cls: "fastviz-param-presets" });
   for (const preset of presets) {
-    const button = doc.createElement("button");
-    button.type = "button";
-    button.className = "fastviz-param-preset-btn";
-    button.textContent = preset.label;
+    const button = bar.createEl("button", {
+      cls: "fastviz-param-preset-btn",
+      text: preset.label,
+      attr: { type: "button" },
+    });
     resources.listen(button, "click", () => onSelect(preset));
-    bar.append(button);
   }
-  parent.append(bar);
 }
 
 export function createParamControls(parent: HTMLDivElement, options: ParamControlOptions): () => void {
@@ -249,7 +249,7 @@ export function createParamControls(parent: HTMLDivElement, options: ParamContro
   const hasPresets = (options.presets?.length ?? 0) > 0;
   parent.hidden = options.params.length === 0 && !hasPresets;
 
-  appendPresetButtons(parent, doc, resources, options.presets, (preset) => {
+  appendPresetButtons(parent, resources, options.presets, (preset) => {
     for (const stop of stopAnimations) stop();
     for (const [name, value] of Object.entries(preset.values)) {
       const sync = syncByName.get(name);
@@ -331,7 +331,7 @@ export function createSandboxParamControls(
   const hasPresets = (options.presets?.length ?? 0) > 0;
   parent.hidden = options.params.length === 0 && !hasPresets;
 
-  appendPresetButtons(parent, doc, resources, options.presets, (preset) => {
+  appendPresetButtons(parent, resources, options.presets, (preset) => {
     stopAutoplay();
     for (const [name, value] of Object.entries(preset.values)) {
       if (typeof value === "number" && Number.isFinite(value)) {
@@ -367,21 +367,22 @@ export function createSandboxParamControls(
       );
       syncNumericByName.set(param.name, sync);
     } else {
-      const row = doc.createElement("div");
-      row.className = "fastviz-param-row fastviz-param-row-toggle";
+      const row = parent.createEl("div", { cls: "fastviz-param-row fastviz-param-row-toggle" });
       const id = `fastviz-param-${nextParamControlId++}`;
 
-      const name = doc.createElement("label");
-      name.className = "fastviz-param-name";
+      const name = row.createEl("label", {
+        cls: "fastviz-param-name",
+        text: param.name,
+      });
       name.htmlFor = id;
-      name.textContent = param.name;
 
-      const toggle = doc.createElement("input");
+      const toggle = row.createEl("input", {
+        cls: "fastviz-param-toggle",
+        type: "checkbox",
+        attr: { "aria-label": param.name },
+      });
       toggle.id = id;
-      toggle.className = "fastviz-param-toggle";
-      toggle.type = "checkbox";
       toggle.checked = Boolean(currentValues[param.name]);
-      toggle.setAttribute("aria-label", param.name);
 
       const syncBool = (nextValue: boolean): void => {
         currentValues[param.name] = nextValue;
@@ -394,9 +395,6 @@ export function createSandboxParamControls(
         currentValues[param.name] = toggle.checked;
         options.onChange({ ...currentValues });
       });
-
-      row.append(name, toggle);
-      parent.append(row);
     }
   }
 

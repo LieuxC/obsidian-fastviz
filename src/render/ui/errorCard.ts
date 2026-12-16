@@ -15,46 +15,30 @@ export function toFastVizError(error: unknown): FastVizError {
 }
 
 export function renderErrorCard(parent: HTMLElement, error: FastVizError, source: string): HTMLDivElement {
-  const doc = parent.ownerDocument;
-  const card = doc.createElement("div");
-  card.className = "fastviz-error";
-  card.setAttribute("role", "alert");
+  parent.replaceChildren();
+  const card = parent.createEl("div", {
+    cls: "fastviz-error",
+    attr: { role: "alert" },
+  });
 
-  const heading = doc.createElement("strong");
-  heading.textContent = `FastViz：${categoryFor(error.code)}`;
-  card.append(heading);
-
-  const message = doc.createElement("div");
-  message.className = "fastviz-error-message";
-  message.textContent = error.message;
-  card.append(message);
+  card.createEl("strong", { text: `FastViz：${categoryFor(error.code)}` });
+  card.createEl("div", { cls: "fastviz-error-message", text: error.message });
 
   const line = error.detail?.line;
   const column = error.detail?.column;
   if (line !== undefined || column !== undefined) {
-    const location = doc.createElement("div");
-    location.className = "fastviz-error-location";
     const parts: string[] = [];
     if (line !== undefined) parts.push(`第 ${line} 行`);
     if (column !== undefined) parts.push(`第 ${column} 列`);
-    location.textContent = `位置：${parts.join("，")}`;
-    card.append(location);
+    card.createEl("div", { cls: "fastviz-error-location", text: `位置：${parts.join("，")}` });
   }
 
   if (error.detail?.hint) {
-    const hint = doc.createElement("div");
-    hint.className = "fastviz-error-hint";
-    hint.textContent = `提示：${error.detail.hint}`;
-    card.append(hint);
+    card.createEl("div", { cls: "fastviz-error-hint", text: `提示：${error.detail.hint}` });
   }
 
-  const details = doc.createElement("details");
-  const summary = doc.createElement("summary");
-  summary.textContent = "源码";
-  const pre = doc.createElement("pre");
-  pre.textContent = source;
-  details.append(summary, pre);
-  card.append(details);
-  parent.replaceChildren(card);
+  const details = card.createEl("details");
+  details.createEl("summary", { text: "源码" });
+  details.createEl("pre", { text: source });
   return card;
 }

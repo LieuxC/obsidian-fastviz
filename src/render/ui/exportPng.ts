@@ -6,7 +6,7 @@ function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
         else resolve(blob);
       }, "image/png");
     } catch (error) {
-      reject(error);
+      reject(error instanceof Error ? error : new Error(String(error)));
     }
   });
 }
@@ -42,7 +42,7 @@ async function exportSvgPng(svg: SVGSVGElement, backgroundColor?: string): Promi
   const svgBlob = new Blob([new XMLSerializer().serializeToString(clone)], { type: "image/svg+xml;charset=utf-8" });
   const url = URL.createObjectURL(svgBlob);
   try {
-    const image = doc.createElement("img");
+    const image = createEl("img");
     image.src = url;
     if (typeof image.decode === "function") await image.decode();
     else await new Promise<void>((resolve, reject) => {
@@ -50,7 +50,7 @@ async function exportSvgPng(svg: SVGSVGElement, backgroundColor?: string): Promi
       image.onerror = () => reject(new Error("SVG 图像无法读取。"));
     });
     const scale = Math.min(view?.devicePixelRatio ?? 1, 2);
-    const canvas = doc.createElement("canvas");
+    const canvas = createEl("canvas");
     canvas.width = Math.round(width * scale);
     canvas.height = Math.round(height * scale);
     const context = canvas.getContext("2d");
@@ -77,7 +77,7 @@ export async function exportStaticLayerPng(layer: HTMLDivElement, backgroundColo
     const width = image.naturalWidth || image.width;
     const height = image.naturalHeight || image.height;
     if (width <= 0 || height <= 0) throw new Error("静态快照尚未加载，无法导出 PNG。");
-    const canvas = layer.ownerDocument.createElement("canvas");
+    const canvas = createEl("canvas");
     canvas.width = width;
     canvas.height = height;
     const context = canvas.getContext("2d");
@@ -93,7 +93,7 @@ export async function exportStaticLayerPng(layer: HTMLDivElement, backgroundColo
   const sourceCanvas = layer.querySelector("canvas");
   if (sourceCanvas === null) throw new Error("找不到可导出的静态图像。");
   if (backgroundColor !== undefined && backgroundColor.length > 0 && sourceCanvas.width > 0 && sourceCanvas.height > 0) {
-    const outCanvas = layer.ownerDocument.createElement("canvas");
+    const outCanvas = createEl("canvas");
     outCanvas.width = sourceCanvas.width;
     outCanvas.height = sourceCanvas.height;
     const context = outCanvas.getContext("2d");

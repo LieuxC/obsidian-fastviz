@@ -355,8 +355,7 @@ export class Plot3DController {
     if (this.state !== "LIVE" || this.canvas === null || this.renderer === null) return null;
     this.renderFrameOnce();
     const sourceCanvas = this.canvas;
-    const doc = sourceCanvas.ownerDocument;
-    const exportCanvas = doc.createElement("canvas");
+    const exportCanvas = createEl("canvas");
     exportCanvas.width = Math.max(1, sourceCanvas.width);
     exportCanvas.height = Math.max(1, sourceCanvas.height);
     const ctx = exportCanvas.getContext("2d");
@@ -408,8 +407,7 @@ export class Plot3DController {
     this.options.elements.root.dataset.plotStyle = this.activeStyle();
     this.options.elements.root.dataset.plotFinish = this.activeFinish();
 
-    const hud = doc.createElement("div");
-    hud.className = "fastviz-hud-3d";
+    const hud = stage.createEl("div", { cls: "fastviz-hud-3d" });
     const swallowPointer = (event: Event): void => {
       event.stopPropagation();
     };
@@ -432,6 +430,7 @@ export class Plot3DController {
     const rootGroup = createSvgElement(doc, "g");
     this.gizmoRootGroup = rootGroup;
     gizmoSvg.append(ring, rootGroup);
+    hud.append(gizmoSvg);
 
     const axisConfigs: Array<{
       axis: "x" | "y" | "z";
@@ -482,8 +481,7 @@ export class Plot3DController {
     });
 
     // Camera preset & zoom strip
-    const controlsRow = doc.createElement("div");
-    controlsRow.className = "fastviz-hud-pills";
+    const controlsRow = hud.createEl("div", { cls: "fastviz-hud-pills" });
     const presets: Array<{ label: string; title: string; onClick: () => void }> = [
       {
         label: "ISO",
@@ -513,35 +511,28 @@ export class Plot3DController {
     ];
 
     for (const item of presets) {
-      const btn = doc.createElement("button");
-      btn.type = "button";
-      btn.className = "fastviz-hud-btn";
-      btn.textContent = item.label;
-      btn.title = item.title;
-      btn.setAttribute("aria-label", item.title);
+      const btn = controlsRow.createEl("button", {
+        cls: "fastviz-hud-btn",
+        text: item.label,
+        title: item.title,
+        attr: { type: "button", "aria-label": item.title },
+      });
       this.resources.listen(btn, "click", (event) => {
         event.stopPropagation();
         item.onClick();
       });
-      controlsRow.append(btn);
     }
 
-    hud.append(gizmoSvg, controlsRow);
-    stage.append(hud);
     this.hudElement = hud;
 
     // Bottom-right mini Z colorbar
-    const colorbar = doc.createElement("div");
-    colorbar.className = "fastviz-colorbar";
-    colorbar.setAttribute("aria-hidden", "true");
-    const minLabel = doc.createElement("span");
-    minLabel.className = "fastviz-colorbar-label";
-    const swatch = doc.createElement("span");
-    swatch.className = "fastviz-colorbar-bar";
-    const maxLabel = doc.createElement("span");
-    maxLabel.className = "fastviz-colorbar-label";
-    colorbar.append(minLabel, swatch, maxLabel);
-    stage.append(colorbar);
+    const colorbar = stage.createEl("div", {
+      cls: "fastviz-colorbar",
+      attr: { "aria-hidden": "true" },
+    });
+    const minLabel = colorbar.createEl("span", { cls: "fastviz-colorbar-label" });
+    const swatch = colorbar.createEl("span", { cls: "fastviz-colorbar-bar" });
+    const maxLabel = colorbar.createEl("span", { cls: "fastviz-colorbar-label" });
     this.colorbarElement = colorbar;
     this.colorbarSwatches = swatch;
     this.colorbarMinLabel = minLabel;
@@ -599,31 +590,27 @@ export class Plot3DController {
       return;
     }
 
-    const doc = stage.ownerDocument;
-    const legend = doc.createElement("div");
-    legend.className = "fastviz-legend";
+    const legend = stage.createEl("div", { cls: "fastviz-legend" });
     const theme = this.options.services.theme.current;
     const preset = getPlotStylePreset(this.activeStyle(), theme);
-    stage.append(legend);
     this.legendElement = legend;
 
     spec.surfaces.forEach((_, index) => {
       const visual = resolveSurfaceAppearance(spec, index, preset);
-      const chip = doc.createElement("button");
-      chip.type = "button";
-      chip.className = "fastviz-legend-chip";
       const hidden = this.options.model.hiddenSurfaces.has(index);
-      if (hidden) chip.classList.add("is-muted");
-      chip.setAttribute("aria-pressed", String(!hidden));
-      chip.title = "点击显示/隐藏该曲面";
+      const chip = legend.createEl("button", {
+        cls: hidden ? "fastviz-legend-chip is-muted" : "fastviz-legend-chip",
+        title: "点击显示/隐藏该曲面",
+        attr: {
+          type: "button",
+          "aria-pressed": String(!hidden),
+        },
+      });
 
-      const dot = doc.createElement("span");
-      dot.className = "fastviz-legend-dot";
+      const dot = chip.createEl("span", { cls: "fastviz-legend-dot" });
       dot.style.backgroundColor = visual.legendColor;
 
-      const label = doc.createElement("span");
-      label.textContent = visual.label;
-      chip.append(dot, label);
+      chip.createEl("span", { text: visual.label });
 
       this.resources.listen(chip, "click", (event) => {
         event.stopPropagation();
@@ -651,7 +638,6 @@ export class Plot3DController {
         event.stopPropagation();
       });
 
-      legend.append(chip);
       this.legendChips.push({ chip, dot, index });
     });
   }
@@ -816,11 +802,14 @@ export class Plot3DController {
     const win = doc.defaultView;
     if (win === null) throw new Error("3D 图表没有所属窗口。");
 
-    const canvas = doc.createElement("canvas");
-    canvas.className = "fastviz-canvas";
-    canvas.setAttribute("role", "img");
-    canvas.setAttribute("aria-label", stage.getAttribute("aria-label") ?? "可交互 3D 曲面图");
-    liveLayer.replaceChildren(canvas);
+    liveLayer.replaceChildren();
+    const canvas = liveLayer.createEl("canvas", {
+      cls: "fastviz-canvas",
+      attr: {
+        role: "img",
+        "aria-label": stage.getAttribute("aria-label") ?? "可交互 3D 曲面图",
+      },
+    });
     this.canvas = canvas;
     canvas.addEventListener("webglcontextlost", this.handleContextLost);
 
@@ -1018,8 +1007,7 @@ export class Plot3DController {
   } | null {
     const THREE = this.THREE;
     if (THREE === null) return null;
-    const doc = this.options.elements.stage.ownerDocument;
-    const canvas = doc.createElement("canvas");
+    const canvas = createEl("canvas");
     const measureCtx = canvas.getContext("2d");
     if (measureCtx === null) return null;
 
@@ -1200,7 +1188,6 @@ export class Plot3DController {
     const pointsSpec = spec.points ?? [];
     if (pointsSpec.length === 0) return;
 
-    const doc = this.options.elements.stage.ownerDocument;
     const theme = this.options.services.theme.current;
     const preset = getPlotStylePreset(this.activeStyle(), theme);
     const box = makeBoxTransform(this.ranges);
@@ -1213,7 +1200,7 @@ export class Plot3DController {
       const radiusPx = Math.round((ptSpec?.size ?? 5) * 2.8);
       const labelText = ptSpec?.label;
 
-      const canvas = doc.createElement("canvas");
+      const canvas = createEl("canvas");
       const ctx = canvas.getContext("2d");
       if (ctx === null) return;
 

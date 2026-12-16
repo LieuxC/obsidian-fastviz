@@ -269,12 +269,15 @@ export class PlotChild extends MarkdownRenderChild {
       && snapshot.floorProjection === this.model.floorProjection
     ) {
       if (this.snapshotElement === null) {
-        const image = this.container.root.ownerDocument.createElement("img");
-        image.className = "fastviz-snapshot";
-        image.setAttribute("role", "img");
-        image.setAttribute("aria-label", this.container.stage.getAttribute("aria-label") ?? "3D 曲面图");
+        this.container.staticLayer.replaceChildren();
+        const image = this.container.staticLayer.createEl("img", {
+          cls: "fastviz-snapshot",
+          attr: {
+            role: "img",
+            "aria-label": this.container.stage.getAttribute("aria-label") ?? "3D 曲面图",
+          },
+        });
         image.src = snapshot.url;
-        this.container.staticLayer.replaceChildren(image);
         this.snapshotElement = image;
         this.canvasContext = null;
       } else if (this.snapshotElement.src !== snapshot.url) {
@@ -285,11 +288,14 @@ export class PlotChild extends MarkdownRenderChild {
     if (snapshot !== null) clearLiveSnapshot(this.model);
 
     if (this.canvasContext === null) {
-      const canvas = this.container.root.ownerDocument.createElement("canvas");
-      canvas.className = "fastviz-canvas";
-      canvas.setAttribute("role", "img");
-      canvas.setAttribute("aria-label", this.container.stage.getAttribute("aria-label") ?? "3D 曲面图");
-      this.container.staticLayer.replaceChildren(canvas);
+      this.container.staticLayer.replaceChildren();
+      const canvas = this.container.staticLayer.createEl("canvas", {
+        cls: "fastviz-canvas",
+        attr: {
+          role: "img",
+          "aria-label": this.container.stage.getAttribute("aria-label") ?? "3D 曲面图",
+        },
+      });
       const context = canvas.getContext("2d");
       if (context === null) throw new FastVizError("INTERNAL", "无法创建 Canvas 2D 渲染上下文。");
       this.canvasContext = context;

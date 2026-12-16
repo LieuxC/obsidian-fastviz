@@ -1,4 +1,12 @@
-import { PluginSettingTab, Setting, type App, type Plugin } from "obsidian";
+import {
+  getLanguage,
+  moment,
+  PluginSettingTab,
+  type App,
+  type Plugin,
+  type Setting,
+  type SettingDefinitionItem,
+} from "obsidian";
 import { PLOT3D_FINISHES, PLOT_STYLES, type Plot3DFinish, type PlotStyle } from "./core/types";
 import { PLOT3D_FINISH_LABELS, PLOT_STYLE_LABELS } from "./render/styles";
 
@@ -67,7 +75,8 @@ interface SettingsStrings {
   sandboxNetworkDesc: string;
   networkCdn: string;
   networkNone: string;
-  advancedSummary: string;
+  advancedHeading: string;
+  advancedDesc: string;
   maxContextsName: string;
   maxContextsDesc: string;
   maxSandboxesName: string;
@@ -80,6 +89,7 @@ interface SettingsStrings {
   sandboxUnloadDesc: string;
   cacheTtlName: string;
   cacheTtlDesc: string;
+  nonNegativeNumberError: string;
   diagnosticsBadgeName: string;
   diagnosticsBadgeDesc: string;
   resetName: string;
@@ -101,7 +111,8 @@ const STRINGS: Readonly<Record<SettingsLocale, SettingsStrings>> = {
     sandboxNetworkDesc: "fastviz-html 沙箱默认网络策略（单个代码块可用 network 字段覆盖）。",
     networkCdn: "允许常见 CDN",
     networkNone: "完全禁用网络（离线）",
-    advancedSummary: "高级与性能设置",
+    advancedHeading: "高级与性能设置",
+    advancedDesc: "调整 WebGL 上下文池、沙箱上限、渲染清晰度、空闲释放与诊断选项。",
     maxContextsName: "同时运行的 3D 视图上限",
     maxContextsDesc: "同一时间保持 WebGL 激活的 3D 图表数量（1–12），超限时自动将最早的图退回静态预览。",
     maxSandboxesName: "同时运行的 HTML 沙箱上限",
@@ -114,6 +125,7 @@ const STRINGS: Readonly<Record<SettingsLocale, SettingsStrings>> = {
     sandboxUnloadDesc: "沙箱滚出视野后延迟多久卸载 iframe，便于短暂来回滚动时快速恢复。",
     cacheTtlName: "模型缓存保留（秒）",
     cacheTtlDesc: "笔记重新渲染时复用已解析与采样数据的时长。",
+    nonNegativeNumberError: "请输入大于或等于 0 的有限数字。",
     diagnosticsBadgeName: "显示诊断状态徽标",
     diagnosticsBadgeDesc: "在图表角落显示运行状态（STATIC / LIVE），便于排查性能与资源占用。",
     resetName: "恢复默认设置",
@@ -126,14 +138,15 @@ const STRINGS: Readonly<Record<SettingsLocale, SettingsStrings>> = {
     defaultStyleDesc: "Default color palette when a code block omits style.",
     defaultFinishName: "Default 3D finish",
     defaultFinishDesc: "Default 3D surface material when a plot3d block omits finish.",
-    behaviorHeading: "Behavior & Sandbox",
+    behaviorHeading: "Behavior & sandbox",
     autoActivateName: "Auto-activate when visible",
     autoActivateDesc: "Activate 3D plots and HTML demos when scrolled into view and release them off-screen.",
     sandboxNetworkName: "Default HTML sandbox network",
     sandboxNetworkDesc: "Default network policy for fastviz-html blocks (can be overridden per block via network).",
     networkCdn: "Allow common CDNs",
     networkNone: "Block network (offline)",
-    advancedSummary: "Advanced & Performance",
+    advancedHeading: "Advanced & performance",
+    advancedDesc: "Tune WebGL context limits, sandbox pool size, pixel ratio, idle timeouts, and diagnostics.",
     maxContextsName: "Max live 3D views",
     maxContextsDesc: "Maximum concurrent WebGL 3D plots (1–12); older plots fall back to static snapshots.",
     maxSandboxesName: "Max live HTML sandboxes",
@@ -146,6 +159,7 @@ const STRINGS: Readonly<Record<SettingsLocale, SettingsStrings>> = {
     sandboxUnloadDesc: "Seconds to wait after a sandbox leaves the viewport before unloading its iframe.",
     cacheTtlName: "Model cache duration (seconds)",
     cacheTtlDesc: "Seconds to reuse parsed and sampled models across note re-renders.",
+    nonNegativeNumberError: "Enter a finite number greater than or equal to 0.",
     diagnosticsBadgeName: "Show diagnostics badge",
     diagnosticsBadgeDesc: "Show runtime state badges (STATIC / LIVE) on charts for debugging.",
     resetName: "Reset to defaults",
@@ -157,12 +171,11 @@ const STRINGS: Readonly<Record<SettingsLocale, SettingsStrings>> = {
 export function detectSettingsLocale(containerEl?: HTMLElement): SettingsLocale {
   let lang = "";
   try {
-    const win = containerEl?.ownerDocument?.defaultView ?? (typeof window !== "undefined" ? window : null);
-    const stored = win?.localStorage?.getItem("language");
-    if (typeof stored === "string" && stored.trim().length > 0) {
-      lang = stored;
+    const obsidianLang = getLanguage();
+    if (typeof obsidianLang === "string" && obsidianLang.trim().length > 0) {
+      lang = obsidianLang;
     } else {
-      const momentLocale = (globalThis as { moment?: { locale?: () => string } }).moment?.locale?.();
+      const momentLocale = moment.locale();
       if (typeof momentLocale === "string" && momentLocale.trim().length > 0) {
         lang = momentLocale;
       } else {
@@ -170,7 +183,7 @@ export function detectSettingsLocale(containerEl?: HTMLElement): SettingsLocale 
       }
     }
   } catch {
-    lang = "";
+    lang = containerEl?.ownerDocument?.documentElement?.lang ?? "";
   }
   return /^zh\b/i.test(lang.trim()) ? "zh" : "en";
 }
@@ -240,191 +253,293 @@ export function normalizeSettings(value: unknown): FastVizSettings {
   };
 }
 
-function msToSecondsText(ms: number): string {
+function toSeconds(ms: number): number {
   const seconds = ms / 1000;
-  return Number.isInteger(seconds) ? String(seconds) : String(Number(seconds.toFixed(2)));
+  return Number.isInteger(seconds) ? seconds : Number(seconds.toFixed(2));
+}
+
+function buildDropdownOptions<T extends string>(
+  keys: readonly T[],
+  labels: Readonly<Record<T, string>>,
+): Record<string, string> {
+  const options: Record<string, string> = {};
+  for (const key of keys) {
+    options[key] = labels[key];
+  }
+  return options;
 }
 
 export class FastVizSettingTab extends PluginSettingTab {
   private readonly host: SettingsHost;
-  private advancedOpen = false;
 
   constructor(app: App, plugin: Plugin & SettingsHost) {
     super(app, plugin);
     this.host = plugin;
   }
 
-  display(): void {
-    const { containerEl } = this;
-    containerEl.empty();
-
-    const locale = detectSettingsLocale(containerEl);
+  override getSettingDefinitions(): SettingDefinitionItem[] {
+    const locale = detectSettingsLocale(this.containerEl);
     const t = STRINGS[locale];
-    const styleLabels = locale === "zh" ? PLOT_STYLE_LABELS : PLOT_STYLE_LABELS_EN;
-    const finishLabels = locale === "zh" ? PLOT3D_FINISH_LABELS : PLOT3D_FINISH_LABELS_EN;
-
-    new Setting(containerEl).setName(t.appearanceHeading).setHeading();
-
-    new Setting(containerEl)
-      .setName(t.defaultStyleName)
-      .setDesc(t.defaultStyleDesc)
-      .addDropdown((dropdown) => {
-        for (const styleId of PLOT_STYLES) {
-          dropdown.addOption(styleId, styleLabels[styleId]);
-        }
-        return dropdown
-          .setValue(this.host.settings.defaultPlotStyle)
-          .onChange((value) => {
-            if ((PLOT_STYLES as readonly string[]).includes(value)) {
-              this.save({ defaultPlotStyle: value as PlotStyle });
-            }
-          });
-      });
-
-    new Setting(containerEl)
-      .setName(t.defaultFinishName)
-      .setDesc(t.defaultFinishDesc)
-      .addDropdown((dropdown) => {
-        for (const finishId of PLOT3D_FINISHES) {
-          dropdown.addOption(finishId, finishLabels[finishId]);
-        }
-        return dropdown
-          .setValue(this.host.settings.defaultPlot3DFinish)
-          .onChange((value) => {
-            if ((PLOT3D_FINISHES as readonly string[]).includes(value)) {
-              this.save({ defaultPlot3DFinish: value as Plot3DFinish });
-            }
-          });
-      });
-
-    new Setting(containerEl).setName(t.behaviorHeading).setHeading();
-
-    new Setting(containerEl)
-      .setName(t.autoActivateName)
-      .setDesc(t.autoActivateDesc)
-      .addToggle((toggle) => toggle
-        .setValue(this.host.settings.autoActivate)
-        .onChange((value) => this.save({ autoActivate: value })));
-
-    new Setting(containerEl)
-      .setName(t.sandboxNetworkName)
-      .setDesc(t.sandboxNetworkDesc)
-      .addDropdown((dropdown) => dropdown
-        .addOption("cdn", t.networkCdn)
-        .addOption("none", t.networkNone)
-        .setValue(this.host.settings.sandboxDefaultNetwork)
-        .onChange((value) => {
-          if (value === "none" || value === "cdn") this.save({ sandboxDefaultNetwork: value });
-        }));
-
-    const details = containerEl.createEl("details", { cls: "fastviz-settings-advanced" });
-    details.open = this.advancedOpen;
-    details.addEventListener?.("toggle", () => {
-      this.advancedOpen = details.open;
-    });
-    details.createEl("summary", { text: t.advancedSummary });
-    const advancedBody = details.createDiv({ cls: "fastviz-settings-advanced-body" });
-
-    new Setting(advancedBody)
-      .setName(t.maxContextsName)
-      .setDesc(t.maxContextsDesc)
-      .addSlider((slider) => slider
-        .setLimits(1, 12, 1)
-        .setValue(this.host.settings.maxLiveContexts)
-        .setDynamicTooltip()
-        .onChange((value) => this.save({ maxLiveContexts: value })));
-
-    new Setting(advancedBody)
-      .setName(t.maxSandboxesName)
-      .setDesc(t.maxSandboxesDesc)
-      .addSlider((slider) => slider
-        .setLimits(1, 8, 1)
-        .setValue(this.host.settings.maxLiveSandboxes)
-        .setDynamicTooltip()
-        .onChange((value) => this.save({ maxLiveSandboxes: value })));
-
-    new Setting(advancedBody)
-      .setName(t.maxPixelRatioName)
-      .setDesc(t.maxPixelRatioDesc)
-      .addSlider((slider) => slider
-        .setLimits(1, 3, 0.25)
-        .setValue(this.host.settings.maxPixelRatio)
-        .setDynamicTooltip()
-        .onChange((value) => this.save({ maxPixelRatio: value })));
-
-    this.addSecondsSetting(
-      advancedBody,
-      t.idleReleaseName,
-      t.idleReleaseDesc,
-      this.host.settings.idleReleaseMs,
-      (ms) => this.save({ idleReleaseMs: ms }),
+    const styleOptions = buildDropdownOptions(
+      PLOT_STYLES,
+      locale === "zh" ? PLOT_STYLE_LABELS : PLOT_STYLE_LABELS_EN,
+    );
+    const finishOptions = buildDropdownOptions(
+      PLOT3D_FINISHES,
+      locale === "zh" ? PLOT3D_FINISH_LABELS : PLOT3D_FINISH_LABELS_EN,
+    );
+    const validateNonNegative = (value: number): string | undefined => (
+      !Number.isFinite(value) || value < 0 ? t.nonNegativeNumberError : undefined
     );
 
-    this.addSecondsSetting(
-      advancedBody,
-      t.sandboxUnloadName,
-      t.sandboxUnloadDesc,
-      this.host.settings.sandboxHiddenUnloadMs,
-      (ms) => this.save({ sandboxHiddenUnloadMs: ms }),
-    );
-
-    this.addSecondsSetting(
-      advancedBody,
-      t.cacheTtlName,
-      t.cacheTtlDesc,
-      this.host.settings.cacheTtlMs,
-      (ms) => this.save({ cacheTtlMs: ms }),
-    );
-
-    new Setting(advancedBody)
-      .setName(t.diagnosticsBadgeName)
-      .setDesc(t.diagnosticsBadgeDesc)
-      .addToggle((toggle) => toggle
-        .setValue(this.host.settings.showDiagnosticsBadge)
-        .onChange((value) => this.save({ showDiagnosticsBadge: value })));
-
-    new Setting(containerEl)
-      .setName(t.resetName)
-      .setDesc(t.resetDesc)
-      .addButton((button) => button
-        .setButtonText(t.resetButton)
-        .onClick(() => {
-          void this.host.updateSettings({ ...DEFAULT_SETTINGS })
-            .then(() => this.display())
-            .catch((error: unknown) => {
-              console.error("[FastViz] failed to reset settings", error);
-            });
-        }));
+    return [
+      {
+        type: "group",
+        heading: t.appearanceHeading,
+        items: [
+          {
+            name: t.defaultStyleName,
+            desc: t.defaultStyleDesc,
+            control: {
+              type: "dropdown",
+              key: "defaultPlotStyle",
+              defaultValue: DEFAULT_SETTINGS.defaultPlotStyle,
+              options: styleOptions,
+            },
+          },
+          {
+            name: t.defaultFinishName,
+            desc: t.defaultFinishDesc,
+            control: {
+              type: "dropdown",
+              key: "defaultPlot3DFinish",
+              defaultValue: DEFAULT_SETTINGS.defaultPlot3DFinish,
+              options: finishOptions,
+            },
+          },
+        ],
+      },
+      {
+        type: "group",
+        heading: t.behaviorHeading,
+        items: [
+          {
+            name: t.autoActivateName,
+            desc: t.autoActivateDesc,
+            control: {
+              type: "toggle",
+              key: "autoActivate",
+              defaultValue: DEFAULT_SETTINGS.autoActivate,
+            },
+          },
+          {
+            name: t.sandboxNetworkName,
+            desc: t.sandboxNetworkDesc,
+            control: {
+              type: "dropdown",
+              key: "sandboxDefaultNetwork",
+              defaultValue: DEFAULT_SETTINGS.sandboxDefaultNetwork,
+              options: {
+                cdn: t.networkCdn,
+                none: t.networkNone,
+              },
+            },
+          },
+        ],
+      },
+      {
+        type: "page",
+        name: t.advancedHeading,
+        desc: t.advancedDesc,
+        items: [
+          {
+            name: t.maxContextsName,
+            desc: t.maxContextsDesc,
+            control: {
+              type: "slider",
+              key: "maxLiveContexts",
+              defaultValue: DEFAULT_SETTINGS.maxLiveContexts,
+              min: 1,
+              max: 12,
+              step: 1,
+            },
+          },
+          {
+            name: t.maxSandboxesName,
+            desc: t.maxSandboxesDesc,
+            control: {
+              type: "slider",
+              key: "maxLiveSandboxes",
+              defaultValue: DEFAULT_SETTINGS.maxLiveSandboxes,
+              min: 1,
+              max: 8,
+              step: 1,
+            },
+          },
+          {
+            name: t.maxPixelRatioName,
+            desc: t.maxPixelRatioDesc,
+            control: {
+              type: "slider",
+              key: "maxPixelRatio",
+              defaultValue: DEFAULT_SETTINGS.maxPixelRatio,
+              min: 1,
+              max: 3,
+              step: 0.25,
+            },
+          },
+          {
+            name: t.idleReleaseName,
+            desc: t.idleReleaseDesc,
+            control: {
+              type: "number",
+              key: "idleReleaseMs",
+              defaultValue: toSeconds(DEFAULT_SETTINGS.idleReleaseMs),
+              min: 0,
+              step: 1,
+              validate: validateNonNegative,
+            },
+          },
+          {
+            name: t.sandboxUnloadName,
+            desc: t.sandboxUnloadDesc,
+            control: {
+              type: "number",
+              key: "sandboxHiddenUnloadMs",
+              defaultValue: toSeconds(DEFAULT_SETTINGS.sandboxHiddenUnloadMs),
+              min: 0,
+              step: 1,
+              validate: validateNonNegative,
+            },
+          },
+          {
+            name: t.cacheTtlName,
+            desc: t.cacheTtlDesc,
+            control: {
+              type: "number",
+              key: "cacheTtlMs",
+              defaultValue: toSeconds(DEFAULT_SETTINGS.cacheTtlMs),
+              min: 0,
+              step: 1,
+              validate: validateNonNegative,
+            },
+          },
+          {
+            name: t.diagnosticsBadgeName,
+            desc: t.diagnosticsBadgeDesc,
+            control: {
+              type: "toggle",
+              key: "showDiagnosticsBadge",
+              defaultValue: DEFAULT_SETTINGS.showDiagnosticsBadge,
+            },
+          },
+        ],
+      },
+      {
+        name: t.resetName,
+        desc: t.resetDesc,
+        render: (setting: Setting) => {
+          setting.addButton((button) => button
+            .setButtonText(t.resetButton)
+            .onClick(() => {
+              void this.host.updateSettings({ ...DEFAULT_SETTINGS })
+                .then(() => this.update())
+                .catch((error: unknown) => {
+                  console.error("[FastViz] failed to reset settings", error);
+                });
+            }));
+        },
+      },
+    ];
   }
 
-  private addSecondsSetting(
-    container: HTMLElement,
-    name: string,
-    description: string,
-    valueMs: number,
-    updateMs: (ms: number) => void,
-  ): void {
-    new Setting(container)
-      .setName(name)
-      .setDesc(description)
-      .addText((text) => {
-        text.setValue(msToSecondsText(valueMs));
-        text.inputEl.type = "number";
-        text.inputEl.min = "0";
-        text.inputEl.step = "1";
-        text.onChange((raw) => {
-          if (raw.trim() === "") return;
-          const seconds = Number(raw);
-          if (Number.isFinite(seconds) && seconds >= 0) {
-            updateMs(Math.round(seconds * 1000));
-          }
-        });
-      });
+  override getControlValue(key: string): unknown {
+    const current = this.host.settings;
+    switch (key) {
+      case "defaultPlotStyle":
+        return current.defaultPlotStyle;
+      case "defaultPlot3DFinish":
+        return current.defaultPlot3DFinish;
+      case "autoActivate":
+        return current.autoActivate;
+      case "sandboxDefaultNetwork":
+        return current.sandboxDefaultNetwork;
+      case "maxLiveContexts":
+        return current.maxLiveContexts;
+      case "maxLiveSandboxes":
+        return current.maxLiveSandboxes;
+      case "maxPixelRatio":
+        return current.maxPixelRatio;
+      case "idleReleaseMs":
+        return toSeconds(current.idleReleaseMs);
+      case "sandboxHiddenUnloadMs":
+        return toSeconds(current.sandboxHiddenUnloadMs);
+      case "cacheTtlMs":
+        return toSeconds(current.cacheTtlMs);
+      case "showDiagnosticsBadge":
+        return current.showDiagnosticsBadge;
+      default:
+        return undefined;
+    }
   }
 
-  private save(patch: Partial<FastVizSettings>): void {
-    void this.host.updateSettings(patch).catch((error: unknown) => {
-      console.error("[FastViz] failed to save settings", error);
-    });
+  override async setControlValue(key: string, value: unknown): Promise<void> {
+    switch (key) {
+      case "defaultPlotStyle":
+        if (typeof value === "string" && (PLOT_STYLES as readonly string[]).includes(value)) {
+          await this.host.updateSettings({ defaultPlotStyle: value as PlotStyle });
+        }
+        return;
+      case "defaultPlot3DFinish":
+        if (typeof value === "string" && (PLOT3D_FINISHES as readonly string[]).includes(value)) {
+          await this.host.updateSettings({ defaultPlot3DFinish: value as Plot3DFinish });
+        }
+        return;
+      case "autoActivate":
+        if (typeof value === "boolean") {
+          await this.host.updateSettings({ autoActivate: value });
+        }
+        return;
+      case "sandboxDefaultNetwork":
+        if (value === "none" || value === "cdn") {
+          await this.host.updateSettings({ sandboxDefaultNetwork: value });
+        }
+        return;
+      case "maxLiveContexts":
+        if (typeof value === "number" && Number.isFinite(value)) {
+          await this.host.updateSettings({ maxLiveContexts: value });
+        }
+        return;
+      case "maxLiveSandboxes":
+        if (typeof value === "number" && Number.isFinite(value)) {
+          await this.host.updateSettings({ maxLiveSandboxes: value });
+        }
+        return;
+      case "maxPixelRatio":
+        if (typeof value === "number" && Number.isFinite(value)) {
+          await this.host.updateSettings({ maxPixelRatio: value });
+        }
+        return;
+      case "idleReleaseMs":
+        if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+          await this.host.updateSettings({ idleReleaseMs: Math.round(value * 1000) });
+        }
+        return;
+      case "sandboxHiddenUnloadMs":
+        if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+          await this.host.updateSettings({ sandboxHiddenUnloadMs: Math.round(value * 1000) });
+        }
+        return;
+      case "cacheTtlMs":
+        if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+          await this.host.updateSettings({ cacheTtlMs: Math.round(value * 1000) });
+        }
+        return;
+      case "showDiagnosticsBadge":
+        if (typeof value === "boolean") {
+          await this.host.updateSettings({ showDiagnosticsBadge: value });
+        }
+        return;
+    }
   }
 }

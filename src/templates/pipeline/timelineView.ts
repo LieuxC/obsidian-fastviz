@@ -95,60 +95,46 @@ export class TimelineView {
     this.resources = new ResourceBag(options.diagnostics);
 
     const doc = options.host.ownerDocument;
-    const root = doc.createElement("div");
-    root.className = "fastviz-pipeline-timeline";
-    const header = doc.createElement("div");
-    header.className = "fastviz-pipeline-timeline-header";
+    options.host.replaceChildren();
+    const root = options.host.createEl("div", { cls: "fastviz-pipeline-timeline" });
+    const header = root.createEl("div", { cls: "fastviz-pipeline-timeline-header" });
 
-    const headerMeta = doc.createElement("div");
-    headerMeta.className = "fastviz-pipeline-header-left";
-    const title = doc.createElement("span");
-    title.className = "fastviz-pipeline-section-label";
-    title.textContent = "调度时间轴";
-    headerMeta.append(title);
+    const headerMeta = header.createEl("div", { cls: "fastviz-pipeline-header-left" });
+    headerMeta.createEl("span", { cls: "fastviz-pipeline-section-label", text: "调度时间轴" });
 
-    const kindLegend = doc.createElement("div");
-    kindLegend.className = "fastviz-pipeline-kind-legend";
+    const kindLegend = headerMeta.createEl("div", { cls: "fastviz-pipeline-kind-legend" });
     for (const [kind, color] of this.palette.colorByKind) {
-      const chip = doc.createElement("span");
-      chip.className = "fastviz-pipeline-kind-chip";
-      const dot = doc.createElement("span");
-      dot.className = "fastviz-legend-dot";
+      const chip = kindLegend.createEl("span", { cls: "fastviz-pipeline-kind-chip" });
+      const dot = chip.createEl("span", { cls: "fastviz-legend-dot" });
       dot.style.background = color;
-      const text = doc.createElement("span");
-      text.textContent = this.palette.labelByKind.get(kind) ?? kind;
-      chip.append(dot, text);
-      kindLegend.append(chip);
+      chip.createEl("span", { text: this.palette.labelByKind.get(kind) ?? kind });
     }
-    headerMeta.append(kindLegend);
 
-    const dependencyButton = doc.createElement("button");
-    dependencyButton.type = "button";
-    dependencyButton.className = "fastviz-tool-button fastviz-pipeline-dependency-toggle";
-    dependencyButton.textContent = "依赖线：关";
-    dependencyButton.setAttribute("aria-pressed", "false");
+    const dependencyButton = header.createEl("button", {
+      cls: "fastviz-tool-button fastviz-pipeline-dependency-toggle",
+      text: "依赖线：关",
+      attr: { type: "button", "aria-pressed": "false" },
+    });
     this.dependencyButton = dependencyButton;
-    header.append(headerMeta, dependencyButton);
 
-    const wrapper = doc.createElement("div");
-    wrapper.className = "fastviz-pipeline-timeline-canvas-wrap";
-    const base = doc.createElement("canvas");
-    base.className = "fastviz-pipeline-timeline-base";
-    base.setAttribute("aria-hidden", "true");
-    const overlay = doc.createElement("canvas");
-    overlay.className = "fastviz-pipeline-timeline-overlay";
-    overlay.setAttribute("role", "img");
-    overlay.setAttribute("aria-label", "流水线事件时间轴；点击事件可跳转，点击后可滚轮缩放，双击重置");
-    const tooltip = doc.createElement("div");
-    tooltip.className = "fastviz-pipeline-tooltip";
+    const wrapper = root.createEl("div", { cls: "fastviz-pipeline-timeline-canvas-wrap" });
+    const base = wrapper.createEl("canvas", {
+      cls: "fastviz-pipeline-timeline-base",
+      attr: { "aria-hidden": "true" },
+    });
+    const overlay = wrapper.createEl("canvas", {
+      cls: "fastviz-pipeline-timeline-overlay",
+      attr: {
+        role: "img",
+        "aria-label": "流水线事件时间轴；点击事件可跳转，点击后可滚轮缩放，双击重置",
+      },
+    });
+    const tooltip = wrapper.createEl("div", { cls: "fastviz-pipeline-tooltip" });
     tooltip.hidden = true;
-    wrapper.append(base, overlay, tooltip);
     this.wrapper = wrapper;
     this.baseCanvas = base;
     this.overlayCanvas = overlay;
     this.tooltip = tooltip;
-    root.append(header, wrapper);
-    options.host.replaceChildren(root);
 
     this.registerEvents();
     this.resources.add(options.store.subscribe((state, previous) => {
@@ -243,33 +229,27 @@ export class TimelineView {
         this.dragging = null;
       }
     }) as EventListener);
-    this.resources.listen(this.overlayCanvas, "pointerleave", (() => {
+    this.resources.listen(this.overlayCanvas, "pointerleave", () => {
       this.zoomEnabled = false;
       if (this.dragging !== null) return;
       this.hideTooltip();
       if (this.state.hoverEventId !== null) this.options.store.set({ hoverEventId: null });
-    }) as EventListener);
+    });
   }
 
   private safeCapturePointer(pointerId: number): void {
-    const capture = this.overlayCanvas.setPointerCapture;
-    if (typeof capture === "function") {
-      try {
-        capture.call(this.overlayCanvas, pointerId);
-      } catch {
-        // Synthetic or embedded DOM environments may reject pointer capture.
-      }
+    try {
+      this.overlayCanvas.setPointerCapture(pointerId);
+    } catch {
+      // Synthetic or embedded DOM environments may reject pointer capture.
     }
   }
 
   private safeReleasePointer(pointerId: number): void {
-    const release = this.overlayCanvas.releasePointerCapture;
-    if (typeof release === "function") {
-      try {
-        release.call(this.overlayCanvas, pointerId);
-      } catch {
-        // Pointer capture may already have been released.
-      }
+    try {
+      this.overlayCanvas.releasePointerCapture(pointerId);
+    } catch {
+      // Pointer capture may already have been released.
     }
   }
 

@@ -64,19 +64,19 @@ function makeIcon(doc: Document, pathData: string): SVGSVGElement {
 }
 
 function createIconButton(
+  parent: HTMLElement,
   doc: Document,
   label: string,
   ariaLabel: string,
   iconPath: string,
 ): HTMLButtonElement {
-  const button = doc.createElement("button");
-  button.type = "button";
-  button.className = "fastviz-tool-button";
-  button.title = ariaLabel;
-  button.setAttribute("aria-label", ariaLabel);
-  const text = doc.createElement("span");
-  text.textContent = label;
-  button.append(makeIcon(doc, iconPath), text);
+  const button = parent.createEl("button", {
+    cls: "fastviz-tool-button",
+    title: ariaLabel,
+    attr: { type: "button", "aria-label": ariaLabel },
+  });
+  button.append(makeIcon(doc, iconPath));
+  button.createEl("span", { text: label });
   return button;
 }
 
@@ -84,7 +84,7 @@ export function createToolbar(parent: HTMLDivElement, options: ToolbarOptions): 
   const doc = parent.ownerDocument;
   const resources = new ResourceBag(options.diagnostics);
   const chartLabel = options.kind === "plot" ? "2D 函数图" : "3D 图";
-  const items: HTMLElement[] = [];
+  parent.replaceChildren();
 
   let currentStyle: PlotStyle = options.style ?? "fresh";
   let currentFinish: Plot3DFinish = options.finish ?? "standard";
@@ -143,70 +143,65 @@ export function createToolbar(parent: HTMLDivElement, options: ToolbarOptions): 
   };
 
   if (hasAppearanceControls) {
-    const wrap = doc.createElement("div");
-    wrap.className = "fastviz-appearance-wrap";
+    const wrap = parent.createEl("div", { cls: "fastviz-appearance-wrap" });
 
-    const trigger = doc.createElement("button");
-    trigger.type = "button";
-    trigger.className = "fastviz-tool-button fastviz-appearance-trigger";
-    trigger.setAttribute("aria-label", `调整${chartLabel}外观`);
-    trigger.setAttribute("aria-haspopup", "true");
-    trigger.setAttribute("aria-expanded", "false");
+    const trigger = wrap.createEl("button", {
+      cls: "fastviz-tool-button fastviz-appearance-trigger",
+      attr: {
+        type: "button",
+        "aria-label": `调整${chartLabel}外观`,
+        "aria-haspopup": "true",
+        "aria-expanded": "false",
+      },
+    });
 
-    const dot = doc.createElement("span");
-    dot.className = "fastviz-appearance-dot";
+    const dot = trigger.createEl("span", { cls: "fastviz-appearance-dot" });
     dot.style.backgroundColor = PLOT_STYLE_SWATCHES[currentStyle];
 
-    const triggerText = doc.createElement("span");
-    triggerText.textContent = "外观";
+    trigger.createEl("span", { text: "外观" });
 
     const chevron = makeIcon(doc, "M4 6l4 4 4-4");
     chevron.classList.add("fastviz-appearance-chevron");
-    trigger.append(dot, triggerText, chevron);
+    trigger.append(chevron);
 
     appearanceDot = dot;
     appearanceTrigger = trigger;
     syncTriggerTitle();
 
-    const popover = doc.createElement("div");
-    popover.className = "fastviz-appearance-popover";
-    popover.setAttribute("role", "dialog");
-    popover.setAttribute("aria-label", `${chartLabel}外观设置`);
+    const popover = wrap.createEl("div", {
+      cls: "fastviz-appearance-popover",
+      attr: {
+        role: "dialog",
+        "aria-label": `${chartLabel}外观设置`,
+      },
+    });
     popover.hidden = true;
 
     const addSection = (titleText: string): HTMLDivElement => {
-      const section = doc.createElement("div");
-      section.className = "fastviz-appearance-section";
-      const heading = doc.createElement("div");
-      heading.className = "fastviz-appearance-heading";
-      heading.textContent = titleText;
-      const grid = doc.createElement("div");
-      grid.className = "fastviz-appearance-grid";
-      section.append(heading, grid);
-      popover.append(section);
-      return grid;
+      const section = popover.createEl("div", { cls: "fastviz-appearance-section" });
+      section.createEl("div", { cls: "fastviz-appearance-heading", text: titleText });
+      return section.createEl("div", { cls: "fastviz-appearance-grid" });
     };
 
     if (options.onStyleChange !== undefined) {
       const grid = addSection("配色");
       for (const styleId of PLOT_STYLES) {
-        const chip = doc.createElement("button");
-        chip.type = "button";
-        chip.className = "fastviz-appearance-chip";
-        chip.title = PLOT_STYLE_LABELS[styleId];
-        chip.setAttribute("aria-label", `配色：${PLOT_STYLE_LABELS[styleId]}`);
-        const swatch = doc.createElement("span");
-        swatch.className = "fastviz-appearance-dot";
+        const chip = grid.createEl("button", {
+          cls: "fastviz-appearance-chip",
+          title: PLOT_STYLE_LABELS[styleId],
+          attr: {
+            type: "button",
+            "aria-label": `配色：${PLOT_STYLE_LABELS[styleId]}`,
+          },
+        });
+        const swatch = chip.createEl("span", { cls: "fastviz-appearance-dot" });
         swatch.style.backgroundColor = PLOT_STYLE_SWATCHES[styleId];
-        const label = doc.createElement("span");
-        label.textContent = PLOT_STYLE_SHORT_LABELS[styleId];
-        chip.append(swatch, label);
+        chip.createEl("span", { text: PLOT_STYLE_SHORT_LABELS[styleId] });
         resources.listen(chip, "click", () => {
           syncStyleUI(styleId);
           options.onStyleChange?.(styleId);
         });
         styleButtons.set(styleId, chip);
-        grid.append(chip);
       }
       syncStyleUI(currentStyle);
     }
@@ -214,20 +209,20 @@ export function createToolbar(parent: HTMLDivElement, options: ToolbarOptions): 
     if (options.onFinishChange !== undefined) {
       const grid = addSection("3D 质感");
       for (const finishId of PLOT3D_FINISHES) {
-        const chip = doc.createElement("button");
-        chip.type = "button";
-        chip.className = "fastviz-appearance-chip";
-        chip.title = PLOT3D_FINISH_DESCRIPTIONS[finishId];
-        chip.setAttribute("aria-label", `3D 质感：${PLOT3D_FINISH_LABELS[finishId]}`);
-        const label = doc.createElement("span");
-        label.textContent = PLOT3D_FINISH_LABELS[finishId];
-        chip.append(label);
+        const chip = grid.createEl("button", {
+          cls: "fastviz-appearance-chip",
+          title: PLOT3D_FINISH_DESCRIPTIONS[finishId],
+          attr: {
+            type: "button",
+            "aria-label": `3D 质感：${PLOT3D_FINISH_LABELS[finishId]}`,
+          },
+        });
+        chip.createEl("span", { text: PLOT3D_FINISH_LABELS[finishId] });
         resources.listen(chip, "click", () => {
           syncFinishUI(finishId);
           options.onFinishChange?.(finishId);
         });
         finishButtons.set(finishId, chip);
-        grid.append(chip);
       }
       syncFinishUI(currentFinish);
     }
@@ -244,23 +239,19 @@ export function createToolbar(parent: HTMLDivElement, options: ToolbarOptions): 
         initial: boolean,
         onToggle: (next: boolean) => void,
       ): HTMLButtonElement => {
-        const chip = doc.createElement("button");
-        chip.type = "button";
-        chip.className = "fastviz-appearance-chip fastviz-appearance-toggle";
-        chip.title = ariaLabel;
-        chip.setAttribute("aria-label", ariaLabel);
-        const indicator = doc.createElement("span");
-        indicator.className = "fastviz-appearance-check";
-        const label = doc.createElement("span");
-        label.textContent = labelText;
-        chip.append(indicator, label);
+        const chip = grid.createEl("button", {
+          cls: "fastviz-appearance-chip fastviz-appearance-toggle",
+          title: ariaLabel,
+          attr: { type: "button", "aria-label": ariaLabel },
+        });
+        chip.createEl("span", { cls: "fastviz-appearance-check" });
+        chip.createEl("span", { text: labelText });
         syncToggleButton(chip, initial);
         resources.listen(chip, "click", () => {
           const next = chip.getAttribute("aria-pressed") !== "true";
           syncToggleButton(chip, next);
           onToggle(next);
         });
-        grid.append(chip);
         return chip;
       };
 
@@ -314,52 +305,47 @@ export function createToolbar(parent: HTMLDivElement, options: ToolbarOptions): 
         }
       });
     }
-
-    wrap.append(trigger, popover);
-    items.push(wrap);
   }
 
   if (options.onEqualizeAspect !== undefined) {
     const aspectBtn = createIconButton(
+      parent,
       doc,
       "1:1",
       "将 X 与 Y 坐标轴设为 1:1 等比例",
       "M2.5 5.5v-3h3M13.5 5.5v-3h-3M2.5 10.5v3h3M13.5 10.5v3h-3",
     );
     resources.listen(aspectBtn, "click", () => options.onEqualizeAspect?.());
-    items.push(aspectBtn);
   }
 
   const reset = createIconButton(
+    parent,
     doc,
     "重置",
     `重置${chartLabel}视图`,
     "M2.5 8a5.5 5.5 0 1 0 1.4-3.65L2.5 5.8M2.5 2.6v3.2h3.2",
   );
   resources.listen(reset, "click", () => options.onResetView());
-  items.push(reset);
 
   const exportButton = createIconButton(
+    parent,
     doc,
     "导出",
     `导出${chartLabel}为 PNG`,
     "M8 2.5v7.2M5.2 7l2.8 2.8L10.8 7M3 12.5h10",
   );
   resources.listen(exportButton, "click", () => options.onExportPng());
-  items.push(exportButton);
 
   if (options.onSaveView !== undefined) {
     const save = createIconButton(
+      parent,
       doc,
       "保存",
       "将当前视图和参数写回代码块",
       "M3.5 2.5h7.2L13 4.8v8.7H3.5zM5.5 2.5v3.5h4.5V2.5M5.5 13.5V9.5h5v4",
     );
     resources.listen(save, "click", () => options.onSaveView?.());
-    items.push(save);
   }
-
-  parent.replaceChildren(...items);
 
   const cleanup = (() => {
     resources.dispose();

@@ -10,8 +10,6 @@ import { registerProcessors } from "../obsidian/processors";
 import { FastVizSettingTab, DEFAULT_SETTINGS, normalizeSettings, type FastVizSettings } from "./settings";
 import type { SandboxModel } from "./sandbox/sandboxView";
 
-declare const __FASTVIZ_DEV__: boolean;
-
 export interface Services {
   settings: () => FastVizSettings;
   onSettingsChange?: (listener: (settings: FastVizSettings) => void) => () => void;
@@ -32,7 +30,6 @@ export default class FastVizPlugin extends Plugin {
   private readonly settingsSubscribers = new Set<(settings: FastVizSettings) => void>();
 
   async onload(): Promise<void> {
-    const startupStarted = performance.now();
     await this.loadSettings();
 
     const diagnostics = new Diagnostics();
@@ -98,9 +95,6 @@ export default class FastVizPlugin extends Plugin {
       callback: () => new Notice(JSON.stringify(services.diagnostics.snapshot(), null, 2), 10_000),
     });
     this.register(() => this.disposeServices());
-    if (typeof __FASTVIZ_DEV__ !== "undefined" && __FASTVIZ_DEV__) {
-      console.log(`[FastViz] loaded in ${(performance.now() - startupStarted).toFixed(2)} ms`);
-    }
   }
 
   async updateSettings(patch: Partial<FastVizSettings>): Promise<void> {

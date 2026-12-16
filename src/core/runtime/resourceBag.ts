@@ -53,13 +53,13 @@ export class ResourceBag {
       active = false;
       this.timers.delete(id);
       try {
-        clearTimeout(id);
+        window.clearTimeout(id);
       } finally {
         this.removeCleanup(cleanup);
         this.diag?.dec("timers");
       }
     };
-    const timer = setTimeout(() => {
+    const timer = window.setTimeout(() => {
       if (!active) return;
       active = false;
       this.timers.delete(id);
@@ -67,7 +67,7 @@ export class ResourceBag {
       this.diag?.dec("timers");
       fn();
     }, ms);
-    id = timer as unknown as number;
+    id = timer;
     this.timers.set(id, { cleanup });
     this.diag?.inc("timers");
     this.cleanups.push(cleanup);
@@ -84,15 +84,14 @@ export class ResourceBag {
       return -1;
     }
 
-    const timer = setInterval(fn, ms);
-    const id = timer as unknown as number;
+    const id = window.setInterval(fn, ms);
     let active = true;
     const cleanup = (): void => {
       if (!active) return;
       active = false;
       this.timers.delete(id);
       try {
-        clearInterval(timer);
+        window.clearInterval(id);
       } finally {
         this.removeCleanup(cleanup);
         this.diag?.dec("timers");

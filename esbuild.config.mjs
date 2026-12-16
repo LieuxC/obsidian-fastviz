@@ -1,5 +1,10 @@
 import esbuild from "esbuild";
-import builtins from "builtin-modules";
+import { builtinModules } from "node:module";
+
+const nodeBuiltins = [...new Set([
+  ...builtinModules,
+  ...builtinModules.map((mod) => (mod.startsWith("node:") ? mod : `node:${mod}`)),
+])];
 
 const prod = process.argv[2] === "production";
 
@@ -12,7 +17,7 @@ const ctx = await esbuild.context({
     "@codemirror/language", "@codemirror/lint", "@codemirror/search",
     "@codemirror/state", "@codemirror/view",
     "@lezer/common", "@lezer/highlight", "@lezer/lr",
-    ...builtins,
+    ...nodeBuiltins,
   ],
   format: "cjs",
   target: "es2020",

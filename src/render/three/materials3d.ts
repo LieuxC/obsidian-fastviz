@@ -498,12 +498,12 @@ export function colorToSrgbVec3(
 
 function createClayMatcapTexture(
   THREE: ThreeNamespace,
-  doc: Document,
+  _doc: Document,
   isDark: boolean,
   diagnostics?: Diagnostics,
 ): import("three").Texture {
   const size = 256;
-  const canvas = doc.createElement("canvas");
+  const canvas = createEl("canvas");
   canvas.width = size;
   canvas.height = size;
   const ctx = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;

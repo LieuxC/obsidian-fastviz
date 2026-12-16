@@ -1,6 +1,6 @@
 {
   "name": "obsidian-fastviz",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "Interactive scientific visualization and technical teaching in Obsidian.",
@@ -23,7 +23,6 @@
     "@types/three": "0.187.0",
     "@typescript-eslint/eslint-plugin": "8.72.2",
     "@typescript-eslint/parser": "8.72.2",
-    "builtin-modules": "5.5.0",
     "esbuild": "0.28.2",
     "eslint": "10.14.0",
     "obsidian": "1.14.4",

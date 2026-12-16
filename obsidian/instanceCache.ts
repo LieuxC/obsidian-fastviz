@@ -89,7 +89,7 @@ export class InstanceCache<M> {
     }
 
     while (this.size > this.maxEntries) {
-      const oldest = this.entries.values().next().value as CacheEntry<M> | undefined;
+      const oldest = this.entries.values().next().value;
       if (oldest === undefined) break;
       this.evictEntry(oldest, true);
     }

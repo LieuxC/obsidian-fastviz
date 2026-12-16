@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1
+
+- **Obsidian 1.13.0 Declarative Settings API**: Migrated `FastVizSettingTab` to `getSettingDefinitions()`, `getControlValue()`, and `setControlValue()` (making all settings searchable in Obsidian's settings search), replaced deprecated `display()`/`setDynamicTooltip()`, and adopted Obsidian's `getLanguage()` and `moment` APIs.
+- **Obsidian Plugin Guidelines Compliance**: Raised `minAppVersion` to `1.13.0`, migrated all DOM construction to Obsidian's `createEl` helpers, moved static slider CSS variable defaults into `styles.css`, qualified timers/rAF with `window.*` for popout window compatibility, replaced `builtin-modules` with Node's `node:module`, removed redundant startup `console.log`, and resolved all TypeScript/ESLint review warnings.
+- **Release Security**: Added GitHub Artifact Attestations (`actions/attest-build-provenance@v4`) for `main.js` and `styles.css` in the release workflow.
+
 ## 0.1.0
 
 - **3D Plots (`plot3d`)**: Explicit, parametric, and implicit marching-cubes isosurfaces, plus 3D curves, points, vectors, interactive parameter sliders/presets, readouts, anti-aliased surface contours, floor contour projections, and 6 orthogonal finishes (`standard`, PBR refractive `glass`, dual-layer wet `jelly`, procedural MatCap `clay`, Gooch `editorial`, and `holo`) with bounded on-demand WebGL pooling.

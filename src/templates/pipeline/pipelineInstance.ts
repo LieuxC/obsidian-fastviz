@@ -60,7 +60,7 @@ export class PipelineInstance {
     const clock: TimelineClock = options.clock ?? {
       now: () => performance.now() / 1000,
       request: (callback: () => void) => {
-        this.pendingRafId = requestAnimationFrame(() => {
+        this.pendingRafId = window.requestAnimationFrame(() => {
           this.pendingRafId = null;
           if (!this.disposed) callback();
         });
@@ -78,26 +78,23 @@ export class PipelineInstance {
   mount(host: HTMLElement): void {
     if (this.disposed) throw new Error("流水线模板实例已释放。");
     if (this.root !== null) return;
-    const doc = host.ownerDocument;
-    const root = doc.createElement("section");
-    root.className = "fastviz fastviz-template fastviz-pipeline";
+    host.replaceChildren();
+    const root = host.createEl("section", {
+      cls: "fastviz fastviz-template fastviz-pipeline",
+      attr: { "aria-label": this.options.data.title ?? "流水线调度可视化" },
+    });
     root.tabIndex = 0;
-    root.setAttribute("aria-label", this.options.data.title ?? "流水线调度可视化");
     root.style.minHeight = `${this.options.height}px`;
 
-    const title = doc.createElement("div");
-    title.className = "fastviz-pipeline-title";
-    title.textContent = this.options.data.title ?? "流水线调度";
-    root.append(title);
+    root.createEl("div", {
+      cls: "fastviz-pipeline-title",
+      text: this.options.data.title ?? "流水线调度",
+    });
 
-    const topologyHost = doc.createElement("div");
-    topologyHost.className = "fastviz-pipeline-topology";
+    const topologyHost = root.createEl("div", { cls: "fastviz-pipeline-topology" });
     topologyHost.style.height = `${Math.min(360, Math.max(180, Math.round(this.options.height * 0.34)))}px`;
-    const timelineHost = doc.createElement("div");
-    timelineHost.className = "fastviz-pipeline-timeline-host";
-    root.append(topologyHost, timelineHost);
-    this.buildControls(doc, root);
-    host.replaceChildren(root);
+    const timelineHost = root.createEl("div", { cls: "fastviz-pipeline-timeline-host" });
+    this.buildControls(root);
     this.root = root;
 
     this.topology = new TopologyView({
@@ -146,7 +143,7 @@ export class PipelineInstance {
     if (this.disposed) return;
     this.disposed = true;
     if (this.pendingRafId !== null) {
-      cancelAnimationFrame(this.pendingRafId);
+      window.cancelAnimationFrame(this.pendingRafId);
       this.pendingRafId = null;
     }
     this.timeline.dispose();
@@ -159,62 +156,61 @@ export class PipelineInstance {
     this.root = null;
   }
 
-  private buildControls(doc: Document, root: HTMLElement): void {
-    const controls = doc.createElement("div");
-    controls.className = "fastviz-pipeline-controls";
-    const back = doc.createElement("button");
-    back.type = "button";
-    back.className = "fastviz-tool-button";
-    back.textContent = "◀ 上一步";
-    const play = doc.createElement("button");
-    play.type = "button";
-    play.className = "fastviz-tool-button fastviz-pipeline-play";
+  private buildControls(root: HTMLElement): void {
+    const controls = root.createEl("div", { cls: "fastviz-pipeline-controls" });
+    const back = controls.createEl("button", {
+      cls: "fastviz-tool-button",
+      text: "◀ 上一步",
+      attr: { type: "button" },
+    });
+    const play = controls.createEl("button", {
+      cls: "fastviz-tool-button fastviz-pipeline-play",
+      attr: { type: "button" },
+    });
     this.playButton = play;
-    const next = doc.createElement("button");
-    next.type = "button";
-    next.className = "fastviz-tool-button";
-    next.textContent = "下一步 ▶";
+    const next = controls.createEl("button", {
+      cls: "fastviz-tool-button",
+      text: "下一步 ▶",
+      attr: { type: "button" },
+    });
 
-    const speedLabel = doc.createElement("label");
-    speedLabel.className = "fastviz-pipeline-speed-label";
-    speedLabel.textContent = "速度";
-    const speed = doc.createElement("select");
-    speed.className = "fastviz-pipeline-speed";
-    speed.setAttribute("aria-label", "播放速度");
+    const speedLabel = controls.createEl("label", {
+      cls: "fastviz-pipeline-speed-label",
+      text: "速度",
+    });
+    const speed = speedLabel.createEl("select", {
+      cls: "fastviz-pipeline-speed",
+      attr: { "aria-label": "播放速度" },
+    });
     for (const value of [0.25, 0.5, 1, 2, 4]) {
-      const option = doc.createElement("option");
-      option.value = String(value);
-      option.textContent = `${value}x`;
+      const option = speed.createEl("option", {
+        value: String(value),
+        text: `${value}x`,
+      });
       if (value === 1) option.selected = true;
-      speed.append(option);
     }
-    speedLabel.append(speed);
 
-    const slider = doc.createElement("input");
-    slider.className = "fastviz-pipeline-time-slider fastviz-param-input";
-    slider.type = "range";
-    slider.min = "0";
-    slider.max = String(this.totalTime);
-    slider.step = String(Math.max(this.totalTime / 1000, 0.001));
-    slider.value = "0";
-    slider.style.setProperty("--fv-progress", "0%");
-    slider.setAttribute("aria-label", "流水线当前时间");
+    const slider = controls.createEl("input", {
+      cls: "fastviz-pipeline-time-slider fastviz-param-input",
+      type: "range",
+      value: "0",
+      attr: {
+        min: "0",
+        max: String(this.totalTime),
+        step: String(Math.max(this.totalTime / 1000, 0.001)),
+        "aria-label": "流水线当前时间",
+      },
+    });
     this.timeSlider = slider;
-    const time = doc.createElement("span");
-    time.className = "fastviz-pipeline-time-label";
+    const time = controls.createEl("span", { cls: "fastviz-pipeline-time-label" });
     this.timeLabel = time;
 
-    controls.append(back, play, next, speedLabel, slider, time);
-    const stepLabel = doc.createElement("div");
-    stepLabel.className = "fastviz-pipeline-step-label";
-    const stepTitle = doc.createElement("strong");
-    const stepBody = doc.createElement("div");
-    stepBody.className = "fastviz-pipeline-step-text";
-    stepLabel.append(stepTitle, stepBody);
+    const stepLabel = root.createEl("div", { cls: "fastviz-pipeline-step-label" });
+    stepLabel.createEl("strong");
+    const stepBody = stepLabel.createEl("div", { cls: "fastviz-pipeline-step-text" });
     stepLabel.hidden = this.steps.length === 0;
     this.stepLabel = stepLabel;
     this.stepText = stepBody;
-    root.append(controls, stepLabel);
 
     this.resources.listen(back, "click", () => this.timeline.prev());
     this.resources.listen(play, "click", () => this.timeline.toggle());

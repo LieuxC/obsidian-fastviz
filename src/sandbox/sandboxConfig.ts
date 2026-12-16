@@ -320,10 +320,13 @@ export function parseSandboxConfig(
 
   const heightValue = raw.height === undefined ? "auto" : raw.height;
   const autoHeight = heightValue === "auto";
-  if (!autoHeight && (typeof heightValue !== "number" || !Number.isFinite(heightValue))) {
-    invalid("height 必须是 auto 或有限数字。");
+  let height = 480;
+  if (!autoHeight) {
+    if (typeof heightValue !== "number" || !Number.isFinite(heightValue)) {
+      invalid("height 必须是 auto 或有限数字。");
+    }
+    height = Math.trunc(heightValue);
   }
-  const height = autoHeight ? 480 : Math.trunc(heightValue as number);
   if (height < 120 || height > 2400) {
     throw new FastVizError("CONFIG_LIMIT", "height 必须在 120 到 2400 像素之间。");
   }

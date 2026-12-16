@@ -352,9 +352,9 @@ export function buildSurfaceGridGeometry(
     };
     const indices = surface.indices;
     for (let t = 0; t + 2 < indices.length; t += 3) {
-      const i0 = indices[t]!;
-      const i1 = indices[t + 1]!;
-      const i2 = indices[t + 2]!;
+      const i0 = indices[t];
+      const i1 = indices[t + 1];
+      const i2 = indices[t + 2];
       addEdge(i0, i1);
       addEdge(i1, i2);
       addEdge(i2, i0);

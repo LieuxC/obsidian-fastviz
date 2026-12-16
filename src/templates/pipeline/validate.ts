@@ -8,6 +8,10 @@ const COLOR = /^#[0-9a-fA-F]{6}$/;
 type ValidationFailure = { ok: false; path: string; message: string };
 type ValidationResult = { ok: true; data: PipelineData } | ValidationFailure;
 
+function isUnknownArray(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value);
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -122,7 +126,7 @@ function validateEvent(
 }
 
 function validateNarrative(value: unknown, path: string): ValidationFailure | NarrativeStep[] {
-  if (!Array.isArray(value)) return fail(path, "必须是数组。");
+  if (!isUnknownArray(value)) return fail(path, "必须是数组。");
   if (value.length > 200) return fail(path, "步骤数不能超过 200。");
   const steps: NarrativeStep[] = [];
   for (let index = 0; index < value.length; index += 1) {

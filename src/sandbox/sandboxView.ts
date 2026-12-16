@@ -30,14 +30,17 @@ export interface SandboxViewOptions {
 }
 
 export function createSandboxIframe(
-  doc: Document,
+  _doc: Document,
   srcdoc: string,
   title: string,
 ): HTMLIFrameElement {
-  const iframe = doc.createElement("iframe");
-  iframe.setAttribute("sandbox", "allow-scripts");
-  iframe.setAttribute("referrerpolicy", "no-referrer");
-  iframe.setAttribute("title", title);
+  const iframe = createEl("iframe", {
+    attr: {
+      sandbox: "allow-scripts",
+      referrerpolicy: "no-referrer",
+      title,
+    },
+  });
   iframe.srcdoc = srcdoc;
   return iframe;
 }
@@ -76,49 +79,35 @@ export class SandboxView {
 
   constructor(private readonly options: SandboxViewOptions) {
     const { host, model, services } = options;
-    const doc = host.ownerDocument;
     this.resources = new ResourceBag(services.diagnostics);
 
-    this.root = doc.createElement("div");
-    this.root.className = "fastviz fastviz-sandbox";
+    host.replaceChildren();
+    this.root = host.createEl("div", { cls: "fastviz fastviz-sandbox" });
     this.root.dataset.plotStyle = this.resolvedStyle();
 
-    const header = doc.createElement("div");
-    header.className = "fastviz-header";
-    const headerLeft = doc.createElement("div");
-    headerLeft.className = "fastviz-header-meta";
-    const title = doc.createElement("span");
-    title.className = "fastviz-title";
-    title.textContent = options.title;
-    headerLeft.append(title);
+    const header = this.root.createEl("div", { cls: "fastviz-header" });
+    const headerLeft = header.createEl("div", { cls: "fastviz-header-meta" });
+    headerLeft.createEl("span", { cls: "fastviz-title", text: options.title });
 
-    const toolbar = doc.createElement("div");
-    toolbar.className = "fastviz-toolbar";
-    const reloadButton = doc.createElement("button");
-    reloadButton.type = "button";
-    reloadButton.className = "fastviz-tool-button";
-    reloadButton.textContent = "重新加载";
-    reloadButton.setAttribute("aria-label", `重新加载 ${options.title}`);
-    toolbar.append(reloadButton);
+    const toolbar = header.createEl("div", { cls: "fastviz-toolbar" });
+    const reloadButton = toolbar.createEl("button", {
+      cls: "fastviz-tool-button",
+      text: "重新加载",
+      attr: {
+        type: "button",
+        "aria-label": `重新加载 ${options.title}`,
+      },
+    });
     this.reloadButton = reloadButton;
-    header.append(headerLeft, toolbar);
 
-    this.stage = doc.createElement("div");
-    this.stage.className = "fastviz-sandbox-stage";
+    this.stage = this.root.createEl("div", { cls: "fastviz-sandbox-stage" });
     this.stage.style.height = `${model.height}px`;
-    this.staticLayer = doc.createElement("div");
-    this.staticLayer.className = "fastviz-static";
-    this.badge = doc.createElement("span");
-    this.badge.className = "fastviz-badge";
+    this.staticLayer = this.stage.createEl("div", { cls: "fastviz-static" });
+    this.badge = this.stage.createEl("span", { cls: "fastviz-badge" });
     this.badge.hidden = true;
-    this.stage.append(this.staticLayer, this.badge);
 
-    this.paramsBar = doc.createElement("div");
-    this.paramsBar.className = "fastviz-params";
+    this.paramsBar = this.root.createEl("div", { cls: "fastviz-params" });
     this.paramsBar.hidden = true;
-
-    this.root.append(header, this.stage, this.paramsBar);
-    host.replaceChildren(this.root);
 
     const params = options.params ?? [];
     const paramPresets = options.paramPresets ?? [];
@@ -531,38 +520,37 @@ export class SandboxView {
   }
 
   private renderStatic(): void {
-    const doc = this.staticLayer.ownerDocument;
     this.staticLayer.replaceChildren();
     this.staticLayer.removeAttribute("tabindex");
 
     const snapshot = this.options.model.snapshotUrl;
     if (snapshot !== null) {
-      const trigger = doc.createElement("button");
-      trigger.type = "button";
-      trigger.className = "fastviz-sandbox-snapshot-btn";
-      trigger.setAttribute("aria-label", `${this.options.title}，点击恢复交互式演示`);
-      const image = doc.createElement("img");
-      image.className = "fastviz-sandbox-snapshot";
+      const trigger = this.staticLayer.createEl("button", {
+        cls: "fastviz-sandbox-snapshot-btn",
+        attr: {
+          type: "button",
+          "aria-label": `${this.options.title}，点击恢复交互式演示`,
+        },
+      });
+      const image = trigger.createEl("img", { cls: "fastviz-sandbox-snapshot" });
       image.src = snapshot;
       image.alt = this.options.title;
-      const pill = doc.createElement("span");
-      pill.className = "fastviz-sandbox-resume-pill";
-      pill.textContent = "▶ 点击继续交互";
-      trigger.append(image, pill);
-      this.staticLayer.append(trigger);
+      trigger.createEl("span", {
+        cls: "fastviz-sandbox-resume-pill",
+        text: "▶ 点击继续交互",
+      });
       return;
     }
 
-    const button = doc.createElement("button");
-    button.type = "button";
-    button.className = "fastviz-sandbox-placeholder";
-    button.setAttribute("aria-label", `${this.options.title}，点击加载交互式演示`);
-    const heading = doc.createElement("strong");
-    heading.textContent = this.options.title;
-    const sub = doc.createElement("span");
-    sub.textContent = "交互式 HTML 演示（点击加载）";
-    button.append(heading, sub);
-    this.staticLayer.append(button);
+    const button = this.staticLayer.createEl("button", {
+      cls: "fastviz-sandbox-placeholder",
+      attr: {
+        type: "button",
+        "aria-label": `${this.options.title}，点击加载交互式演示`,
+      },
+    });
+    button.createEl("strong", { text: this.options.title });
+    button.createEl("span", { text: "交互式 HTML 演示（点击加载）" });
   }
 
   private syncBadge(): void {

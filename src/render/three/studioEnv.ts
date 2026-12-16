@@ -131,13 +131,13 @@ export function createStudioEnvironment(
  */
 export function createStageBackdropTexture(
   THREE: ThreeNamespace,
-  doc: Document,
+  _doc: Document,
   theme: ThemeInfo,
   finish: Plot3DFinish,
   diagnostics?: Diagnostics,
 ): ManagedTexture {
   const size = 256;
-  const canvas = doc.createElement("canvas");
+  const canvas = createEl("canvas");
   canvas.width = size;
   canvas.height = size;
   const ctx = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;

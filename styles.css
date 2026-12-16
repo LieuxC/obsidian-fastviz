@@ -1210,6 +1210,7 @@
 }
 
 .fastviz-pipeline-time-slider {
+  --fv-progress: 0%;
   flex: 1 1 10rem;
   min-width: 7rem;
 }
@@ -1242,53 +1243,6 @@
   font-size: 0.82rem;
   line-height: 1.5;
   margin-top: 0.2rem;
-}
-
-/* Settings Tab — Collapsible Advanced Section */
-.fastviz-settings-advanced {
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 10px;
-  margin: 0.9rem 0 1.1rem;
-  overflow: hidden;
-}
-
-.fastviz-settings-advanced > summary {
-  color: var(--text-normal);
-  cursor: pointer;
-  font-size: 0.92rem;
-  font-weight: 600;
-  list-style: none;
-  padding: 0.72rem 0.95rem;
-  user-select: none;
-}
-
-.fastviz-settings-advanced > summary::-webkit-details-marker {
-  display: none;
-}
-
-.fastviz-settings-advanced > summary::before {
-  content: "▸";
-  display: inline-block;
-  margin-right: 0.45rem;
-  opacity: 0.65;
-  transition: transform 140ms ease;
-}
-
-.fastviz-settings-advanced[open] > summary::before {
-  transform: rotate(90deg);
-}
-
-.fastviz-settings-advanced > summary:hover {
-  background: var(--background-modifier-hover);
-}
-
-.fastviz-settings-advanced-body {
-  border-top: 1px solid var(--background-modifier-border);
-  padding: 0.2rem 0.95rem 0.5rem;
-}
-
-.fastviz-settings-advanced-body .setting-item:first-child {
-  border-top: 0;
 }
 
 @media print {
