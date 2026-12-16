@@ -22,6 +22,17 @@ function fraction(value: number, range: Range): number {
   return span > 0 ? (value - range.min) / span : 0.5;
 }
 
+function blendOpaqueLineColor(
+  THREE: ThreeNamespace,
+  fgColor: string,
+  bgColor: string,
+  alpha: number,
+): import("three").Color {
+  const fg = new THREE.Color(fgColor);
+  const bg = new THREE.Color(bgColor);
+  return bg.lerp(fg, alpha);
+}
+
 export function createAxes3D(
   THREE: ThreeNamespace,
   bounds: Bounds3D,
@@ -78,21 +89,21 @@ export function createAxes3D(
 
   const primaryGeometry = new THREE.BufferGeometry().setFromPoints(primaryEdges);
   const primaryMaterial = new THREE.LineBasicMaterial({
-    color: theme.mutedColor,
-    transparent: true,
-    opacity: theme.mode === "dark" ? 0.72 : 0.68,
+    color: blendOpaqueLineColor(THREE, theme.mutedColor, theme.backgroundColor, theme.mode === "dark" ? 0.72 : 0.68),
+    transparent: false,
   });
   const primaryLines = new THREE.LineSegments(primaryGeometry, primaryMaterial);
+  primaryLines.renderOrder = 1;
   object.add(primaryLines);
   diagnostics.inc("geometries");
 
   const secondaryGeometry = new THREE.BufferGeometry().setFromPoints(secondaryEdges);
   const secondaryMaterial = new THREE.LineBasicMaterial({
-    color: theme.gridColor,
-    transparent: true,
-    opacity: theme.mode === "dark" ? 0.42 : 0.58,
+    color: blendOpaqueLineColor(THREE, theme.gridColor, theme.backgroundColor, theme.mode === "dark" ? 0.48 : 0.64),
+    transparent: false,
   });
   const secondaryLines = new THREE.LineSegments(secondaryGeometry, secondaryMaterial);
+  secondaryLines.renderOrder = 1;
   object.add(secondaryLines);
   diagnostics.inc("geometries");
 
@@ -158,10 +169,12 @@ export function createAxes3D(
   const updateTheme = (nextTheme: ThemeInfo): void => {
     if (disposed) return;
     clearLabels();
-    primaryMaterial.color.set(nextTheme.mutedColor);
-    primaryMaterial.opacity = nextTheme.mode === "dark" ? 0.72 : 0.68;
-    secondaryMaterial.color.set(nextTheme.gridColor);
-    secondaryMaterial.opacity = nextTheme.mode === "dark" ? 0.42 : 0.58;
+    primaryMaterial.color.copy(
+      blendOpaqueLineColor(THREE, nextTheme.mutedColor, nextTheme.backgroundColor, nextTheme.mode === "dark" ? 0.72 : 0.68),
+    );
+    secondaryMaterial.color.copy(
+      blendOpaqueLineColor(THREE, nextTheme.gridColor, nextTheme.backgroundColor, nextTheme.mode === "dark" ? 0.48 : 0.64),
+    );
     try {
       for (const tick of xTicks.ticks) {
         const label = formatTick(tick, xTicks.step);

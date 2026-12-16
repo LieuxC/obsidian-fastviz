@@ -22,8 +22,14 @@ import { loadThree, type ThreeModules } from "./loadThree";
 import {
   createFloorProjectionMaterial,
   createSurfaceMaterial,
+  isPhysicalTransmissiveFinish,
   type ManagedMaterial,
 } from "./materials3d";
+import {
+  createStageBackdropTexture,
+  createStudioEnvironment,
+  type ManagedTexture,
+} from "./studioEnv";
 import {
   buildCurve3DGeometry,
   buildFloorProjectionGeometry,
@@ -188,6 +194,8 @@ export class Plot3DController {
   private controls: OrbitControls | null = null;
   private controlsChangeCleanup: (() => void) | null = null;
   private axes: Axes3D | null = null;
+  private studioEnv: { mode: ThemeInfo["mode"]; managed: ManagedTexture } | null = null;
+  private stageBackdrop: { mode: ThemeInfo["mode"]; bg: string; finish: Plot3DFinish; managed: ManagedTexture } | null = null;
   private canvas: HTMLCanvasElement | null = null;
   private surfaceEntries: SurfaceRuntimeEntry[] = [];
   private curveEntries: CurveRuntimeEntry[] = [];
@@ -857,6 +865,7 @@ export class Plot3DController {
     scene.add(this.axes.object);
 
     this.buildSceneObjects();
+    this.syncRenderEnvironment();
 
     const controls = new OrbitControlsCtor(camera, canvas);
     this.controls = controls;
@@ -893,7 +902,7 @@ export class Plot3DController {
       const visual = resolveSurfaceAppearance(spec, index, preset);
       const effectiveWire = spec.surfaces[index]?.wireframe ?? this.options.model.wireframe;
       const solidRgb = visual.useColormap ? null : visual.solidRgb;
-      const isSheer = finish === "glass" || finish === "holo";
+      const isSheer = finish === "holo";
       const isTranslucent = isSheer || visual.opacity < 0.995;
 
       const solidGeometry = buildSurfaceGeometry(THREE, surface, box, zRange, colormap, diagnostics, solidRgb);
@@ -950,9 +959,9 @@ export class Plot3DController {
       let floorMesh: import("three").Mesh | null = null;
       if (floorProjection && shouldProjectSurfaceToFloor(surface, index, visual.useColormap, zRange)) {
         floorGeometry = buildFloorProjectionGeometry(THREE, surface, box, zRange, colormap, diagnostics, solidRgb);
-        floorMaterialManaged = createFloorProjectionMaterial(THREE, preset, theme);
+        floorMaterialManaged = createFloorProjectionMaterial(THREE, preset, theme, finish);
         floorMesh = new THREE.Mesh(floorGeometry, floorMaterialManaged.material);
-        floorMesh.renderOrder = 1;
+        floorMesh.renderOrder = isPhysicalTransmissiveFinish(finish) ? 0 : 1;
         scene.add(floorMesh);
       }
 
@@ -1298,7 +1307,9 @@ export class Plot3DController {
     const doc = this.options.elements.stage.ownerDocument;
     const box = makeBoxTransform(this.ranges);
     const zRange = zRangeForModel(this.options.model);
-    const isSheer = finish === "glass" || finish === "holo";
+    const isSheer = finish === "holo";
+
+    this.syncRenderEnvironment();
 
     this.surfaceEntries.forEach((entry, index) => {
       const visual = resolveSurfaceAppearance(spec, index, preset);
@@ -1340,15 +1351,16 @@ export class Plot3DController {
         const solidRgb = visual.useColormap ? null : visual.solidRgb;
         if (entry.floorMesh === null) {
           entry.floorGeometry = buildFloorProjectionGeometry(THREE, surface, box, zRange, colormap, diagnostics, solidRgb);
-          entry.floorMaterialManaged = createFloorProjectionMaterial(THREE, preset, theme);
+          entry.floorMaterialManaged = createFloorProjectionMaterial(THREE, preset, theme, finish);
           entry.floorMesh = new THREE.Mesh(entry.floorGeometry, entry.floorMaterialManaged.material);
-          entry.floorMesh.renderOrder = 1;
+          entry.floorMesh.renderOrder = isPhysicalTransmissiveFinish(finish) ? 0 : 1;
           scene.add(entry.floorMesh);
         } else {
-          const nextFloorMat = createFloorProjectionMaterial(THREE, preset, theme);
+          const nextFloorMat = createFloorProjectionMaterial(THREE, preset, theme, finish);
           const prevFloorMat = entry.floorMaterialManaged;
           entry.floorMaterialManaged = nextFloorMat;
           entry.floorMesh.material = nextFloorMat.material;
+          entry.floorMesh.renderOrder = isPhysicalTransmissiveFinish(finish) ? 0 : 1;
           if (prevFloorMat !== null) {
             this.runCleanup(() => prevFloorMat.dispose(diagnostics), "3D floor material disposal failed");
           }
@@ -1648,6 +1660,81 @@ export class Plot3DController {
     this.pointEntries = [];
   }
 
+  private syncRenderEnvironment(): void {
+    const THREE = this.THREE;
+    const renderer = this.renderer;
+    const scene = this.scene;
+    if (THREE === null || renderer === null || scene === null) return;
+
+    const finish = this.activeFinish();
+    const theme = this.options.services.theme.current;
+    const diagnostics = this.options.services.diagnostics;
+    const doc = this.options.elements.stage.ownerDocument;
+
+    if (isPhysicalTransmissiveFinish(finish)) {
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = theme.mode === "dark" ? 1.16 : 1.04;
+      renderer.transmissionResolutionScale = renderer.getPixelRatio() > 1.5 ? 0.75 : 1.0;
+
+      if (this.studioEnv === null || this.studioEnv.mode !== theme.mode) {
+        if (this.studioEnv !== null) {
+          const prevEnv = this.studioEnv.managed;
+          this.runCleanup(() => prevEnv.dispose(diagnostics), "3D studio env disposal failed");
+          this.studioEnv = null;
+        }
+        this.studioEnv = {
+          mode: theme.mode,
+          managed: createStudioEnvironment(THREE, renderer, theme, diagnostics),
+        };
+      }
+
+      if (
+        this.stageBackdrop === null
+        || this.stageBackdrop.mode !== theme.mode
+        || this.stageBackdrop.bg !== theme.backgroundColor
+        || this.stageBackdrop.finish !== finish
+      ) {
+        if (this.stageBackdrop !== null) {
+          const prevBg = this.stageBackdrop.managed;
+          this.runCleanup(() => prevBg.dispose(diagnostics), "3D stage backdrop disposal failed");
+          this.stageBackdrop = null;
+        }
+        this.stageBackdrop = {
+          mode: theme.mode,
+          bg: theme.backgroundColor,
+          finish,
+          managed: createStageBackdropTexture(THREE, doc, theme, finish, diagnostics),
+        };
+      }
+
+      scene.environment = this.studioEnv.managed.texture;
+      scene.background = this.stageBackdrop.managed.texture;
+    } else {
+      renderer.toneMapping = THREE.NoToneMapping;
+      renderer.toneMappingExposure = 1.0;
+      scene.environment = null;
+      scene.background = null;
+    }
+  }
+
+  private disposeRenderEnvironment(): void {
+    const diagnostics = this.options.services.diagnostics;
+    if (this.scene !== null) {
+      this.scene.environment = null;
+      this.scene.background = null;
+    }
+    if (this.studioEnv !== null) {
+      const prevEnv = this.studioEnv.managed;
+      this.runCleanup(() => prevEnv.dispose(diagnostics), "3D studio env disposal failed");
+      this.studioEnv = null;
+    }
+    if (this.stageBackdrop !== null) {
+      const prevBg = this.stageBackdrop.managed;
+      this.runCleanup(() => prevBg.dispose(diagnostics), "3D stage backdrop disposal failed");
+      this.stageBackdrop = null;
+    }
+  }
+
   private disposeSceneContent(): void {
     const diagnostics = this.options.services.diagnostics;
     for (const entry of this.surfaceEntries) {
@@ -1753,6 +1840,7 @@ export class Plot3DController {
     }
     if (this.axes !== null) this.runCleanup(() => this.axes?.dispose(), "3D axes disposal failed");
     this.axes = null;
+    this.disposeRenderEnvironment();
     this.disposeSceneContent();
     if (this.renderer !== null) this.runCleanup(() => this.renderer?.dispose(), "WebGL renderer disposal failed");
     if (this.renderer !== null) {

@@ -333,7 +333,10 @@ export function parseSandboxConfig(
     invalid("title 必须是 200 字符以内的文本。");
   }
   const src = raw.src.trim().replace(/\\/g, "/");
-  if (src.startsWith("/") || src.split("/").some((part) => part === "..")) {
+  const normalizedSrc = src.startsWith("./") ? src.slice(2) : src;
+  const parts = normalizedSrc.split("/");
+  if (src.startsWith("/") || /^[a-zA-Z]:/.test(src) || src.includes("\0")
+    || parts.some((part) => part === ".." || part === "." || part === "")) {
     invalid("src 必须是 Vault 内的相对路径。");
   }
   if (!/\.html?$/i.test(src)) invalid("src 文件必须使用 .html 或 .htm 扩展名。");

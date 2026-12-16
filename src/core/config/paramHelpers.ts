@@ -121,7 +121,11 @@ export function parseNumericParamsAndPresets(
   }
 
   const params: ParamSpec[] = entries.map(([name, raw]) => {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || name === "presets") {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)
+      || name === "presets"
+      || name === "__proto__"
+      || name === "constructor"
+      || name === "prototype") {
       invalid(`参数名“${name}”不是合法标识符。`);
     }
     if (reservedBuiltins.includes(name)

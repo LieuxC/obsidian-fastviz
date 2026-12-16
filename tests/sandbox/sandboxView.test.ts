@@ -203,4 +203,48 @@ describe("SandboxView", () => {
 
     view.dispose();
   });
+
+  it("activates immediately in printMode, resizes synchronously, settles for PDF export, and disposes cleanly", async () => {
+    const { doc, host } = createMockDom();
+    const env = createMockServices({ autoActivate: false, maxLiveSandboxes: 0 });
+    const model = createModel({ height: 300 });
+
+    const view = new SandboxView({
+      host,
+      model,
+      title: "PDF Embedded HTML",
+      autoHeight: true,
+      printMode: true,
+      services: env.services,
+    });
+
+    const rootEl = view.root as unknown as MockElement;
+    expect(view.currentState).toBe("LOADED");
+    expect(rootEl.classList.contains("is-loaded")).toBe(true);
+    expect(env.diagnostics.snapshot().liveSandboxes).toBe(0);
+
+    const iframe = (view.stage as unknown as MockElement).findAll((el) => el.tagName === "iframe")[0]!;
+    expect(iframe).toBeDefined();
+
+    // Auto-height updates synchronously in printMode without waiting for rAF scheduler
+    doc.defaultView.dispatchMessage({ type: "fastviz:resize", height: 540 }, iframe.contentWindow);
+    expect(model.height).toBe(540);
+    expect((view.stage as unknown as MockElement).style.height).toBe("540px");
+
+    let readyResolved = false;
+    const readyPromise = view.waitUntilReady(1500).then(() => { readyResolved = true; });
+    iframe.dispatchEvent({ type: "load" });
+    expect(readyResolved).toBe(false);
+    await vi.advanceTimersByTimeAsync(220);
+    await readyPromise;
+    expect(readyResolved).toBe(true);
+
+    view.dispose();
+    expect(env.diagnostics.snapshot()).toMatchObject({
+      listeners: 0,
+      timers: 0,
+      observers: 0,
+      liveSandboxes: 0,
+    });
+  });
 });

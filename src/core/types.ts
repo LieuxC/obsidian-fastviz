@@ -45,7 +45,7 @@ export interface ReadoutValue {
 export const PLOT_STYLES = ["fresh", "ocean", "sunset", "academic", "monochrome"] as const;
 export type PlotStyle = (typeof PLOT_STYLES)[number];
 
-export const PLOT3D_FINISHES = ["standard", "glass", "clay", "editorial", "holo"] as const;
+export const PLOT3D_FINISHES = ["standard", "glass", "jelly", "clay", "editorial", "holo"] as const;
 export type Plot3DFinish = (typeof PLOT3D_FINISHES)[number];
 
 export const COLORMAPS = ["fresh", "ocean", "sunset", "viridis", "coolwarm", "plasma", "ink"] as const;

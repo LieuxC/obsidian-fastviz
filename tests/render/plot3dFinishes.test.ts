@@ -12,7 +12,9 @@ import {
   colorToSrgbVec3,
   createFloorProjectionMaterial,
   createSurfaceMaterial,
+  isPhysicalTransmissiveFinish,
 } from "../../src/render/three/materials3d";
+import { createStageBackdropTexture } from "../../src/render/three/studioEnv";
 import {
   buildFloorProjectionGeometry,
   buildSurfaceBorderGeometry,
@@ -117,6 +119,8 @@ describe("3D finishes, contours, floorProjection, and appearance popover", () =>
     expect(() => parsePlot3D("z: x\nfinish: neon", () => ({ z: "x", finish: "neon" }))).toThrow(/finish/);
     expect(() => parsePlot3D("z: x\ncontours: yes", () => ({ z: "x", contours: "yes" }))).toThrow(/contours/);
     expect(() => parsePlot3D("z: x\nfloorProjection: 1", () => ({ z: "x", floorProjection: 1 }))).toThrow(/floorProjection/);
+    expect(() => parsePlot3D("z: x", () => ({ z: "x", params: { constructor: [0, 1, 0.5] } }))).toThrow(/合法标识符/);
+    expect(() => parsePlot3D("z: x", () => ({ z: "x", params: { prototype: [0, 1, 0.5] } }))).toThrow(/合法标识符/);
   });
 
   it("builds surface & floor projection geometries with aHeight and disposes all finish materials cleanly", () => {
@@ -157,12 +161,94 @@ describe("3D finishes, contours, floorProjection, and appearance popover", () =>
     }
 
     const floorMat = createFloorProjectionMaterial(THREE, preset, DARK_THEME);
+    expect((floorMat.material as THREE.ShaderMaterial).uniforms.uCaustic?.value).toBe(0);
+    expect(floorMat.material.transparent).toBe(true);
     floorMat.dispose(diagnostics);
+
+    const jellyFloorMat = createFloorProjectionMaterial(THREE, preset, DARK_THEME, "jelly");
+    expect((jellyFloorMat.material as THREE.ShaderMaterial).uniforms.uCaustic?.value).toBe(1);
+    expect((jellyFloorMat.material as THREE.ShaderMaterial).uniforms.uBgColor?.value).toBeDefined();
+    expect(jellyFloorMat.material.transparent).toBe(false);
+    expect(jellyFloorMat.material.depthWrite).toBe(false);
+    jellyFloorMat.dispose(diagnostics);
+
+    const backdrop = createStageBackdropTexture(THREE, doc as unknown as Document, DARK_THEME, "jelly", diagnostics);
+    expect(backdrop.texture).toBeDefined();
+    backdrop.dispose(diagnostics);
 
     disposeSurfaceGeometry(solidGeo, diagnostics);
     disposeSurfaceGeometry(floorGeo, diagnostics);
 
     expect(diagnostics.snapshot().geometries).toBe(0);
+    expect(diagnostics.snapshot().textures).toBe(0);
+  });
+
+  it("uses MeshPhysicalMaterial with real transmission, dispersion, and dual-layer clearcoat for glass and jelly", () => {
+    const diagnostics = new Diagnostics();
+    const { doc } = createMockDom();
+    const preset = getPlotStylePreset("sunset", DARK_THEME);
+
+    expect(isPhysicalTransmissiveFinish("glass")).toBe(true);
+    expect(isPhysicalTransmissiveFinish("jelly")).toBe(true);
+    expect(isPhysicalTransmissiveFinish("clay")).toBe(false);
+
+    const glassManaged = createSurfaceMaterial(THREE, {
+      finish: "glass",
+      contours: true,
+      opacity: 1,
+      isPrimary: true,
+      surfaceIndex: 0,
+      preset,
+      theme: LIGHT_THEME,
+      doc: doc as unknown as Document,
+      diagnostics,
+    });
+    const glassMat = glassManaged.material as THREE.MeshPhysicalMaterial;
+    expect(glassMat).toBeInstanceOf(THREE.MeshPhysicalMaterial);
+    expect(glassMat.transmission).toBeGreaterThan(0.9);
+    expect(glassMat.ior).toBeCloseTo(1.52, 2);
+    expect(glassMat.roughness).toBeLessThan(0.06);
+    expect(glassMat.dispersion).toBeGreaterThan(1.5);
+    expect(glassMat.transparent).toBe(false);
+    expect(glassMat.depthWrite).toBe(true);
+    expect(glassMat.customProgramCacheKey()).toBe("fastviz-pbr-glass-1-l");
+
+    const jellyManaged = createSurfaceMaterial(THREE, {
+      finish: "jelly",
+      contours: false,
+      opacity: 1,
+      isPrimary: true,
+      surfaceIndex: 0,
+      preset,
+      theme: DARK_THEME,
+      doc: doc as unknown as Document,
+      diagnostics,
+    });
+    const jellyMat = jellyManaged.material as THREE.MeshPhysicalMaterial;
+    expect(jellyMat).toBeInstanceOf(THREE.MeshPhysicalMaterial);
+    expect(jellyMat.transmission).toBeGreaterThan(0.85);
+    expect(jellyMat.ior).toBeCloseTo(1.36, 2);
+    expect(jellyMat.roughness).toBeGreaterThan(0.18);
+    expect(jellyMat.clearcoat).toBe(1);
+    expect(jellyMat.clearcoatRoughness).toBeLessThan(0.06);
+    expect(jellyMat.customProgramCacheKey()).toBe("fastviz-pbr-jelly-0-d");
+
+    // Verify onBeforeCompile shader hook transforms all expected Three.js include chunks cleanly
+    const mockShader = {
+      uniforms: {} as Record<string, { value: unknown }>,
+      vertexShader: "#include <common>\nvoid main() {\n#include <begin_vertex>\n}",
+      fragmentShader: "#include <common>\nvoid main() {\n#include <color_fragment>\n#include <transmission_fragment>\n#include <opaque_fragment>\n}",
+    };
+    jellyMat.onBeforeCompile(mockShader as unknown as THREE.WebGLProgramParametersWithUniforms, {} as THREE.WebGLRenderer);
+    expect(mockShader.uniforms.uFvContours?.value).toBe(0);
+    expect(mockShader.uniforms.uFvIsDark?.value).toBe(1);
+    expect(mockShader.vertexShader).toContain("vFvHeight = aHeight;");
+    expect(mockShader.fragmentShader).toContain("fvLinearColor = pow(clamp(vColor.rgb");
+    expect(mockShader.fragmentShader).toContain("getIBLVolumeRefraction");
+    expect(mockShader.fragmentShader).toContain("fvBackSSS");
+
+    glassManaged.dispose(diagnostics);
+    jellyManaged.dispose(diagnostics);
     expect(diagnostics.snapshot().textures).toBe(0);
   });
 
@@ -252,33 +338,35 @@ describe("3D finishes, contours, floorProjection, and appearance popover", () =>
     }
   });
 
-  it("paints all 5 finishes with contours and floorProjection in Canvas 2D static fallback", () => {
+  it("paints all finishes with contours and floorProjection in Canvas 2D static fallback", () => {
     const compiled = parsePlot3D("z: sin(x) * cos(y)", () => ({ z: "sin(x) * cos(y)" }));
     const data = samplePlot3D(compiled, [], 14, null);
     const zRange = data[0]!.zRange;
 
     for (const finish of PLOT3D_FINISHES) {
-      const fake = makeFakeCanvasCtx();
-      paintSurfaces(
-        fake.ctx,
-        640,
-        400,
-        data,
-        zRange,
-        { yaw: -45, pitch: 30, distance: 2.6 },
-        finish === "holo" ? DARK_THEME : LIGHT_THEME,
-        "fresh",
-        false,
-        "fresh",
-        {
-          spec: compiled.spec,
-          finish,
-          contours: true,
-          floorProjection: true,
-        },
-      );
-      expect(fake.fillCalls).toBeGreaterThan(20);
-      expect(fake.strokeCalls).toBeGreaterThan(20);
+      for (const theme of [LIGHT_THEME, DARK_THEME]) {
+        const fake = makeFakeCanvasCtx();
+        paintSurfaces(
+          fake.ctx,
+          640,
+          400,
+          data,
+          zRange,
+          { yaw: -45, pitch: 30, distance: 2.6 },
+          theme,
+          "fresh",
+          false,
+          "fresh",
+          {
+            spec: compiled.spec,
+            finish,
+            contours: true,
+            floorProjection: true,
+          },
+        );
+        expect(fake.fillCalls).toBeGreaterThan(20);
+        expect(fake.strokeCalls).toBeGreaterThan(20);
+      }
     }
   });
 
@@ -356,7 +444,9 @@ describe("3D finishes, contours, floorProjection, and appearance popover", () =>
 
     const glassChip = popover.findAll((el: MockElement) => el.getAttribute("aria-label") === "3D 质感：液态玻璃")[0]!;
     glassChip.dispatchEvent({ type: "click" } as unknown as Event);
-    expect(changes.finishes).toEqual(["glass"]);
+    const jellyChip = popover.findAll((el: MockElement) => el.getAttribute("aria-label") === "3D 质感：凝脂果冻")[0]!;
+    jellyChip.dispatchEvent({ type: "click" } as unknown as Event);
+    expect(changes.finishes).toEqual(["glass", "jelly"]);
 
     const contoursChip = popover.findAll((el: MockElement) => el.getAttribute("aria-label") === "切换曲面等高线显示")[0]!;
     contoursChip.dispatchEvent({ type: "click" } as unknown as Event);

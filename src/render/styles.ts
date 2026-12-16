@@ -49,6 +49,7 @@ export const PLOT_STYLE_SWATCHES: Readonly<Record<PlotStyle, string>> = {
 export const PLOT3D_FINISH_LABELS: Readonly<Record<Plot3DFinish, string>> = {
   standard: "标准",
   glass: "液态玻璃",
+  jelly: "凝脂果冻",
   clay: "雕塑陶瓷",
   editorial: "科学插画",
   holo: "全息微光",
@@ -56,7 +57,8 @@ export const PLOT3D_FINISH_LABELS: Readonly<Record<Plot3DFinish, string>> = {
 
 export const PLOT3D_FINISH_DESCRIPTIONS: Readonly<Record<Plot3DFinish, string>> = {
   standard: "经典 Phong 光照与柔和高光",
-  glass: "菲涅尔边缘通透高光与轻薄膜色散",
+  glass: "零漫反射光学玻璃，摄影棚灯带反射与折射棱镜色散",
+  jelly: "次表面透光凝胶，厚度加深显色与湿润水膜双高光",
   clay: "工作室 MatCap 哑光陶瓷与温润石膏质感",
   editorial: "Gooch 冷暖色调与轮廓墨线，永不发黑",
   holo: "深邃半透基底与边缘微光等高环",

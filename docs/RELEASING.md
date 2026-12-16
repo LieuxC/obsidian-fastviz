@@ -1,21 +1,56 @@
 # Releasing FastViz
 
-FastViz uses the Obsidian plugin release assets `main.js`, `manifest.json`, and `styles.css`. The release workflow builds `main.js` from source and creates a draft GitHub release when a tag is pushed.
+FastViz follows the standard Obsidian plugin release format (`main.js`, `manifest.json`, and `styles.css` attached to a GitHub Release whose tag matches `manifest.json`'s `version` with **no `v` prefix**).
 
-## Prepare a release
+Once published on GitHub, updates are delivered automatically to users via:
+- **BRAT** (Beta Reviewers Auto-update Tester) — immediately after the repository is public and at least one non-draft Release is published.
+- **Obsidian Community Plugins** — natively via **Settings → Community plugins → Check for updates** once submitted to `obsidianmd/obsidian-releases`.
 
-1. Update `version` in `manifest.json` and `package.json` to the same `x.y.z` value.
-2. Add that version and the minimum supported Obsidian version to `versions.json`.
-3. Add a matching section to `CHANGELOG.md`.
-4. Run `npm run build` and `npm run lint`.
-5. Commit the changes, then create and push an annotated tag matching the manifest version. For example:
+## Publish a new version
+
+1. Bump versions across `package.json`, `package-lock.json`, `manifest.json`, and `versions.json` in one step:
 
    ```sh
-   git tag -a 0.1.0 -m "0.1.0"
-   git push origin 0.1.0
+   npm run version:bump -- patch      # or minor / major / 0.2.0 / 0.2.0-beta.1
    ```
 
-6. Review the draft release and publish it when the release is ready.
+2. Add a matching `## <version>` section to `CHANGELOG.md` (the release workflow automatically extracts this section as the GitHub Release notes).
+3. Verify locally:
 
-The release workflow requires GitHub Actions to have read and write access to repository contents. Add a `LICENSE` selected by the project owner before making this repository public or submitting it to the Obsidian Community directory.
+   ```sh
+   npm test && npm run lint && npm run build
+   ```
 
+4. Commit and push an annotated tag matching `manifest.json`'s `version` (never prefix with `v`):
+
+   ```sh
+   git add package.json package-lock.json manifest.json versions.json CHANGELOG.md
+   git commit -m "chore(release): 0.1.1"
+   git tag -a 0.1.1 -m "0.1.1"
+   git push origin main --follow-tags
+   ```
+
+5. GitHub Actions (`.github/workflows/release.yml`) automatically verifies version consistency, runs `npm test`, `npm run lint`, and `npm run build`, and publishes the GitHub Release with `main.js`, `manifest.json`, and `styles.css`.
+   - Stable tags (`x.y.z`) publish directly so BRAT and Obsidian Community Plugins detect the update immediately.
+   - Prerelease tags containing `-` (e.g., `0.2.0-beta.1`) are marked as GitHub Pre-releases automatically.
+
+> Requires repository Settings → Actions → General → Workflow permissions to allow **Read and write permissions** (already requested via `permissions: contents: write` in `release.yml`).
+
+## Submit to the Obsidian Community Plugin Directory
+
+Before opening a PR to [`obsidianmd/obsidian-releases`](https://github.com/obsidianmd/obsidian-releases):
+
+1. Add a `LICENSE` file (e.g., MIT) at the repository root and make the repository public.
+2. Publish at least one non-draft GitHub Release using the workflow above (confirm `main.js`, `manifest.json`, and `styles.css` are attached to the release).
+3. Double-check `manifest.json` against the [Obsidian plugin guidelines](https://docs.obsidian.md/Plugins/Releasing/Plugin+guidelines) (optional: add `"authorUrl": "https://github.com/LieuxC"`).
+4. Fork `obsidianmd/obsidian-releases`, append the entry below to the end of `community-plugins.json`, and open a Pull Request:
+
+   ```json
+   {
+     "id": "fastviz",
+     "name": "FastViz",
+     "author": "LieuxC",
+     "description": "Interactive 2D/3D math plots, sandboxed HTML demos, and pipeline schedules.",
+     "repo": "LieuxC/obsidian-fastviz"
+   }
+   ```

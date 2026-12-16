@@ -1,5 +1,6 @@
 import { parseYaml, type Plugin } from "obsidian";
 import type { Services } from "../src/main";
+import { isPrintContext } from "../src/render/ui/printContext";
 import { Plot2DChild } from "./plot2dChild";
 import { PlotChild } from "./plotChild";
 import { SandboxChild } from "./sandboxChild";
@@ -26,14 +27,18 @@ export function registerProcessors(plugin: Plugin, services: Services): void {
       services,
     }));
   });
-  plugin.registerMarkdownCodeBlockProcessor("fastviz-html", (source, element, context) => {
-    context.addChild(new SandboxChild(element, {
+  plugin.registerMarkdownCodeBlockProcessor("fastviz-html", async (source, element, context) => {
+    const child = new SandboxChild(element, {
       source,
       sourcePath: context.sourcePath,
       app: plugin.app,
       parseYaml,
       services,
-    }));
+    });
+    context.addChild(child);
+    if (isPrintContext(element)) {
+      await child.waitForPrintReady();
+    }
   });
   plugin.registerMarkdownCodeBlockProcessor("fastviz", (source, element, context) => {
     context.addChild(new TemplateChild(element, {

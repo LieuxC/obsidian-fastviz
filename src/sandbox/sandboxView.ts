@@ -24,6 +24,8 @@ export interface SandboxViewOptions {
   paramPresets?: SandboxParamPresetSpec[];
   style?: PlotStyle | null;
   ui?: boolean;
+  printMode?: boolean;
+  themeOverride?: ThemeInfo;
   services: Services;
 }
 
@@ -66,6 +68,11 @@ export class SandboxView {
   private pendingSnapshot: { id: number; resolve: (url: string | null) => void; timer: number } | null = null;
   private pendingHeight: number | null = null;
   private removeMessageListener: (() => void) | null = null;
+  private printReadyPromise: Promise<void> | null = null;
+  private resolvePrintReady: (() => void) | null = null;
+  private printSettleTimer: number | null = null;
+  private printTimeoutTimer: number | null = null;
+  private printSettled = false;
 
   constructor(private readonly options: SandboxViewOptions) {
     const { host, model, services } = options;
@@ -134,6 +141,12 @@ export class SandboxView {
     this.renderStatic();
     this.syncBadge();
 
+    if (options.printMode === true) {
+      this.visible = true;
+      this.activateForPrint();
+      return;
+    }
+
     const unobserve = services.visibility.observe(this.stage, (visible) => this.handleVisibility(visible));
     this.resources.add(unobserve);
     this.resources.add(services.theme.subscribe((theme) => this.sendTheme(theme)));
@@ -148,6 +161,22 @@ export class SandboxView {
 
   get currentState(): SandboxState {
     return this.state;
+  }
+
+  waitUntilReady(timeoutMs = 1500): Promise<void> {
+    if (this.state === "DISPOSED" || this.printSettled) return Promise.resolve();
+    if (this.printReadyPromise === null) {
+      this.printReadyPromise = new Promise<void>((resolve) => {
+        this.resolvePrintReady = resolve;
+      });
+    }
+    if (this.printTimeoutTimer === null && timeoutMs >= 0) {
+      this.printTimeoutTimer = this.resources.timeout(() => {
+        this.printTimeoutTimer = null;
+        this.completePrintReady();
+      }, timeoutMs);
+    }
+    return this.printReadyPromise;
   }
 
   onRevoke(): void {
@@ -203,6 +232,7 @@ export class SandboxView {
     this.srcdocEpoch += 1;
     this.pendingReactivate = false;
     this.clearHiddenTimer();
+    this.completePrintReady();
     this.state = "DISPOSED";
     this.abortSnapshotWait();
     this.unloadPromise = null;
@@ -282,12 +312,74 @@ export class SandboxView {
       };
       this.stage.append(iframe);
       this.staticLayer.hidden = true;
+      this.root.classList.add("is-loaded");
       this.state = "LOADED";
       this.syncBadge();
     } catch (error) {
       console.warn("[FastViz] sandbox activation failed", error);
       await this.unload(false, false, false);
     }
+  }
+
+  private activateForPrint(): void {
+    if (this.state !== "STATIC" || this.resources.disposed) return;
+    this.printReadyPromise = new Promise<void>((resolve) => {
+      this.resolvePrintReady = resolve;
+    });
+    try {
+      const iframe = createSandboxIframe(
+        this.stage.ownerDocument,
+        this.options.model.srcdoc,
+        this.options.title,
+      );
+      iframe.className = "fastviz-sandbox-frame";
+      this.iframe = iframe;
+      const win = this.stage.ownerDocument.defaultView;
+      if (win === null) throw new Error("沙箱没有所属窗口。");
+      const listener = (event: MessageEvent): void => this.handleMessage(event);
+      win.addEventListener("message", listener);
+      this.options.services.diagnostics.inc("listeners");
+      this.removeMessageListener = () => {
+        win.removeEventListener("message", listener);
+        this.options.services.diagnostics.dec("listeners");
+      };
+      this.resources.listen(iframe, "load", () => this.schedulePrintSettle(220));
+      this.stage.append(iframe);
+      this.staticLayer.hidden = true;
+      this.root.classList.add("is-loaded");
+      this.state = "LOADED";
+      this.syncBadge();
+    } catch (error) {
+      console.warn("[FastViz] sandbox print activation failed", error);
+      this.completePrintReady();
+    }
+  }
+
+  private schedulePrintSettle(delayMs: number): void {
+    if (this.printSettled || this.state === "DISPOSED") return;
+    if (this.printSettleTimer !== null) {
+      this.resources.clearTimeout(this.printSettleTimer);
+    }
+    this.printSettleTimer = this.resources.timeout(() => {
+      this.printSettleTimer = null;
+      this.completePrintReady();
+    }, delayMs);
+  }
+
+  private completePrintReady(): void {
+    if (this.printSettled) return;
+    this.printSettled = true;
+    if (this.printSettleTimer !== null) {
+      this.resources.clearTimeout(this.printSettleTimer);
+      this.printSettleTimer = null;
+    }
+    if (this.printTimeoutTimer !== null) {
+      this.resources.clearTimeout(this.printTimeoutTimer);
+      this.printTimeoutTimer = null;
+    }
+    const resolve = this.resolvePrintReady;
+    this.resolvePrintReady = null;
+    resolve?.();
   }
 
   private handleMessage(event: MessageEvent): void {
@@ -299,13 +391,20 @@ export class SandboxView {
     if (typeof message.type !== "string") return;
 
     if (message.type === "fastviz:ready") {
-      this.sendTheme(this.options.services.theme.current);
+      this.sendTheme(this.options.themeOverride ?? this.options.services.theme.current);
       this.post({ type: "fastviz:params", params: { ...this.options.model.paramValues } });
       if (!this.visible) this.post({ type: "fastviz:suspend" });
+      if (this.options.printMode === true) this.schedulePrintSettle(260);
     } else if (message.type === "fastviz:resize") {
       if (!this.options.autoHeight || typeof message.height !== "number" || !Number.isFinite(message.height)) return;
-      this.pendingHeight = clampHeight(message.height);
-      this.options.services.scheduler.request(this);
+      const clamped = clampHeight(message.height);
+      if (this.options.printMode === true) {
+        this.options.model.height = clamped;
+        this.stage.style.height = `${clamped}px`;
+      } else {
+        this.pendingHeight = clamped;
+        this.options.services.scheduler.request(this);
+      }
     } else if (message.type === "fastviz:snapshot") {
       const pending = this.pendingSnapshot;
       if (pending === null || message.id !== pending.id) return;
@@ -394,6 +493,7 @@ export class SandboxView {
   private finishUnload(iframe: HTMLIFrameElement | null): void {
     this.removeMessageListener?.();
     this.removeMessageListener = null;
+    this.root.classList.remove("is-loaded");
     if (iframe !== null) {
       try { iframe.src = "about:blank"; } catch { /* Ignore navigation errors during release. */ }
       iframe.remove();

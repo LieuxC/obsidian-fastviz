@@ -3,7 +3,8 @@
   "name": "FastViz",
   "version": "0.1.0",
   "minAppVersion": "1.4.0",
-  "description": "Interactive scientific visualization and technical teaching in Obsidian.",
+  "description": "Interactive 2D/3D math plots, sandboxed HTML demos, and pipeline schedules.",
   "author": "LieuxC",
+  "authorUrl": "https://github.com/LieuxC",
   "isDesktopOnly": true
 }

@@ -217,38 +217,103 @@ function shadeQuadByFinish(
   let opacity = baseOpacity;
 
   if (finish === "glass") {
-    const fresnel = Math.pow(1 - lighting.ndotv, 2.45);
-    const iridR = 0.54 + 0.46 * Math.cos(6.28318 * (lighting.ndotv * 0.65 + 0.02));
-    const iridG = 0.54 + 0.46 * Math.cos(6.28318 * (lighting.ndotv * 0.65 + 0.34));
-    const iridB = 0.54 + 0.46 * Math.cos(6.28318 * (lighting.ndotv * 0.65 + 0.67));
-    const tightSpec = Math.min(0.74, Math.pow(Math.min(1, lighting.specular / 0.14), 3.4) * 0.72);
+    const fresnel5 = Math.pow(1 - lighting.ndotv, 5);
+    const fresnel = 0.04 + 0.96 * fresnel5;
+    const rimWall = Math.pow(1 - lighting.ndotv, 3.4);
+    const absR = Math.max(0.08, (1 - baseR) * 1.25 + 0.06);
+    const absG = Math.max(0.05, (1 - baseG) * 1.25 + 0.03);
+    const absB = Math.max(0.04, (1 - baseB) * 1.25 + 0.02);
+    const pathLen = 0.22 + rimWall * 1.65;
+    const trR = Math.exp(-absR * pathLen);
+    const trG = Math.exp(-absG * pathLen);
+    const trB = Math.exp(-absB * pathLen);
+    const specNorm = Math.min(1, lighting.specular / 0.14);
+    const studioBand = Math.min(1, Math.max(0, (specNorm - 0.34) / 0.24));
+    const glint = Math.min(0.94, Math.pow(specNorm, 5.4) * 0.94);
     if (isDark) {
-      const bodyScale = 0.46 + 0.34 * lighting.ndotl;
-      const bR = baseR * bodyScale;
-      const bG = baseG * bodyScale;
-      const bB = baseB * bodyScale;
-      const rimR = baseR * 0.48 + (0.86 * 0.58 + iridR * 0.42) * 0.52;
-      const rimG = baseG * 0.48 + (0.94 * 0.58 + iridG * 0.42) * 0.52;
-      const rimB = baseB * 0.48 + (1.0 * 0.58 + iridB * 0.42) * 0.52;
-      const m = fresnel * 0.72;
-      r = (bR * (1 - m) + rimR * m) * (1 - tightSpec) + 0.98 * tightSpec;
-      g = (bG * (1 - m) + rimG * m) * (1 - tightSpec) + 0.99 * tightSpec;
-      b = (bB * (1 - m) + rimB * m) * (1 - tightSpec) + 1.0 * tightSpec;
-      opacity = Math.min(0.84, Math.max(0.12, baseOpacity * 0.24 + fresnel * 0.50 + tightSpec * 0.32));
+      const bR = trR * 0.72 * 0.78 + baseR * 0.72 * 0.22;
+      const bG = trG * 0.72 * 0.78 + baseG * 0.72 * 0.22;
+      const bB = trB * 0.72 * 0.78 + baseB * 0.72 * 0.22;
+      const rimR = (baseR * 0.78 + 0.12) * 0.40 + 0.88 * 0.60;
+      const rimG = (baseG * 0.78 + 0.12) * 0.40 + 0.96 * 0.60;
+      const rimB = (baseB * 0.78 + 0.12) * 0.40 + 1.0 * 0.60;
+      const m = Math.min(0.88, fresnel * 0.80 + rimWall * 0.36);
+      const refl = Math.min(0.96, studioBand * (0.40 + 0.56 * fresnel) + glint * 0.94);
+      r = (bR * (1 - m) + rimR * m) * (1 - refl) + 0.98 * refl;
+      g = (bG * (1 - m) + rimG * m) * (1 - refl) + 0.99 * refl;
+      b = (bB * (1 - m) + rimB * m) * (1 - refl) + 1.0 * refl;
+      opacity = Math.min(0.92, Math.max(0.06, baseOpacity * 0.10 + rimWall * 0.48 + fresnel * 0.36 + studioBand * 0.38 + glint * 0.48));
     } else {
-      // Light theme: deepened crystalline rim absorption (never blows out to white on bright bowls)
-      const bodyScale = 0.68 + 0.22 * lighting.ndotl;
-      const bR = baseR * bodyScale;
-      const bG = baseG * bodyScale;
-      const bB = baseB * bodyScale;
-      const rimR = baseR * 0.46 * 0.70 + iridR * 0.62 * 0.30;
-      const rimG = baseG * 0.46 * 0.70 + iridG * 0.62 * 0.30;
-      const rimB = baseB * 0.46 * 0.70 + iridB * 0.62 * 0.30;
-      const m = fresnel * 0.74;
-      r = (bR * (1 - m) + rimR * m) * (1 - tightSpec) + tightSpec;
-      g = (bG * (1 - m) + rimG * m) * (1 - tightSpec) + tightSpec;
-      b = (bB * (1 - m) + rimB * m) * (1 - tightSpec) + tightSpec;
-      opacity = Math.min(0.82, Math.max(0.14, baseOpacity * 0.26 + fresnel * 0.46 + tightSpec * 0.30));
+      const bR = trR * 0.84 + baseR * 0.88 * 0.16;
+      const bG = trG * 0.84 + baseG * 0.88 * 0.16;
+      const bB = trB * 0.84 + baseB * 0.88 * 0.16;
+      const rimR = trR * 0.42 * 0.52 + 0.12 * 0.48;
+      const rimG = trG * 0.42 * 0.52 + 0.20 * 0.48;
+      const rimB = trB * 0.42 * 0.52 + 0.32 * 0.48;
+      const m = Math.min(0.80, rimWall * 0.70);
+      const refl = Math.min(0.95, studioBand * (0.34 + 0.60 * fresnel) + glint * 0.90);
+      r = (bR * (1 - m) + rimR * m) * (1 - refl) + 0.99 * refl;
+      g = (bG * (1 - m) + rimG * m) * (1 - refl) + 1.0 * refl;
+      b = (bB * (1 - m) + rimB * m) * (1 - refl) + 1.0 * refl;
+      opacity = Math.min(0.90, Math.max(0.07, baseOpacity * 0.11 + rimWall * 0.54 + fresnel * 0.26 + studioBand * 0.34 + glint * 0.46));
+    }
+  } else if (finish === "jelly") {
+    const safeR = Math.min(0.99, Math.max(0.02, baseR));
+    const safeG = Math.min(0.99, Math.max(0.02, baseG));
+    const safeB = Math.min(0.99, Math.max(0.02, baseB));
+    const deepR = Math.pow(safeR, 1.55) * 0.96;
+    const deepG = Math.pow(safeG, 1.55) * 0.93;
+    const deepB = Math.pow(safeB, 1.55) * 1.02;
+    const syrupR = Math.min(1, Math.pow(safeR, 0.76) * 1.14);
+    const syrupG = Math.min(1, Math.pow(safeG, 0.76) * 1.14);
+    const syrupB = Math.min(1, Math.pow(safeB, 0.76) * 1.14);
+    const coreR = safeR * 0.48 + (syrupR * 0.84 + 0.16) * 0.52;
+    const coreG = safeG * 0.48 + (syrupG * 0.84 + 0.16) * 0.52;
+    const coreB = safeB * 0.48 + (syrupB * 0.84 + 0.16) * 0.52;
+    const wrap = Math.min(1, Math.max(0, (lighting.ndotl + 0.62) / 1.62));
+    const edgeThickness = Math.pow(1 - lighting.ndotv, 1.68);
+    const specNorm = Math.min(1, lighting.specular / 0.14);
+    const clearcoatPin = Math.min(0.88, Math.pow(specNorm, 4.4) * 0.88);
+    const softGelSheen = Math.min(0.20, Math.pow(specNorm, 0.9) * 0.12);
+    const internalGlow = Math.min(1, (1 - edgeThickness) * 0.26 * wrap + (1 - lighting.ndotl) * 0.36);
+    if (isDark) {
+      let bR = deepR * 0.86 * (1 - wrap) + coreR * 0.96 * wrap;
+      let bG = deepG * 0.86 * (1 - wrap) + coreG * 0.96 * wrap;
+      let bB = deepB * 0.86 * (1 - wrap) + coreB * 0.96 * wrap;
+      const gMix = internalGlow * 0.44;
+      bR = bR * (1 - gMix) + syrupR * gMix;
+      bG = bG * (1 - gMix) + syrupG * gMix;
+      bB = bB * (1 - gMix) + syrupB * gMix;
+      const eR = deepR * 0.95 * 0.56 + Math.min(1, syrupR * 1.04) * 0.44;
+      const eG = deepG * 0.95 * 0.56 + Math.min(1, syrupG * 1.04) * 0.44;
+      const eB = deepB * 0.95 * 0.56 + Math.min(1, syrupB * 1.04) * 0.44;
+      const em = edgeThickness * 0.48;
+      r = (bR * (1 - em) + eR * em) * (1 - softGelSheen) + (syrupR * 0.28 + 0.72) * softGelSheen;
+      g = (bG * (1 - em) + eG * em) * (1 - softGelSheen) + (syrupG * 0.28 + 0.72) * softGelSheen;
+      b = (bB * (1 - em) + eB * em) * (1 - softGelSheen) + (syrupB * 0.28 + 0.72) * softGelSheen;
+      r = r * (1 - clearcoatPin) + 0.99 * clearcoatPin;
+      g = g * (1 - clearcoatPin) + 1.0 * clearcoatPin;
+      b = b * (1 - clearcoatPin) + 1.0 * clearcoatPin;
+      opacity = Math.min(0.90, Math.max(0.30, baseOpacity * 0.48 + edgeThickness * 0.36 + clearcoatPin * 0.28));
+    } else {
+      let bR = deepR * 0.94 * (1 - wrap) + (coreR * 0.88 + 0.12) * wrap;
+      let bG = deepG * 0.94 * (1 - wrap) + (coreG * 0.88 + 0.12) * wrap;
+      let bB = deepB * 0.94 * (1 - wrap) + (coreB * 0.88 + 0.12) * wrap;
+      const gMix = internalGlow * 0.24;
+      bR = bR * (1 - gMix) + syrupR * gMix;
+      bG = bG * (1 - gMix) + syrupG * gMix;
+      bB = bB * (1 - gMix) + syrupB * gMix;
+      const eR = deepR * 0.76 * 0.64 + safeR * 0.68 * 0.36;
+      const eG = deepG * 0.76 * 0.64 + safeG * 0.68 * 0.36;
+      const eB = deepB * 0.76 * 0.64 + safeB * 0.68 * 0.36;
+      const em = edgeThickness * 0.54;
+      r = (bR * (1 - em) + eR * em) * (1 - softGelSheen) + (syrupR * 0.18 + 0.82) * softGelSheen;
+      g = (bG * (1 - em) + eG * em) * (1 - softGelSheen) + (syrupG * 0.18 + 0.82) * softGelSheen;
+      b = (bB * (1 - em) + eB * em) * (1 - softGelSheen) + (syrupB * 0.18 + 0.82) * softGelSheen;
+      r = r * (1 - clearcoatPin) + clearcoatPin;
+      g = g * (1 - clearcoatPin) + clearcoatPin;
+      b = b * (1 - clearcoatPin) + clearcoatPin;
+      opacity = Math.min(0.92, Math.max(0.34, baseOpacity * 0.52 + edgeThickness * 0.34 + clearcoatPin * 0.26));
     }
   } else if (finish === "clay") {
     const lum = baseR * 0.299 + baseG * 0.587 + baseB * 0.114;
@@ -532,7 +597,7 @@ function makeMeshTriangles(
   const hAt = (v: number): number => (zSpan > 0 ? Math.min(1, Math.max(0, (zAt(v) - zRange.min) / zSpan)) : 0.5);
 
   const quadContourAlpha = contours
-    ? (finish === "holo" ? 0.68 : finish === "glass" ? 0.50 : 0.38)
+    ? (finish === "holo" ? 0.68 : finish === "glass" ? 0.50 : finish === "jelly" ? 0.30 : 0.38)
     : (finish === "holo" ? 0.24 : 0);
   const quadContourColor = finish === "holo"
     ? accentColor
@@ -674,7 +739,7 @@ function makeQuads(
   const meshColor = visual.wireframe ? mutedColor : contourColor;
   const meshEvery = visual.wireframe ? 1 : 3;
   const quadContourAlpha = contours
-    ? (finish === "holo" ? 0.68 : finish === "glass" ? 0.54 : 0.38)
+    ? (finish === "holo" ? 0.68 : finish === "glass" ? 0.54 : finish === "jelly" ? 0.32 : 0.38)
     : (finish === "holo" ? 0.24 : 0);
   const quadContourColor = finish === "holo"
     ? accentColor

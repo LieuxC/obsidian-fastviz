@@ -77,6 +77,13 @@
     var(--fv-stage-tint);
 }
 
+.fastviz-plot3d[data-plot-finish="jelly"] .fastviz-stage {
+  background-image:
+    radial-gradient(100% 90% at 28% 18%, rgba(251, 207, 232, 0.085) 0%, transparent 58%),
+    radial-gradient(95% 85% at 78% 82%, rgba(167, 243, 208, 0.085) 0%, transparent 60%),
+    var(--fv-stage-tint);
+}
+
 .fastviz-plot3d[data-plot-finish="clay"] .fastviz-stage {
   background-image: radial-gradient(110% 90% at 36% 18%, rgba(254, 243, 199, 0.07) 0%, transparent 65%);
 }
@@ -743,7 +750,7 @@
   border-top: 1px solid var(--fv-border);
   display: grid;
   gap: 0.48rem 0.9rem;
-  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   padding: 0.58rem 0.75rem;
 }
 
@@ -777,7 +784,7 @@
   align-items: center;
   display: grid;
   gap: 0.55rem;
-  grid-template-columns: auto minmax(2.4rem, auto) minmax(6rem, 1fr) 4.6rem;
+  grid-template-columns: auto minmax(max-content, auto) minmax(5rem, 1fr) 4.6rem;
 }
 
 .fastviz-param-row-toggle {
@@ -831,6 +838,7 @@
   font-weight: 600;
   padding: 0.12rem 0.42rem;
   text-align: center;
+  white-space: nowrap;
 }
 
 .fastviz-param-input {
@@ -1236,6 +1244,53 @@
   margin-top: 0.2rem;
 }
 
+/* Settings Tab — Collapsible Advanced Section */
+.fastviz-settings-advanced {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 10px;
+  margin: 0.9rem 0 1.1rem;
+  overflow: hidden;
+}
+
+.fastviz-settings-advanced > summary {
+  color: var(--text-normal);
+  cursor: pointer;
+  font-size: 0.92rem;
+  font-weight: 600;
+  list-style: none;
+  padding: 0.72rem 0.95rem;
+  user-select: none;
+}
+
+.fastviz-settings-advanced > summary::-webkit-details-marker {
+  display: none;
+}
+
+.fastviz-settings-advanced > summary::before {
+  content: "▸";
+  display: inline-block;
+  margin-right: 0.45rem;
+  opacity: 0.65;
+  transition: transform 140ms ease;
+}
+
+.fastviz-settings-advanced[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.fastviz-settings-advanced > summary:hover {
+  background: var(--background-modifier-hover);
+}
+
+.fastviz-settings-advanced-body {
+  border-top: 1px solid var(--background-modifier-border);
+  padding: 0.2rem 0.95rem 0.5rem;
+}
+
+.fastviz-settings-advanced-body .setting-item:first-child {
+  border-top: 0;
+}
+
 @media print {
   .fastviz {
     box-shadow: none;
@@ -1276,15 +1331,27 @@
     position: static;
   }
 
-  .fastviz-sandbox iframe {
-    display: none !important;
-  }
-
   .fastviz-sandbox-stage {
     position: relative !important;
   }
 
-  .fastviz-sandbox .fastviz-static {
+  .fastviz-sandbox.is-loaded iframe {
+    display: block !important;
+    height: 100%;
+    position: static !important;
+    width: 100%;
+  }
+
+  .fastviz-sandbox.is-loaded .fastviz-static,
+  .fastviz-sandbox.is-loaded .fastviz-static[hidden] {
+    display: none !important;
+  }
+
+  .fastviz-sandbox:not(.is-loaded) iframe {
+    display: none !important;
+  }
+
+  .fastviz-sandbox:not(.is-loaded) .fastviz-static {
     display: block !important;
   }
 }

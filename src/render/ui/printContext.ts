@@ -1,3 +1,3 @@
 export function isPrintContext(element: HTMLElement): boolean {
-  return element.closest(".print") !== null;
+  return typeof element.closest === "function" && element.closest(".print") !== null;
 }

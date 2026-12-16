@@ -56,6 +56,9 @@ describe("parseSandboxConfig", () => {
   it("rejects unknown keys, invalid style/ui, and paths leaving the vault", () => {
     expect(() => parseSandboxConfig("src: demo.html\nextra: true", parseSimpleYaml, "cdn")).toThrow("未知键");
     expect(() => parseSandboxConfig("src: ../outside.html", parseSimpleYaml, "cdn")).toThrow("相对路径");
+    expect(() => parseSandboxConfig("src: C:/outside.html", parseSimpleYaml, "cdn")).toThrow("相对路径");
+    expect(() => parseSandboxConfig("src: demo\0.html", parseSimpleYaml, "cdn")).toThrow("相对路径");
+    expect(() => parseSandboxConfig("src: demos//cube.html", parseSimpleYaml, "cdn")).toThrow("相对路径");
     expect(() => parseSandboxConfig("src: demo.html\nstyle: neon", parseSimpleYaml, "cdn")).toThrow(FastVizError);
     expect(() => parseSandboxConfig("src: demo.html\nui: yes", parseSimpleYaml, "cdn")).toThrow(FastVizError);
   });

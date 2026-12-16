@@ -60,7 +60,7 @@ export const SDK_SOURCE = String.raw`(function () {
     if (!source || typeof source !== "object" || Array.isArray(source)) return false;
     var next = {};
     Object.keys(source).forEach(function (k) {
-      if (k === "__proto__") return;
+      if (k === "__proto__" || k === "constructor" || k === "prototype") return;
       var v = source[k];
       if (typeof v === "number" || typeof v === "boolean") {
         next[k] = v;

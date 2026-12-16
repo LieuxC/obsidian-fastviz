@@ -4,17 +4,44 @@ interface SettingRow {
   name: string;
   description: string;
   kind: string;
+  isHeading: boolean;
+  value?: unknown;
   onChange?: (value: never) => unknown;
+  onClick?: () => unknown;
 }
 
-const { rows } = vi.hoisted(() => ({ rows: [] as SettingRow[] }));
+const { rows, mockState } = vi.hoisted(() => ({
+  rows: [] as SettingRow[],
+  mockState: { lang: "zh-CN" },
+}));
+
+function makeFakeElement(): Record<string, unknown> {
+  const el: Record<string, unknown> = {
+    open: false,
+    ownerDocument: {
+      documentElement: {
+        get lang() { return mockState.lang; },
+      },
+      defaultView: {
+        localStorage: {
+          getItem: (key: string) => (key === "language" ? mockState.lang : null),
+        },
+      },
+    },
+    empty: () => undefined,
+    createEl: () => makeFakeElement(),
+    createDiv: () => makeFakeElement(),
+    addEventListener: () => undefined,
+  };
+  return el;
+}
 
 vi.mock("obsidian", () => {
   class FakeSetting {
     private readonly row: SettingRow;
 
     constructor(_containerEl: HTMLElement) {
-      this.row = { name: "", description: "", kind: "" };
+      this.row = { name: "", description: "", kind: "", isHeading: false };
       rows.push(this.row);
     }
 
@@ -28,10 +55,19 @@ vi.mock("obsidian", () => {
       return this;
     }
 
+    setHeading(): this {
+      this.row.isHeading = true;
+      this.row.kind = "heading";
+      return this;
+    }
+
     addToggle(callback: (control: ToggleControl) => unknown): this {
       this.row.kind = "toggle";
       const control: ToggleControl = {
-        setValue: () => control,
+        setValue: (value) => {
+          this.row.value = value;
+          return control;
+        },
         onChange: (onChange) => {
           this.row.onChange = onChange as (value: never) => unknown;
           return control;
@@ -45,7 +81,11 @@ vi.mock("obsidian", () => {
       this.row.kind = "slider";
       const control: SliderControl = {
         setLimits: () => control,
-        setValue: () => control,
+        setValue: (value) => {
+          this.row.value = value;
+          return control;
+        },
+        setDynamicTooltip: () => control,
         onChange: (onChange) => {
           this.row.onChange = onChange as (value: never) => unknown;
           return control;
@@ -59,7 +99,10 @@ vi.mock("obsidian", () => {
       this.row.kind = "dropdown";
       const control: DropdownControl = {
         addOption: () => control,
-        setValue: () => control,
+        setValue: (value) => {
+          this.row.value = value;
+          return control;
+        },
         onChange: (onChange) => {
           this.row.onChange = onChange as (value: never) => unknown;
           return control;
@@ -73,9 +116,25 @@ vi.mock("obsidian", () => {
       this.row.kind = "text";
       const control: TextControl = {
         inputEl: { type: "", min: "", step: "" },
-        setValue: () => control,
+        setValue: (value) => {
+          this.row.value = value;
+          return control;
+        },
         onChange: (onChange) => {
           this.row.onChange = onChange as (value: never) => unknown;
+          return control;
+        },
+      };
+      callback(control);
+      return this;
+    }
+
+    addButton(callback: (control: ButtonControl) => unknown): this {
+      this.row.kind = "button";
+      const control: ButtonControl = {
+        setButtonText: () => control,
+        onClick: (onClick) => {
+          this.row.onClick = onClick;
           return control;
         },
       };
@@ -85,10 +144,7 @@ vi.mock("obsidian", () => {
   }
 
   class FakePluginSettingTab {
-    containerEl = {
-      empty: () => undefined,
-      createEl: () => undefined,
-    };
+    containerEl = makeFakeElement();
 
     constructor(_app: unknown, _plugin: unknown) {}
   }
@@ -104,6 +160,7 @@ interface ToggleControl {
 interface SliderControl {
   setLimits(min: number, max: number, step: number): this;
   setValue(value: number): this;
+  setDynamicTooltip(): this;
   onChange(callback: (value: number) => unknown): this;
 }
 
@@ -119,10 +176,18 @@ interface TextControl {
   onChange(callback: (value: string) => unknown): this;
 }
 
+interface ButtonControl {
+  setButtonText(text: string): this;
+  onClick(callback: () => unknown): this;
+}
+
 import { DEFAULT_SETTINGS, FastVizSettingTab, normalizeSettings, type FastVizSettings, type SettingsHost } from "../src/settings";
 
 describe("settings", () => {
-  beforeEach(() => rows.splice(0));
+  beforeEach(() => {
+    rows.splice(0);
+    mockState.lang = "zh-CN";
+  });
 
   it("provides defaults and clamps persisted values", () => {
     expect(normalizeSettings(null)).toEqual(DEFAULT_SETTINGS);
@@ -130,7 +195,7 @@ describe("settings", () => {
     expect(DEFAULT_SETTINGS.defaultPlot3DFinish).toBe("standard");
     expect(normalizeSettings({
       defaultPlotStyle: "ocean",
-      defaultPlot3DFinish: "glass",
+      defaultPlot3DFinish: "jelly",
       autoActivate: false,
       maxLiveContexts: 99,
       maxLiveSandboxes: 0,
@@ -144,7 +209,7 @@ describe("settings", () => {
     })).toEqual({
       ...DEFAULT_SETTINGS,
       defaultPlotStyle: "ocean",
-      defaultPlot3DFinish: "glass",
+      defaultPlot3DFinish: "jelly",
       autoActivate: false,
       maxLiveContexts: 12,
       maxLiveSandboxes: 1,
@@ -157,44 +222,62 @@ describe("settings", () => {
     expect(normalizeSettings({ defaultPlot3DFinish: "nonexistent" }).defaultPlot3DFinish).toBe("standard");
   });
 
-  it("renders every setting with a description and persists control changes", async () => {
+  it("renders grouped Chinese settings with seconds conversion and reset action", async () => {
     const saved: Partial<FastVizSettings>[] = [];
     const host: SettingsHost = {
       settings: { ...DEFAULT_SETTINGS },
-      updateSettings: vi.fn(async (patch) => { saved.push(patch); }),
+      updateSettings: vi.fn(async (patch) => {
+        saved.push(patch);
+        host.settings = { ...host.settings, ...patch };
+      }),
     };
     const tab = new FastVizSettingTab({} as never, host as never);
     tab.display();
 
-    expect(rows.map((row) => row.name)).toEqual([
-      "默认图表风格",
-      "默认 3D 质感",
-      "可见时自动激活",
-      "WebGL 上下文上限",
-      "沙箱运行上限",
-      "空闲释放时间",
-      "最大像素比",
-      "模型缓存时长",
-      "沙箱默认网络",
-      "隐藏沙箱卸载时间",
-      "显示诊断徽标",
-    ]);
-    expect(rows.every((row) => row.description.length > 0)).toBe(true);
+    const headings = rows.filter((row) => row.isHeading).map((row) => row.name);
+    expect(headings).toEqual(["外观", "行为与沙箱"]);
 
-    (rows.find((row) => row.name === "默认图表风格")?.onChange as ((v: string) => void) | undefined)?.("sunset");
+    const controls = rows.filter((row) => !row.isHeading);
+    expect(controls.every((row) => row.description.length > 0)).toBe(true);
+
+    // Seconds display for ms-backed settings
+    const idleRow = controls.find((row) => row.name === "3D 空闲自动释放（秒）");
+    expect(idleRow?.value).toBe("30");
+    (idleRow?.onChange as ((v: string) => void) | undefined)?.("45");
+    await Promise.resolve();
+    expect(saved).toContainEqual({ idleReleaseMs: 45_000 });
+
+    (controls.find((row) => row.name === "默认配色风格")?.onChange as ((v: string) => void) | undefined)?.("sunset");
+    (controls.find((row) => row.name === "默认 3D 质感")?.onChange as ((v: string) => void) | undefined)?.("glass");
+    (controls.find((row) => row.name === "同时运行的 3D 视图上限")?.onChange as ((v: number) => void) | undefined)?.(6);
+    (controls.find((row) => row.name === "HTML 沙箱默认网络")?.onChange as ((v: string) => void) | undefined)?.("none");
     await Promise.resolve();
     expect(saved).toContainEqual({ defaultPlotStyle: "sunset" });
-
-    (rows.find((row) => row.name === "默认 3D 质感")?.onChange as ((v: string) => void) | undefined)?.("glass");
-    await Promise.resolve();
     expect(saved).toContainEqual({ defaultPlot3DFinish: "glass" });
-
-    (rows.find((row) => row.name === "WebGL 上下文上限")?.onChange as ((v: number) => void) | undefined)?.(6);
-    await Promise.resolve();
     expect(saved).toContainEqual({ maxLiveContexts: 6 });
-
-    (rows.find((row) => row.name === "沙箱默认网络")?.onChange as ((v: string) => void) | undefined)?.("none");
-    await Promise.resolve();
     expect(saved).toContainEqual({ sandboxDefaultNetwork: "none" });
+
+    // Reset button restores DEFAULT_SETTINGS
+    const resetRow = controls.find((row) => row.name === "恢复默认设置");
+    resetRow?.onClick?.();
+    await Promise.resolve();
+    expect(saved.at(-1)).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it("switches settings labels to English when Obsidian language is non-Chinese", () => {
+    mockState.lang = "en";
+    const host: SettingsHost = {
+      settings: { ...DEFAULT_SETTINGS },
+      updateSettings: vi.fn(async () => undefined),
+    };
+    const tab = new FastVizSettingTab({} as never, host as never);
+    tab.display();
+
+    expect(rows.filter((row) => row.isHeading).map((row) => row.name)).toEqual([
+      "Appearance",
+      "Behavior & Sandbox",
+    ]);
+    expect(rows.some((row) => row.name === "Default 3D finish")).toBe(true);
+    expect(rows.some((row) => row.name === "Reset to defaults")).toBe(true);
   });
 });

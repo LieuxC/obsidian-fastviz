@@ -7,6 +7,8 @@ import { ResourceBag } from "../src/core/runtime/resourceBag";
 import type { Services } from "../src/main";
 import { getSandboxStylePalette } from "../src/render/styles";
 import { renderErrorCard, toFastVizError } from "../src/render/ui/errorCard";
+import { isPrintContext } from "../src/render/ui/printContext";
+import type { ThemeInfo } from "../src/core/types";
 import { buildSrcdoc } from "../src/sandbox/buildSrcdoc";
 import { parseSandboxConfig, type SandboxConfig } from "../src/sandbox/sandboxConfig";
 import { SDK_SOURCE } from "../src/sandbox/sdkSource";
@@ -56,6 +58,8 @@ export class SandboxChild extends MarkdownRenderChild {
   private config: SandboxConfig | null = null;
   private model: SandboxModel | null = null;
   private view: SandboxView | null = null;
+  private loadPromise: Promise<void> | null = null;
+  private printMode = false;
 
   constructor(containerEl: HTMLElement, private readonly options: SandboxChildOptions) {
     super(containerEl);
@@ -65,7 +69,17 @@ export class SandboxChild extends MarkdownRenderChild {
   override onload(): void {
     this.options.services.diagnostics.inc("instances");
     this.counted = true;
-    void this.loadSandbox();
+    this.printMode = isPrintContext(this.containerEl);
+    this.loadPromise = this.loadSandbox();
+  }
+
+  async waitForPrintReady(): Promise<void> {
+    if (this.loadPromise !== null) {
+      await this.loadPromise;
+    }
+    if (!this.disposed && this.view !== null) {
+      await this.view.waitUntilReady(1500);
+    }
   }
 
   override onunload(): void {
@@ -78,7 +92,7 @@ export class SandboxChild extends MarkdownRenderChild {
     this.resources.dispose();
     this.view?.dispose();
     this.view = null;
-    if (this.model !== null) {
+    if (this.model !== null && !this.printMode) {
       if (this.failed) {
         this.model.snapshotUrl = null;
       } else {
@@ -106,7 +120,7 @@ export class SandboxChild extends MarkdownRenderChild {
         this.options.services.settings().sandboxDefaultNetwork,
       );
       this.config = config;
-      if (config.src !== null) {
+      if (config.src !== null && !this.printMode) {
         this.watchHtmlFile(config.src);
       }
 
@@ -118,7 +132,7 @@ export class SandboxChild extends MarkdownRenderChild {
 
       const htmlHash = hashString(html);
       const modelKey = this.modelKey();
-      const cached = this.options.services.sandboxCache.take(modelKey);
+      const cached = this.printMode ? null : this.options.services.sandboxCache.take(modelKey);
       if (cached !== null) {
         if (cached.htmlHash !== htmlHash) {
           cached.srcdoc = this.buildConfiguredSrcdoc(html, config, cached.paramValues);
@@ -227,13 +241,29 @@ export class SandboxChild extends MarkdownRenderChild {
     return `${this.options.sourcePath}::${hashString(normalizeSource(this.options.source))}`;
   }
 
+  private effectiveTheme(): ThemeInfo {
+    const current = this.options.services.theme.current;
+    if (!this.printMode) return current;
+    if (current.mode === "dark" && this.containerEl.closest(".print.theme-dark") === null) {
+      return {
+        ...current,
+        mode: "light",
+        textColor: "#1e293b",
+        mutedColor: "#64748b",
+        gridColor: "#e2e8f0",
+        backgroundColor: "#ffffff",
+      };
+    }
+    return current;
+  }
+
   private buildConfiguredSrcdoc(
     html: string,
     config: SandboxConfig,
     paramValues: Record<string, number | boolean>,
   ): string {
     const resolvedStyle = config.style ?? this.options.services.settings().defaultPlotStyle;
-    const theme = this.options.services.theme.current;
+    const theme = this.effectiveTheme();
     const palette = getSandboxStylePalette(resolvedStyle, theme, config.style === null);
     return buildSrcdoc(html, {
       network: config.network,
@@ -258,6 +288,8 @@ export class SandboxChild extends MarkdownRenderChild {
       paramPresets: config.paramPresets,
       style: config.style,
       ui: config.ui,
+      printMode: this.printMode,
+      ...(this.printMode ? { themeOverride: this.effectiveTheme() } : {}),
       services: this.options.services,
     });
   }
