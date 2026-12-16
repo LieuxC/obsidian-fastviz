@@ -286,7 +286,7 @@ npm run lint      # 静态检查与模块依赖边界校验
 npm run build     # 类型检查并打包生产环境 main.js
 ```
 
-发版与上架流程见 [`docs/RELEASING.md`](docs/RELEASING.md)，架构规格见 [`docs/FastViz_Obsidian_架构与实现规格.md`](docs/FastViz_Obsidian_架构与实现规格.md)。
+发版与上架流程见 [`docs/RELEASING.md`](docs/RELEASING.md)。
 
 ## 开源许可证
 

@@ -186,7 +186,7 @@ height: 540
   - Exponential & roots: `exp`, `ln`, `log`, `log10`, `log2`, `sqrt`, `cbrt`, `pow(x, y)`, `hypot(x, y)`
   - Rounding & clamping: `abs`, `sign`, `floor`, `ceil`, `round`, `trunc`, `mod(a, b)`, `min(...)`, `max(...)`, `clamp(x, lo, hi)`
 
-For the complete field-by-field reference of all 4 block types and `window.fastviz` SDK APIs, see the detailed documentation in [README.zh-CN.md](README.zh-CN.md) or the sample vault in [`test-vault/`](test-vault/).
+For the complete field-by-field reference of all 4 block types and `window.fastviz` SDK APIs, see the detailed documentation in [README.zh-CN.md](README.zh-CN.md).
 
 ---
 
@@ -219,7 +219,7 @@ npm run lint      # ESLint + architectural boundary checks
 npm run build     # Type-check and bundle production main.js
 ```
 
-Open [`test-vault/`](test-vault/) in Obsidian to test all features across light and dark themes. See [`docs/RELEASING.md`](docs/RELEASING.md) for the automated release workflow.
+Copy `main.js`, `manifest.json`, and `styles.css` into `<Vault>/.obsidian/plugins/fastviz/` to test locally in Obsidian. See [`docs/RELEASING.md`](docs/RELEASING.md) for the automated release workflow.
 
 ## License
 

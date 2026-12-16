@@ -1,8 +1,15 @@
 node_modules/
 /main.js
+*.js.map
 /coverage/
-/test-vault/.obsidian/plugins/fastviz/main.js
 .DS_Store
-/test-vault/.obsidian/
-/test-vault/*.pdf
-/test-vault/*-fastviz-*.png
+.env
+.env.*
+
+# Local Obsidian test vault
+/test-vault/
+
+# Internal design specs & verification logs (keep docs/assets/ and docs/RELEASING.md)
+/docs/DECISIONS.md
+/docs/VERIFY.md
+/docs/FastViz_Obsidian_*.md
