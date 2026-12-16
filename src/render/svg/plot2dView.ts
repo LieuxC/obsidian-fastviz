@@ -279,7 +279,7 @@ export class Plot2DView implements Renderable {
     };
 
     // Top-left interactive legend (for multi-curve plots)
-    const legend = stage.createEl("div", { cls: "fastviz-legend" });
+    const legend = stage.createDiv({ cls: "fastviz-legend" });
     legend.hidden = true;
     this.resources.listen(legend, "pointerdown", swallow);
     this.resources.listen(legend, "dblclick", swallow);
@@ -303,7 +303,7 @@ export class Plot2DView implements Renderable {
     this.legendElement = legend;
 
     // Top-right floating zoom controls
-    const hud = stage.createEl("div", { cls: "fastviz-hud-2d" });
+    const hud = stage.createDiv({ cls: "fastviz-hud-2d" });
     this.resources.listen(hud, "pointerdown", swallow);
     this.resources.listen(hud, "dblclick", swallow);
     const zoomIn = hud.createEl("button", {
@@ -331,11 +331,11 @@ export class Plot2DView implements Renderable {
     this.hudElement = hud;
 
     // Floating coordinate readout pill
-    const readout = stage.createEl("div", { cls: "fastviz-readout" });
+    const readout = stage.createDiv({ cls: "fastviz-readout" });
     readout.hidden = true;
-    const swatch = readout.createEl("span", { cls: "fastviz-readout-dot" });
+    const swatch = readout.createSpan({ cls: "fastviz-readout-dot" });
     swatch.hidden = true;
-    const text = readout.createEl("span", { cls: "fastviz-readout-text" });
+    const text = readout.createSpan({ cls: "fastviz-readout-text" });
     this.readoutElement = readout;
     this.readoutSwatch = swatch;
     this.readoutText = text;
@@ -364,11 +364,11 @@ export class Plot2DView implements Renderable {
       });
       chip.dataset.curveIndex = String(index);
 
-      const dot = chip.createEl("span", { cls: "fastviz-legend-dot" });
+      const dot = chip.createSpan({ cls: "fastviz-legend-dot" });
       const color = preset.curveColors[index % preset.curveColors.length] ?? preset.curveColors[0] ?? "#0284c7";
       dot.style.background = color;
 
-      chip.createEl("span", {
+      chip.createSpan({
         cls: "fastviz-legend-text",
         text: curveExpressionLabel(curve),
       });

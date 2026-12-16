@@ -86,14 +86,14 @@ export class PipelineInstance {
     root.tabIndex = 0;
     root.style.minHeight = `${this.options.height}px`;
 
-    root.createEl("div", {
+    root.createDiv({
       cls: "fastviz-pipeline-title",
       text: this.options.data.title ?? "流水线调度",
     });
 
-    const topologyHost = root.createEl("div", { cls: "fastviz-pipeline-topology" });
+    const topologyHost = root.createDiv({ cls: "fastviz-pipeline-topology" });
     topologyHost.style.height = `${Math.min(360, Math.max(180, Math.round(this.options.height * 0.34)))}px`;
-    const timelineHost = root.createEl("div", { cls: "fastviz-pipeline-timeline-host" });
+    const timelineHost = root.createDiv({ cls: "fastviz-pipeline-timeline-host" });
     this.buildControls(root);
     this.root = root;
 
@@ -157,7 +157,7 @@ export class PipelineInstance {
   }
 
   private buildControls(root: HTMLElement): void {
-    const controls = root.createEl("div", { cls: "fastviz-pipeline-controls" });
+    const controls = root.createDiv({ cls: "fastviz-pipeline-controls" });
     const back = controls.createEl("button", {
       cls: "fastviz-tool-button",
       text: "◀ 上一步",
@@ -202,12 +202,12 @@ export class PipelineInstance {
       },
     });
     this.timeSlider = slider;
-    const time = controls.createEl("span", { cls: "fastviz-pipeline-time-label" });
+    const time = controls.createSpan({ cls: "fastviz-pipeline-time-label" });
     this.timeLabel = time;
 
-    const stepLabel = root.createEl("div", { cls: "fastviz-pipeline-step-label" });
+    const stepLabel = root.createDiv({ cls: "fastviz-pipeline-step-label" });
     stepLabel.createEl("strong");
-    const stepBody = stepLabel.createEl("div", { cls: "fastviz-pipeline-step-text" });
+    const stepBody = stepLabel.createDiv({ cls: "fastviz-pipeline-step-text" });
     stepLabel.hidden = this.steps.length === 0;
     this.stepLabel = stepLabel;
     this.stepText = stepBody;

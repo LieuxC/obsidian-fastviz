@@ -96,18 +96,18 @@ export class TimelineView {
 
     const doc = options.host.ownerDocument;
     options.host.replaceChildren();
-    const root = options.host.createEl("div", { cls: "fastviz-pipeline-timeline" });
-    const header = root.createEl("div", { cls: "fastviz-pipeline-timeline-header" });
+    const root = options.host.createDiv({ cls: "fastviz-pipeline-timeline" });
+    const header = root.createDiv({ cls: "fastviz-pipeline-timeline-header" });
 
-    const headerMeta = header.createEl("div", { cls: "fastviz-pipeline-header-left" });
-    headerMeta.createEl("span", { cls: "fastviz-pipeline-section-label", text: "调度时间轴" });
+    const headerMeta = header.createDiv({ cls: "fastviz-pipeline-header-left" });
+    headerMeta.createSpan({ cls: "fastviz-pipeline-section-label", text: "调度时间轴" });
 
-    const kindLegend = headerMeta.createEl("div", { cls: "fastviz-pipeline-kind-legend" });
+    const kindLegend = headerMeta.createDiv({ cls: "fastviz-pipeline-kind-legend" });
     for (const [kind, color] of this.palette.colorByKind) {
-      const chip = kindLegend.createEl("span", { cls: "fastviz-pipeline-kind-chip" });
-      const dot = chip.createEl("span", { cls: "fastviz-legend-dot" });
+      const chip = kindLegend.createSpan({ cls: "fastviz-pipeline-kind-chip" });
+      const dot = chip.createSpan({ cls: "fastviz-legend-dot" });
       dot.style.background = color;
-      chip.createEl("span", { text: this.palette.labelByKind.get(kind) ?? kind });
+      chip.createSpan({ text: this.palette.labelByKind.get(kind) ?? kind });
     }
 
     const dependencyButton = header.createEl("button", {
@@ -117,7 +117,7 @@ export class TimelineView {
     });
     this.dependencyButton = dependencyButton;
 
-    const wrapper = root.createEl("div", { cls: "fastviz-pipeline-timeline-canvas-wrap" });
+    const wrapper = root.createDiv({ cls: "fastviz-pipeline-timeline-canvas-wrap" });
     const base = wrapper.createEl("canvas", {
       cls: "fastviz-pipeline-timeline-base",
       attr: { "aria-hidden": "true" },
@@ -129,7 +129,7 @@ export class TimelineView {
         "aria-label": "流水线事件时间轴；点击事件可跳转，点击后可滚轮缩放，双击重置",
       },
     });
-    const tooltip = wrapper.createEl("div", { cls: "fastviz-pipeline-tooltip" });
+    const tooltip = wrapper.createDiv({ cls: "fastviz-pipeline-tooltip" });
     tooltip.hidden = true;
     this.wrapper = wrapper;
     this.baseCanvas = base;

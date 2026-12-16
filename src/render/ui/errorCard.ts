@@ -16,13 +16,13 @@ export function toFastVizError(error: unknown): FastVizError {
 
 export function renderErrorCard(parent: HTMLElement, error: FastVizError, source: string): HTMLDivElement {
   parent.replaceChildren();
-  const card = parent.createEl("div", {
+  const card = parent.createDiv({
     cls: "fastviz-error",
     attr: { role: "alert" },
   });
 
   card.createEl("strong", { text: `FastViz：${categoryFor(error.code)}` });
-  card.createEl("div", { cls: "fastviz-error-message", text: error.message });
+  card.createDiv({ cls: "fastviz-error-message", text: error.message });
 
   const line = error.detail?.line;
   const column = error.detail?.column;
@@ -30,11 +30,11 @@ export function renderErrorCard(parent: HTMLElement, error: FastVizError, source
     const parts: string[] = [];
     if (line !== undefined) parts.push(`第 ${line} 行`);
     if (column !== undefined) parts.push(`第 ${column} 列`);
-    card.createEl("div", { cls: "fastviz-error-location", text: `位置：${parts.join("，")}` });
+    card.createDiv({ cls: "fastviz-error-location", text: `位置：${parts.join("，")}` });
   }
 
   if (error.detail?.hint) {
-    card.createEl("div", { cls: "fastviz-error-hint", text: `提示：${error.detail.hint}` });
+    card.createDiv({ cls: "fastviz-error-hint", text: `提示：${error.detail.hint}` });
   }
 
   const details = card.createEl("details");

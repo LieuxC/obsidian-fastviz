@@ -407,7 +407,7 @@ export class Plot3DController {
     this.options.elements.root.dataset.plotStyle = this.activeStyle();
     this.options.elements.root.dataset.plotFinish = this.activeFinish();
 
-    const hud = stage.createEl("div", { cls: "fastviz-hud-3d" });
+    const hud = stage.createDiv({ cls: "fastviz-hud-3d" });
     const swallowPointer = (event: Event): void => {
       event.stopPropagation();
     };
@@ -481,7 +481,7 @@ export class Plot3DController {
     });
 
     // Camera preset & zoom strip
-    const controlsRow = hud.createEl("div", { cls: "fastviz-hud-pills" });
+    const controlsRow = hud.createDiv({ cls: "fastviz-hud-pills" });
     const presets: Array<{ label: string; title: string; onClick: () => void }> = [
       {
         label: "ISO",
@@ -526,13 +526,13 @@ export class Plot3DController {
     this.hudElement = hud;
 
     // Bottom-right mini Z colorbar
-    const colorbar = stage.createEl("div", {
+    const colorbar = stage.createDiv({
       cls: "fastviz-colorbar",
       attr: { "aria-hidden": "true" },
     });
-    const minLabel = colorbar.createEl("span", { cls: "fastviz-colorbar-label" });
-    const swatch = colorbar.createEl("span", { cls: "fastviz-colorbar-bar" });
-    const maxLabel = colorbar.createEl("span", { cls: "fastviz-colorbar-label" });
+    const minLabel = colorbar.createSpan({ cls: "fastviz-colorbar-label" });
+    const swatch = colorbar.createSpan({ cls: "fastviz-colorbar-bar" });
+    const maxLabel = colorbar.createSpan({ cls: "fastviz-colorbar-label" });
     this.colorbarElement = colorbar;
     this.colorbarSwatches = swatch;
     this.colorbarMinLabel = minLabel;
@@ -590,7 +590,7 @@ export class Plot3DController {
       return;
     }
 
-    const legend = stage.createEl("div", { cls: "fastviz-legend" });
+    const legend = stage.createDiv({ cls: "fastviz-legend" });
     const theme = this.options.services.theme.current;
     const preset = getPlotStylePreset(this.activeStyle(), theme);
     this.legendElement = legend;
@@ -607,10 +607,10 @@ export class Plot3DController {
         },
       });
 
-      const dot = chip.createEl("span", { cls: "fastviz-legend-dot" });
+      const dot = chip.createSpan({ cls: "fastviz-legend-dot" });
       dot.style.backgroundColor = visual.legendColor;
 
-      chip.createEl("span", { text: visual.label });
+      chip.createSpan({ text: visual.label });
 
       this.resources.listen(chip, "click", (event) => {
         event.stopPropagation();

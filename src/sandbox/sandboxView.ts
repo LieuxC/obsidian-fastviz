@@ -82,14 +82,14 @@ export class SandboxView {
     this.resources = new ResourceBag(services.diagnostics);
 
     host.replaceChildren();
-    this.root = host.createEl("div", { cls: "fastviz fastviz-sandbox" });
+    this.root = host.createDiv({ cls: "fastviz fastviz-sandbox" });
     this.root.dataset.plotStyle = this.resolvedStyle();
 
-    const header = this.root.createEl("div", { cls: "fastviz-header" });
-    const headerLeft = header.createEl("div", { cls: "fastviz-header-meta" });
-    headerLeft.createEl("span", { cls: "fastviz-title", text: options.title });
+    const header = this.root.createDiv({ cls: "fastviz-header" });
+    const headerLeft = header.createDiv({ cls: "fastviz-header-meta" });
+    headerLeft.createSpan({ cls: "fastviz-title", text: options.title });
 
-    const toolbar = header.createEl("div", { cls: "fastviz-toolbar" });
+    const toolbar = header.createDiv({ cls: "fastviz-toolbar" });
     const reloadButton = toolbar.createEl("button", {
       cls: "fastviz-tool-button",
       text: "重新加载",
@@ -100,13 +100,13 @@ export class SandboxView {
     });
     this.reloadButton = reloadButton;
 
-    this.stage = this.root.createEl("div", { cls: "fastviz-sandbox-stage" });
+    this.stage = this.root.createDiv({ cls: "fastviz-sandbox-stage" });
     this.stage.style.height = `${model.height}px`;
-    this.staticLayer = this.stage.createEl("div", { cls: "fastviz-static" });
-    this.badge = this.stage.createEl("span", { cls: "fastviz-badge" });
+    this.staticLayer = this.stage.createDiv({ cls: "fastviz-static" });
+    this.badge = this.stage.createSpan({ cls: "fastviz-badge" });
     this.badge.hidden = true;
 
-    this.paramsBar = this.root.createEl("div", { cls: "fastviz-params" });
+    this.paramsBar = this.root.createDiv({ cls: "fastviz-params" });
     this.paramsBar.hidden = true;
 
     const params = options.params ?? [];
@@ -535,7 +535,7 @@ export class SandboxView {
       const image = trigger.createEl("img", { cls: "fastviz-sandbox-snapshot" });
       image.src = snapshot;
       image.alt = this.options.title;
-      trigger.createEl("span", {
+      trigger.createSpan({
         cls: "fastviz-sandbox-resume-pill",
         text: "▶ 点击继续交互",
       });
@@ -550,7 +550,7 @@ export class SandboxView {
       },
     });
     button.createEl("strong", { text: this.options.title });
-    button.createEl("span", { text: "交互式 HTML 演示（点击加载）" });
+    button.createSpan({ text: "交互式 HTML 演示（点击加载）" });
   }
 
   private syncBadge(): void {

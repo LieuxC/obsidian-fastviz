@@ -26,3 +26,13 @@ if (typeof g.createEl === "undefined") {
     return child;
   };
 }
+
+if (typeof g.createDiv === "undefined") {
+  g.createDiv = (o?: DomElementInfo | string, cb?: (el: MockElement) => void): MockElement =>
+    (g.createEl as (tag: string, o?: DomElementInfo | string, cb?: (el: MockElement) => void) => MockElement)("div", o, cb);
+}
+
+if (typeof g.createSpan === "undefined") {
+  g.createSpan = (o?: DomElementInfo | string, cb?: (el: MockElement) => void): MockElement =>
+    (g.createEl as (tag: string, o?: DomElementInfo | string, cb?: (el: MockElement) => void) => MockElement)("span", o, cb);
+}

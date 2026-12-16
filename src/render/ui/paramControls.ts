@@ -72,7 +72,7 @@ function appendNumericParamRow(
     onChange(): void;
   },
 ): (nextValue: number, forceNumberSync?: boolean) => void {
-  const row = parent.createEl("div", { cls: "fastviz-param-row" });
+  const row = parent.createDiv({ cls: "fastviz-param-row" });
   const id = `fastviz-param-${nextParamControlId++}`;
 
   const playBtn = row.createEl("button", {
@@ -227,7 +227,7 @@ function appendPresetButtons<T extends { label: string }>(
   onSelect: (preset: T) => void,
 ): void {
   if (presets === undefined || presets.length === 0) return;
-  const bar = parent.createEl("div", { cls: "fastviz-param-presets" });
+  const bar = parent.createDiv({ cls: "fastviz-param-presets" });
   for (const preset of presets) {
     const button = bar.createEl("button", {
       cls: "fastviz-param-preset-btn",
@@ -367,7 +367,7 @@ export function createSandboxParamControls(
       );
       syncNumericByName.set(param.name, sync);
     } else {
-      const row = parent.createEl("div", { cls: "fastviz-param-row fastviz-param-row-toggle" });
+      const row = parent.createDiv({ cls: "fastviz-param-row fastviz-param-row-toggle" });
       const id = `fastviz-param-${nextParamControlId++}`;
 
       const name = row.createEl("label", {

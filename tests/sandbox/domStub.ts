@@ -65,6 +65,8 @@ export interface MockElement {
   append(...nodes: MockElement[]): void;
   replaceChildren(...nodes: MockElement[]): void;
   createEl(tagName: string, o?: DomElementInfo | string, cb?: (el: MockElement) => void): MockElement;
+  createDiv(o?: DomElementInfo | string, cb?: (el: MockElement) => void): MockElement;
+  createSpan(o?: DomElementInfo | string, cb?: (el: MockElement) => void): MockElement;
   remove(): void;
   addEventListener(type: string, listener: EventListener): void;
   removeEventListener(type: string, listener: EventListener): void;
@@ -216,6 +218,12 @@ export function createMockDom(): { doc: MockDocument; host: HTMLElement } {
           el.append(child);
           cb?.(child);
           return child;
+        },
+        createDiv(o?: DomElementInfo | string, cb?: (child: MockElement) => void): MockElement {
+          return el.createEl("div", o, cb);
+        },
+        createSpan(o?: DomElementInfo | string, cb?: (child: MockElement) => void): MockElement {
+          return el.createEl("span", o, cb);
         },
         remove() {
           if (el.parentElement === null) return;

@@ -128,6 +128,14 @@ class MockElement {
     return child;
   }
 
+  createDiv(o?: DomElementInfo | string, cb?: (el: MockElement) => void): MockElement {
+    return this.createEl("div", o, cb);
+  }
+
+  createSpan(o?: DomElementInfo | string, cb?: (el: MockElement) => void): MockElement {
+    return this.createEl("span", o, cb);
+  }
+
   remove(): void {
     if (this.parent === null) return;
     this.parent.children = this.parent.children.filter((c) => c !== this);
