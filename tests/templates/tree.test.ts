@@ -1,0 +1,423 @@
+import { describe, expect, it } from "vitest";
+import { setActiveLocale } from "../../src/core/i18n";
+import type { TemplateIO, TemplateLoadContext } from "../../src/templates";
+import {
+  generateTraversalSteps,
+  layoutTree,
+  parseNodeToken,
+  parseTreeSpec,
+  treeTemplateFactory,
+} from "../../src/templates/tree";
+import { createMockDom, createMockServices, type MockDocument, type MockElement } from "../sandbox/domStub";
+
+function createSvgCapableDom(): { doc: MockDocument; host: HTMLElement } {
+  const { doc, host } = createMockDom();
+  (doc as unknown as { createElementNS: (ns: string, tag: string) => MockElement }).createElementNS = (
+    _ns: string,
+    tag: string,
+  ) => {
+    const el = doc.createElement(tag);
+    const origSetAttr = el.setAttribute.bind(el);
+    el.setAttribute = (name: string, value: string) => {
+      origSetAttr(name, value);
+      if (name === "class") el.className = value;
+    };
+    return el;
+  };
+  return { doc, host };
+}
+
+function makeCtx(partial: Partial<TemplateLoadContext>): TemplateLoadContext {
+  const env = createMockServices();
+  const io: TemplateIO = {
+    readText: async () => "",
+    services: env.services,
+  };
+  return {
+    rawSource: partial.rawSource ?? partial.bodySource ?? "",
+    bodySource: partial.bodySource ?? "",
+    directive: partial.directive ?? null,
+    parsedYaml: partial.parsedYaml ?? null,
+    defaultTemplateId: "tree",
+    io: partial.io ?? io,
+  };
+}
+
+describe("fv-tree: parser, layout engine, auto-traversal & interactive view", () => {
+  it("parses inline node token decorators (:R/:B, (bf=+1), [-1], *)", () => {
+    expect(parseNodeToken("10:B")).toEqual({
+      label: "10",
+      color: "black",
+      badge: undefined,
+      range: undefined,
+      lazy: undefined,
+      highlighted: undefined,
+      isTerminal: undefined,
+    });
+    expect(parseNodeToken("5:R*")).toMatchObject({
+      label: "5",
+      color: "red",
+      highlighted: true,
+    });
+    expect(parseNodeToken("15(bf=+1)")).toMatchObject({
+      label: "15",
+      badge: "bf=+1",
+    });
+    expect(parseNodeToken("8[-1]*")).toMatchObject({
+      label: "8",
+      badge: "-1",
+      highlighted: true,
+    });
+    expect(parseNodeToken("[12 | 25 | 40]")).toMatchObject({
+      keys: ["12", "25", "40"],
+    });
+  });
+
+  it("parses L1 LeetCode level-order array with nulls and infers rbtree when :R/:B present", () => {
+    const spec = parseTreeSpec(makeCtx({
+      bodySource: "[10:B, 5:R, 15:R, 3:B, 7:B, null, 18:B*]",
+    }));
+    expect(spec.kind).toBe("rbtree");
+    expect(spec.isBinary).toBe(true);
+    expect(spec.root.label).toBe("10");
+    expect(spec.root.color).toBe("black");
+    expect(spec.root.left?.label).toBe("5");
+    expect(spec.root.left?.color).toBe("red");
+    expect(spec.root.right?.label).toBe("15");
+    expect(spec.root.right?.left).toBeNull();
+    expect(spec.root.right?.right?.label).toBe("18");
+    expect(spec.root.right?.right?.highlighted).toBe(true);
+  });
+
+  it("parses L1 indented outline with Trie edge labels (edgeLabel: nodeLabel)", () => {
+    const spec = parseTreeSpec(makeCtx({
+      directive: "trie",
+      bodySource: [
+        "root",
+        "  c: c",
+        "    a: ca",
+        "      t: cat*",
+        "      r: car*",
+        "  d: d",
+      ].join("\n"),
+    }));
+    expect(spec.kind).toBe("trie");
+    expect(spec.isBinary).toBe(false);
+    expect(spec.root.children).toHaveLength(2);
+    expect(spec.root.children?.[0]?.edgeLabel).toBe("c");
+    expect(spec.root.children?.[0]?.children?.[0]?.children?.[0]?.edgeLabel).toBe("t");
+    expect(spec.root.children?.[0]?.children?.[0]?.children?.[0]?.label).toBe("cat");
+  });
+
+  it("enforces strict binary left/right offset invariant for single-child nodes", () => {
+    // 10 has ONLY left child 5; 5 has ONLY right child 7; 7 has ONLY left child 6
+    const spec = parseTreeSpec(makeCtx({
+      directive: "bst",
+      parsedYaml: {
+        kind: "bst",
+        root: {
+          id: "n10",
+          label: "10",
+          left: {
+            id: "n5",
+            label: "5",
+            right: {
+              id: "n7",
+              label: "7",
+              left: { id: "n6", label: "6" },
+            },
+          },
+        },
+      },
+    }));
+
+    const layout = layoutTree(spec);
+    const n10 = layout.nodeById.get("n10")!;
+    const n5 = layout.nodeById.get("n5")!;
+    const n7 = layout.nodeById.get("n7")!;
+    const n6 = layout.nodeById.get("n6")!;
+
+    expect(n5.x).toBeLessThan(n10.x - 20);
+    expect(n7.x).toBeGreaterThan(n5.x + 20);
+    expect(n6.x).toBeLessThan(n7.x - 20);
+    expect(n5.y).toBeGreaterThan(n10.y);
+    expect(n7.y).toBeGreaterThan(n5.y);
+  });
+
+  it("lays out B+Tree multi-key capsules with m+1 pointer anchors and horizontal leaf chain", () => {
+    const spec = parseTreeSpec(makeCtx({
+      directive: "bplustree",
+      parsedYaml: {
+        kind: "bplustree",
+        root: {
+          id: "r",
+          keys: ["20", "40"],
+          children: [
+            { id: "l0", keys: ["5", "12"] },
+            { id: "l1", keys: ["20", "30"] },
+            { id: "l2", keys: ["40", "55", "70"] },
+          ],
+        },
+      },
+    }));
+
+    expect(spec.leafChain).toBe(true);
+    const layout = layoutTree(spec);
+    const rootNode = layout.nodeById.get("r")!;
+    expect(rootNode.shape).toBe("capsule");
+    expect(rootNode.pointerAnchors).toHaveLength(3); // m=2 keys -> m+1=3 anchors
+    expect(rootNode.slotDividers).toHaveLength(1);
+    expect(layout.leafLinks).toHaveLength(2);
+    expect(layout.leafLinks[0]?.fromId).toBe("l0");
+    expect(layout.leafLinks[0]?.toId).toBe("l1");
+    expect(layout.leafLinks[1]?.fromId).toBe("l1");
+    expect(layout.leafLinks[1]?.toId).toBe("l2");
+    expect(layout.leafLinks[0]!.x2).toBeGreaterThan(layout.leafLinks[0]!.x1);
+  });
+
+  it("supports Segment Tree auto-build and explicit range + lazy tags", () => {
+    const autoSeg = parseTreeSpec(makeCtx({
+      directive: "segment",
+      parsedYaml: {
+        kind: "segment",
+        values: [2, 5, 1, 4],
+      },
+    }));
+    expect(autoSeg.root.label).toBe("12");
+    expect(autoSeg.root.range).toEqual([0, 3]);
+    expect(autoSeg.root.children?.[0]?.label).toBe("7");
+    expect(autoSeg.root.children?.[0]?.range).toEqual([0, 1]);
+
+    const explicitSeg = parseTreeSpec(makeCtx({
+      parsedYaml: {
+        kind: "segment",
+        root: {
+          id: "s0",
+          label: "20",
+          range: [0, 3],
+          lazy: "+2",
+          children: [
+            { id: "s1", label: "8", range: [0, 1] },
+            { id: "s2", label: "12", range: [2, 3] },
+          ],
+        },
+      },
+    }));
+    const layout = layoutTree(explicitSeg);
+    expect(layout.nodeById.get("s0")?.shape).toBe("segment");
+    expect(layout.nodeById.get("s0")?.data.lazy).toBe("+2");
+  });
+
+  it("generates exact 4-order auto-traversal sequences (pre, in, post, level)", () => {
+    const spec = parseTreeSpec(makeCtx({
+      bodySource: "[10, 5, 15, 3, 7, null, 18]",
+    }));
+
+    const pre = generateTraversalSteps(spec.root, "preorder", true, "en");
+    const ino = generateTraversalSteps(spec.root, "inorder", true, "en");
+    const post = generateTraversalSteps(spec.root, "postorder", true, "en");
+    const level = generateTraversalSteps(spec.root, "levelorder", true, "en");
+
+    expect(pre[pre.length - 1]?.sequence).toEqual(["10", "5", "3", "7", "15", "18"]);
+    expect(ino[ino.length - 1]?.sequence).toEqual(["3", "5", "7", "10", "15", "18"]);
+    expect(post[post.length - 1]?.sequence).toEqual(["3", "7", "5", "18", "15", "10"]);
+    expect(level[level.length - 1]?.sequence).toEqual(["10", "5", "15", "3", "7", "18"]);
+    expect(ino[2]?.visited).toHaveLength(2);
+    expect(ino[2]?.highlight).toHaveLength(1);
+  });
+
+  it("mounts Heap dual view in DOM and cross-highlights tree node, array cell, parent & children on hover", async () => {
+    setActiveLocale("zh");
+    const { host } = createSvgCapableDom();
+    const env = createMockServices();
+    const instance = await treeTemplateFactory.loadContext!(makeCtx({
+      directive: "heap",
+      bodySource: "[50, 30, 40, 10, 20, 35, 25]",
+      io: { readText: async () => "", services: env.services },
+    }));
+
+    instance.mount(host);
+    const rootMock = host as unknown as MockElement;
+    const cells = rootMock.findAll((el) => el.classList.contains("fv-tree-heap-cell"));
+    expect(cells).toHaveLength(7);
+
+    // Hover array cell index 1 (value 30 -> parent 0 (50), left 3 (10), right 4 (20))
+    const cell1 = cells.find((c) => c.getAttribute("data-heap-index") === "1")!;
+    cell1.dispatchEvent({ type: "mouseenter" });
+
+    const selfTreeNodes = rootMock.findAll(
+      (el) => el.classList.contains("fv-tree-node") && el.classList.contains("is-heap-self"),
+    );
+    const parentTreeNodes = rootMock.findAll(
+      (el) => el.classList.contains("fv-tree-node") && el.classList.contains("is-heap-parent"),
+    );
+    const childTreeNodes = rootMock.findAll(
+      (el) => el.classList.contains("fv-tree-node") && el.classList.contains("is-heap-child"),
+    );
+    expect(selfTreeNodes).toHaveLength(1);
+    expect(selfTreeNodes[0]?.getAttribute("data-heap-index")).toBe("1");
+    expect(parentTreeNodes).toHaveLength(1);
+    expect(parentTreeNodes[0]?.getAttribute("data-heap-index")).toBe("0");
+    expect(childTreeNodes.map((n) => n.getAttribute("data-heap-index")).sort()).toEqual(["3", "4"]);
+
+    const readoutText = rootMock
+      .findAll((el) => el.classList.contains("fastviz-readout-item"))
+      .map((el) => el.children.map((c) => c.textContent).join(":"))
+      .join(" | ");
+    expect(readoutText).toContain("i=1");
+    expect(readoutText).toContain("[0]=50");
+
+    instance.dispose();
+  });
+
+  it("supports subtree collapse/expand on click, traversal pills, showNullLeaves, and snapshot/restore", async () => {
+    const { host } = createSvgCapableDom();
+    const env = createMockServices();
+    const instance = await treeTemplateFactory.loadContext!(makeCtx({
+      parsedYaml: {
+        kind: "avl",
+        title: "AVL Demo",
+        showNullLeaves: true,
+        nodes: ["10(bf=0)", "5(bf=0)", "15(bf=+1)", "3", null, null, "18"],
+      },
+      io: { readText: async () => "", services: env.services },
+    }));
+
+    instance.mount(host);
+    const rootMock = host as unknown as MockElement;
+
+    // NIL leaves rendered because showNullLeaves: true
+    const nilNodes = rootMock.findAll((el) => el.classList.contains("fv-tree-shape-nil"));
+    expect(nilNodes.length).toBeGreaterThan(0);
+
+    // Click root node to collapse subtree
+    const treeNodesBefore = rootMock.findAll((el) => el.classList.contains("fv-tree-node") && !el.classList.contains("fv-tree-shape-nil"));
+    expect(treeNodesBefore).toHaveLength(5);
+    treeNodesBefore[0]!.dispatchEvent({ type: "click" });
+
+    const collapsedNodes = rootMock.findAll((el) => el.classList.contains("is-collapsed"));
+    expect(collapsedNodes).toHaveLength(1);
+
+    // Click inorder traversal pill
+    const inorderBtn = rootMock.findAll((el) => el.getAttribute("data-order") === "inorder")[0]!;
+    inorderBtn.dispatchEvent({ type: "click" });
+
+    const snap = instance.snapshot?.();
+    expect(snap).toMatchObject({ traversalOrder: "inorder" });
+
+    // Re-expand via Reset button / restore
+    instance.restore?.({ style: "ocean", collapsedIds: [], traversalOrder: "preorder", stepIndex: 1 });
+    const activeHalos = rootMock.findAll((el) => el.classList.contains("fv-tree-active-halo"));
+    expect(activeHalos).toHaveLength(1);
+
+    instance.dispose();
+  });
+
+  it("highlights root-to-node ancestor path on hover and supports custom steps with badges/values/edges", async () => {
+    const { host } = createSvgCapableDom();
+    const env = createMockServices();
+    const instance = await treeTemplateFactory.loadContext!(makeCtx({
+      parsedYaml: {
+        kind: "bst",
+        root: {
+          id: "r",
+          label: "10",
+          left: { id: "a", label: "5", left: { id: "b", label: "2" } },
+          right: { id: "c", label: "15" },
+        },
+        steps: [
+          {
+            title: "Compare at root",
+            caption: "Search 2 < 10 -> go left",
+            highlight: ["r"],
+            badges: { r: "cmp" },
+          },
+          {
+            title: "Found target",
+            highlight: ["b"],
+            visited: ["r", "a"],
+            edges: [["r", "a"], ["a", "b"]],
+            values: { b: "2!" },
+          },
+        ],
+      },
+      io: { readText: async () => "", services: env.services },
+    }));
+
+    instance.mount(host);
+    const rootMock = host as unknown as MockElement;
+
+    // Hover leaf node 'b' -> ancestors r, a, b highlighted
+    const nodeB = rootMock.findAll((el) => el.getAttribute("data-node-id") === "b")[0]!;
+    nodeB.dispatchEvent({ type: "mouseenter" });
+    const ancestorNodes = rootMock.findAll((el) => el.classList.contains("fv-tree-node") && el.classList.contains("is-ancestor"));
+    expect(ancestorNodes.map((n) => n.getAttribute("data-node-id")).sort()).toEqual(["a", "b", "r"]);
+
+    // Step to step 1 -> edge highlights + value override "2!"
+    const nextBtn = rootMock.findAll((el) => el.tagName === "button" && el.textContent.includes("下一步"))[0]!;
+    nextBtn.dispatchEvent({ type: "click" });
+    const stepEdges = rootMock.findAll((el) => el.classList.contains("fv-tree-edge") && el.classList.contains("is-step-active"));
+    expect(stepEdges).toHaveLength(2);
+    const allTexts = rootMock.findAll((el) => el.tagName === "text").map((t) => t.textContent);
+    expect(allTexts).toContain("2!");
+
+    instance.dispose();
+  });
+
+  it("updates hover, tap-to-inspect, heap cross-highlights, and traversal steps in-place without recreating <svg>, and supports viewport pan", async () => {
+    setActiveLocale("en");
+    const { host } = createSvgCapableDom();
+    const env = createMockServices();
+    const instance = await treeTemplateFactory.loadContext!(makeCtx({
+      directive: "heap",
+      bodySource: "[50, 30, 40, 10, 20, 35, 25]",
+      io: { readText: async () => "", services: env.services },
+    }));
+
+    instance.mount(host);
+    const rootMock = host as unknown as MockElement;
+    const stage = rootMock.querySelector(".fastviz-template-stage")!;
+    const staticLayer = rootMock.querySelector(".fastviz-static")!;
+    const initialSvg = staticLayer.querySelector("svg")!;
+    const initialViewBox = initialSvg.getAttribute("viewBox")!;
+
+    // Auto-fit viewBox includes padding (-12 -12 ...) and auto-sized stage height
+    expect(initialViewBox.startsWith("-12 -12 ")).toBe(true);
+    expect(stage.style.getPropertyValue("--fv-stage-height")).toMatch(/^\d+px$/);
+
+    // 1. Hover heap cell -> updates in-place (exact same <svg> node!)
+    const cell1 = rootMock.findAll((el) => el.classList.contains("fv-tree-heap-cell"))
+      .find((c) => c.getAttribute("data-heap-index") === "1")!;
+    cell1.dispatchEvent({ type: "mouseenter" });
+    expect(staticLayer.querySelector("svg")).toBe(initialSvg);
+    expect(rootMock.findAll((el) => el.classList.contains("is-heap-self"))).toHaveLength(2);
+    cell1.dispatchEvent({ type: "mouseleave" });
+    expect(staticLayer.querySelector("svg")).toBe(initialSvg);
+
+    // 2. Tap-to-inspect on heap cell (mobile-friendly click) keeps highlight & readout in-place
+    cell1.dispatchEvent({ type: "click" });
+    expect(staticLayer.querySelector("svg")).toBe(initialSvg);
+    expect(rootMock.findAll((el) => el.classList.contains("is-heap-self"))).toHaveLength(2);
+
+    // 3. Switch traversal order and advance steps -> updates in-place with same <svg>
+    const preBtn = rootMock.findAll((el) => el.getAttribute("data-order") === "preorder")[0]!;
+    preBtn.dispatchEvent({ type: "click" });
+    expect(staticLayer.querySelector("svg")).toBe(initialSvg);
+    expect(rootMock.findAll((el) => el.classList.contains("fv-tree-active-halo"))).toHaveLength(1);
+
+    const nextBtn = rootMock.findAll((el) => el.tagName === "button" && el.textContent.includes("Next"))[0]!;
+    nextBtn.dispatchEvent({ type: "click" });
+    expect(staticLayer.querySelector("svg")).toBe(initialSvg);
+    expect(rootMock.findAll((el) => el.classList.contains("fv-tree-active-halo"))).toHaveLength(1);
+
+    // 4. Drag-pan updates viewBox via SvgViewportController without recreating <svg>
+    stage.dispatchEvent({ type: "pointerdown", pointerType: "mouse", button: 0, pointerId: 1, clientX: 50, clientY: 50 });
+    stage.dispatchEvent({ type: "pointermove", pointerType: "mouse", pointerId: 1, clientX: 110, clientY: 90 });
+    stage.dispatchEvent({ type: "pointerup", pointerType: "mouse", pointerId: 1, clientX: 110, clientY: 90 });
+    env.flushRaf();
+    expect(staticLayer.querySelector("svg")).toBe(initialSvg);
+    expect(initialSvg.getAttribute("viewBox")).not.toBe(initialViewBox);
+
+    instance.dispose();
+  });
+});

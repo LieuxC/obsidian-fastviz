@@ -1,10 +1,18 @@
 import type { Diagnostics } from "../../core/runtime/diagnostics";
 import type { Plot3DFinish, ThemeInfo } from "../../core/types";
 
-type ThreeNamespace = typeof import("three");
+import type {
+  BufferGeometry,
+  Material,
+  MeshBasicMaterial,
+  Side,
+  Texture,
+  ThreeNamespace,
+  WebGLRenderer,
+} from "./threeSubset";
 
 export interface ManagedTexture {
-  texture: import("three").Texture;
+  texture: Texture;
   dispose: (diagnostics?: Diagnostics) => void;
 }
 
@@ -14,8 +22,8 @@ function makeHdrBasicMaterial(
   g: number,
   b: number,
   intensity: number,
-  side: import("three").Side = THREE.FrontSide,
-): import("three").MeshBasicMaterial {
+  side: Side = THREE.FrontSide,
+): MeshBasicMaterial {
   const color = new THREE.Color().setRGB(r * intensity, g * intensity, b * intensity, THREE.LinearSRGBColorSpace);
   return new THREE.MeshBasicMaterial({
     color,
@@ -32,20 +40,20 @@ function makeHdrBasicMaterial(
  */
 export function createStudioEnvironment(
   THREE: ThreeNamespace,
-  renderer: import("three").WebGLRenderer,
+  renderer: WebGLRenderer,
   theme: ThemeInfo,
   diagnostics?: Diagnostics,
 ): ManagedTexture {
   const isDark = theme.mode === "dark";
   const envScene = new THREE.Scene();
-  const tempGeometries: import("three").BufferGeometry[] = [];
-  const tempMaterials: import("three").Material[] = [];
+  const tempGeometries: BufferGeometry[] = [];
+  const tempMaterials: Material[] = [];
 
-  const trackGeo = <T extends import("three").BufferGeometry>(geo: T): T => {
+  const trackGeo = <T extends BufferGeometry>(geo: T): T => {
     tempGeometries.push(geo);
     return geo;
   };
-  const trackMat = <T extends import("three").Material>(mat: T): T => {
+  const trackMat = <T extends Material>(mat: T): T => {
     tempMaterials.push(mat);
     return mat;
   };

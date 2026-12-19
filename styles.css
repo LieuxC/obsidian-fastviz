@@ -165,6 +165,7 @@
 }
 
 .fastviz-appearance-dot {
+  background: var(--fv-swatch-color, currentColor);
   border-radius: 999px;
   box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.14);
   display: inline-block;
@@ -328,6 +329,8 @@
 /* Stage & Layers */
 .fastviz-stage {
   background-image: var(--fv-stage-tint);
+  height: var(--fv-stage-height, auto);
+  min-height: var(--fv-stage-min-height, 0px);
   outline: none;
   overflow: hidden;
   position: relative;
@@ -335,9 +338,22 @@
   width: 100%;
 }
 
+.fastviz-stage.is-mobile-guard,
+.fastviz-pipeline-topology.is-mobile-guard {
+  touch-action: pan-y;
+}
+
+.fastviz-stage.is-touch-active,
+.fastviz-pipeline-topology.is-touch-active {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--fv-accent) 52%, transparent);
+  touch-action: none;
+}
+
 .fastviz > .fastviz-stage:last-child,
 .fastviz > .fastviz-params:last-child,
-.fastviz > .fastviz-readout:last-child {
+.fastviz > .fastviz-readout:last-child,
+.fastviz > .fastviz-readout-bar:last-child,
+.fastviz > .fastviz-template-controls:last-child {
   border-radius: 0 0 11px 11px;
 }
 
@@ -377,6 +393,7 @@
 .fastviz-static canvas,
 .fastviz-static img,
 .fastviz-live canvas,
+.fastviz-static svg,
 .fastviz-static .fastviz-plot2d-svg {
   display: block;
   height: 100%;
@@ -498,7 +515,8 @@
 }
 
 .fastviz-hud-pills,
-.fastviz-hud-2d {
+.fastviz-hud-2d,
+.fv-viewport-hud {
   backdrop-filter: blur(14px) saturate(1.25);
   -webkit-backdrop-filter: blur(14px) saturate(1.25);
   background: var(--fv-glass-bg);
@@ -510,11 +528,12 @@
   padding: 2px;
 }
 
-.fastviz-hud-2d {
+.fastviz-hud-2d,
+.fv-viewport-hud {
   position: absolute;
   right: 0.65rem;
   top: 0.65rem;
-  z-index: 3;
+  z-index: 4;
 }
 
 .fastviz-hud-btn {
@@ -540,6 +559,19 @@
   color: var(--text-normal);
 }
 
+.fastviz-hud-btn.is-active {
+  background: color-mix(in srgb, var(--fv-accent) 18%, var(--background-primary));
+  color: var(--fv-accent);
+}
+
+.fastviz-hud-seed {
+  font-size: 0.78rem;
+}
+
+.fastviz-hud-seed.is-active {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fv-accent) 55%, transparent);
+}
+
 /* 3D Colorbar Pill */
 .fastviz-colorbar {
   align-items: center;
@@ -560,6 +592,7 @@
 }
 
 .fastviz-colorbar-bar {
+  background: var(--fv-colorbar-gradient, linear-gradient(to right, #38bdf8, #a855f7));
   border-radius: 999px;
   box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.12);
   display: inline-block;
@@ -627,7 +660,9 @@
   text-decoration: line-through;
 }
 
-.fastviz-legend-dot {
+.fastviz-legend-dot,
+.fastviz-pipeline-kind-dot {
+  background: var(--fv-swatch-color, currentColor);
   border-radius: 999px;
   display: inline-block;
   flex-shrink: 0;
@@ -662,6 +697,7 @@
 }
 
 .fastviz-readout-dot {
+  background: var(--fv-swatch-color, currentColor);
   border-radius: 999px;
   display: inline-block;
   height: 8px;
@@ -778,6 +814,13 @@
   background: var(--background-modifier-hover);
   border-color: color-mix(in srgb, var(--fv-accent) 48%, var(--background-modifier-border));
   color: var(--text-normal);
+}
+
+.fastviz-param-preset-btn.is-active {
+  background: color-mix(in srgb, var(--fv-accent) 16%, var(--background-primary));
+  border-color: color-mix(in srgb, var(--fv-accent) 58%, transparent);
+  color: var(--fv-accent);
+  font-weight: 600;
 }
 
 .fastviz-param-row {
@@ -943,6 +986,7 @@
 
 /* HTML Sandbox */
 .fastviz-sandbox-stage {
+  height: var(--fv-stage-height, 360px);
   overflow: hidden;
   position: relative;
   width: 100%;
@@ -1032,6 +1076,7 @@
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
+  min-height: var(--fv-min-height, 0px);
   padding: 0.65rem 0.85rem 0.85rem;
 }
 
@@ -1048,17 +1093,40 @@
 }
 
 .fastviz-pipeline-topology {
+  align-items: center;
   background: color-mix(in srgb, var(--background-secondary) 35%, transparent);
   border: 1px solid var(--fv-border);
   border-radius: 8px;
-  min-height: 180px;
+  cursor: grab;
+  display: flex;
+  height: var(--fv-topo-height, var(--fv-stage-height, 220px));
+  justify-content: center;
+  min-height: var(--fv-stage-min-height, 180px);
   overflow: hidden;
+  position: relative;
+  user-select: none;
+  width: 100%;
+}
+
+.fastviz-pipeline-topology.is-panning {
+  cursor: grabbing;
+}
+
+.fastviz-pipeline-topology > .fastviz-static {
+  align-items: center;
+  display: flex;
+  height: 100%;
+  inset: auto;
+  justify-content: center;
+  position: relative;
   width: 100%;
 }
 
 .fastviz-pipeline-topology-svg {
   display: block;
   height: 100%;
+  max-height: 100%;
+  max-width: 100%;
   overflow: visible;
   width: 100%;
 }
@@ -1134,6 +1202,7 @@
 }
 
 .fastviz-pipeline-timeline-canvas-wrap {
+  height: var(--fv-canvas-h, auto);
   min-height: 80px;
   overflow: hidden;
   position: relative;
@@ -1143,9 +1212,10 @@
 .fastviz-pipeline-timeline-base,
 .fastviz-pipeline-timeline-overlay {
   display: block;
+  height: var(--fv-canvas-h, 100%);
   inset: 0;
   position: absolute;
-  width: 100%;
+  width: var(--fv-canvas-w, 100%);
 }
 
 .fastviz-pipeline-timeline-overlay {
@@ -1163,10 +1233,12 @@
   color: var(--text-normal);
   font-size: 0.78rem;
   font-variant-numeric: tabular-nums;
+  left: var(--fv-tooltip-x, 0px);
   max-width: min(28rem, 88%);
   padding: 0.32rem 0.55rem;
   pointer-events: none;
   position: absolute;
+  top: var(--fv-tooltip-y, 0px);
   z-index: 4;
 }
 
@@ -1245,6 +1317,598 @@
   margin-top: 0.2rem;
 }
 
+/* Unified Template Controls, Auto-Fit Stage & Step Player */
+.fastviz-template-stage {
+  align-items: center;
+  cursor: grab;
+  display: flex;
+  justify-content: center;
+  min-height: var(--fv-stage-min-height, 180px);
+}
+
+.fastviz-stage.is-panning,
+.fastviz-template-stage.is-panning {
+  cursor: grabbing;
+}
+
+.fastviz-template-stage > .fastviz-static {
+  align-items: center;
+  display: flex;
+  height: 100%;
+  inset: auto;
+  justify-content: center;
+  position: relative;
+  width: 100%;
+}
+
+.fastviz-template-stage svg {
+  display: block;
+  height: 100%;
+  max-height: 100%;
+  max-width: 100%;
+  width: 100%;
+}
+
+.fv-svg-interactive {
+  cursor: pointer;
+}
+
+.fv-control-row {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.42rem;
+}
+
+.fv-control-label {
+  color: var(--text-muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.fv-control-input {
+  background: var(--background-primary);
+  border: 1px solid var(--fv-border);
+  border-radius: 7px;
+  color: var(--text-normal);
+  flex: 1 1 11rem;
+  font-family: var(--font-monospace, monospace);
+  font-size: 0.78rem;
+  height: 1.72rem;
+  min-width: 8rem;
+  padding: 0 0.5rem;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.fv-control-input:focus {
+  border-color: var(--fv-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--fv-accent) 20%, transparent);
+  outline: none;
+}
+
+.fv-control-input-sm {
+  flex: 0 1 7.5rem;
+  min-width: 5.5rem;
+  width: 7.5rem;
+}
+
+.fv-control-input-md {
+  flex: 0 1 9rem;
+  min-width: 6.5rem;
+  width: 9rem;
+}
+
+.fv-control-error {
+  color: var(--text-error, #ef4444);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.fastviz-template-controls {
+  background: var(--fv-panel-bg);
+  border-top: 1px solid var(--fv-border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.5rem 0.75rem;
+}
+
+.fastviz-template-controls:empty {
+  display: none;
+}
+
+.fastviz-step-player {
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+}
+
+.fastviz-step-player[hidden] {
+  display: none !important;
+}
+
+.fastviz-step-bar {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.42rem;
+}
+
+.fastviz-step-bar .fastviz-tool-button {
+  white-space: nowrap;
+}
+
+.fastviz-step-bar .fastviz-tool-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.fastviz-step-speed-label {
+  align-items: center;
+  color: var(--text-muted);
+  display: inline-flex;
+  font-size: 0.76rem;
+  gap: 0.3rem;
+  white-space: nowrap;
+}
+
+.fastviz-step-speed {
+  background: var(--background-primary);
+  border: 1px solid var(--fv-border);
+  border-radius: 6px;
+  color: var(--text-normal);
+  font-size: 0.75rem;
+  height: 1.65rem;
+  padding: 0 0.32rem;
+}
+
+.fastviz-step-slider {
+  --fv-progress: 0%;
+  flex: 1 1 8rem;
+  min-width: 6rem;
+}
+
+.fastviz-step-counter {
+  color: var(--text-muted);
+  font-family: var(--font-monospace, monospace);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  min-width: 3.4rem;
+  text-align: right;
+}
+
+.fastviz-step-caption {
+  background: color-mix(in srgb, var(--fv-accent) 5%, var(--background-primary));
+  border: 1px solid var(--fv-border);
+  border-radius: 8px;
+  color: var(--text-normal);
+  font-size: 0.83rem;
+  padding: 0.42rem 0.65rem;
+}
+
+.fastviz-step-caption-title {
+  display: block;
+  font-weight: 600;
+}
+
+.fastviz-step-caption-text {
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  line-height: 1.48;
+  margin-top: 0.16rem;
+}
+
+.fastviz-step-caption-text[hidden] {
+  display: none !important;
+}
+
+/* 2D Advanced Plot Primitives (Fill, Riemann, Vector Field, Streamlines) */
+.fastviz-fill {
+  pointer-events: none;
+  transition: opacity 140ms ease;
+}
+
+.fastviz-riemann-cell {
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.fastviz-vf-arrow,
+.fastviz-vf-head {
+  pointer-events: none;
+}
+
+.fastviz-streamline {
+  fill: none;
+  pointer-events: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.fastviz-streamline-user {
+  filter: drop-shadow(0 0 2px color-mix(in srgb, var(--fv-accent) 35%, transparent));
+}
+
+.fastviz-streamline-seed {
+  pointer-events: none;
+}
+
+/* Venn & Euler Diagram Template */
+.fastviz-venn-svg {
+  cursor: pointer;
+}
+
+.fastviz-venn-highlight-region {
+  transition: opacity 140ms ease;
+}
+
+.fastviz-venn-presets {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.32rem;
+}
+
+.fastviz-venn-clear-btn {
+  margin-left: auto;
+}
+
+.fastviz-venn-expr-row {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.fastviz-venn-expr-label {
+  color: var(--text-muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.fastviz-venn-expr-input {
+  background: var(--background-primary);
+  border: 1px solid var(--fv-border);
+  border-radius: 7px;
+  color: var(--text-normal);
+  flex: 1 1 12rem;
+  font-family: var(--font-monospace, monospace);
+  font-size: 0.78rem;
+  height: 1.72rem;
+  min-width: 9rem;
+  padding: 0 0.5rem;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.fastviz-venn-expr-input:focus {
+  border-color: var(--fv-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--fv-accent) 20%, transparent);
+  outline: none;
+}
+
+.fastviz-venn-expr-error {
+  color: var(--text-error, #ef4444);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+/* Tree & Advanced Tree Template */
+.fv-tree-traversal-bar {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.fv-tree-traversal-label {
+  color: var(--text-muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+  margin-right: 0.15rem;
+  white-space: nowrap;
+}
+
+.fv-tree-traversal-pill.is-active {
+  background: color-mix(in srgb, var(--fv-accent) 16%, var(--background-primary));
+  border-color: color-mix(in srgb, var(--fv-accent) 56%, transparent);
+  color: var(--fv-accent);
+  font-weight: 600;
+}
+
+.fv-tree-node,
+.fv-tree-heap-cell {
+  cursor: pointer;
+  transition: filter 120ms ease, opacity 120ms ease;
+}
+
+.fv-tree-node:hover,
+.fv-tree-heap-cell:hover {
+  filter: brightness(1.06);
+}
+
+.fv-tree-edge,
+.fv-tree-leaf-link {
+  transition: stroke 140ms ease, stroke-width 140ms ease, opacity 140ms ease;
+}
+
+/* CS Data Structures & Finite State Automaton Template */
+.fv-ds-fsm-bar {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.fv-ds-fsm-label {
+  color: var(--text-muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.fv-ds-fsm-input {
+  background: var(--background-primary);
+  border: 1px solid var(--fv-border);
+  border-radius: 7px;
+  color: var(--text-normal);
+  font-family: var(--font-monospace, monospace);
+  font-size: 0.79rem;
+  height: 1.72rem;
+  min-width: 10rem;
+  padding: 0 0.5rem;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.fv-ds-fsm-input:focus {
+  border-color: var(--fv-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--fv-accent) 20%, transparent);
+  outline: none;
+}
+
+.fv-ds-fsm-tape {
+  align-items: center;
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.22rem;
+  font-family: var(--font-monospace, monospace);
+}
+
+.fv-ds-tape-char {
+  background: var(--background-primary);
+  border: 1px solid var(--fv-border);
+  border-radius: 5px;
+  color: var(--text-normal);
+  display: inline-flex;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+  padding: 0.1rem 0.36rem;
+  transition: background-color 120ms ease, border-color 120ms ease, opacity 120ms ease;
+}
+
+.fv-ds-tape-char.is-active {
+  background: var(--fv-accent);
+  border-color: var(--fv-accent);
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.fv-ds-tape-char.is-consumed {
+  opacity: 0.52;
+}
+
+.fv-ds-tape-char.is-empty {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.fv-fsm-verdict {
+  font-family: var(--font-monospace, monospace);
+  font-weight: 700;
+}
+
+.fv-ds-cell,
+.fv-ds-ll-node,
+.fv-ds-graph-node,
+.fv-ds-hash-slot,
+.fv-ds-hash-entry,
+.fv-ds-stack-item,
+.fv-ds-queue-item {
+  cursor: pointer;
+  transition: filter 120ms ease, opacity 120ms ease;
+}
+
+.fv-ds-cell:hover,
+.fv-ds-ll-node:hover,
+.fv-ds-graph-node:hover,
+.fv-ds-hash-slot:hover,
+.fv-ds-hash-entry:hover {
+  filter: brightness(1.06);
+}
+
+/* Systems Bitfield, Struct Alignment & Memory Layout Template */
+.fastviz-tpl-mem .fastviz-param-presets {
+  align-items: center;
+  gap: 0.35rem 0.45rem;
+}
+
+.fastviz-tpl-mem .fastviz-param-number {
+  flex: 0 1 9.5rem;
+  min-width: 6.5rem;
+  text-align: left;
+  width: auto;
+}
+
+.fv-mem-bit-cell,
+.fv-mem-struct-cell,
+.fv-mem-slot {
+  cursor: pointer;
+  transition: filter 110ms ease, opacity 110ms ease;
+}
+
+.fv-mem-bit-cell:hover,
+.fv-mem-struct-cell:hover,
+.fv-mem-slot:hover {
+  filter: brightness(1.08);
+}
+
+.fv-mem-pointer-curve {
+  transition: stroke 140ms ease, stroke-width 140ms ease, opacity 140ms ease;
+}
+
+/* Matrices & 2D Linear Transformation Template */
+.fv-matrix-cell {
+  cursor: pointer;
+  transition: filter 110ms ease, opacity 110ms ease;
+}
+
+.fv-matrix-cell:hover {
+  filter: brightness(1.06);
+}
+
+.fastviz-tpl-matrix .fastviz-param-row {
+  grid-template-columns: auto auto minmax(6rem, 1fr) 3.8rem;
+}
+
+.fv-transform-det-parallelogram,
+.fv-transform-unit-ellipse,
+.fv-transform-eigenvector,
+.fv-transform-basis-vector {
+  transition: opacity 140ms ease;
+}
+
+.fv-transform-tick-label,
+.fv-transform-hud-overlay {
+  pointer-events: none;
+  user-select: none;
+}
+
+/* Command Palette Template Picker Modal */
+.fastviz-modal-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  padding: 0.42rem 0.65rem;
+}
+
+.fastviz-modal-item-top {
+  align-items: center;
+  display: flex;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.fastviz-modal-badge {
+  background: color-mix(in srgb, var(--interactive-accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--interactive-accent) 34%, transparent);
+  border-radius: 999px;
+  color: var(--interactive-accent);
+  flex-shrink: 0;
+  font-size: 0.69rem;
+  font-weight: 600;
+  line-height: 1.3;
+  padding: 0.08rem 0.48rem;
+}
+
+.fastviz-modal-title {
+  color: var(--text-normal);
+  flex: 1 1 auto;
+  font-size: 0.88rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fastviz-modal-lang {
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 5px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  font-family: var(--font-monospace, monospace);
+  font-size: 0.7rem;
+  padding: 0.05rem 0.36rem;
+}
+
+.fastviz-modal-desc {
+  color: var(--text-muted);
+  font-size: 0.77rem;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Mobile & Narrow Viewport Responsive Adaptations */
+@media (max-width: 560px) {
+  .fastviz-header {
+    gap: 0.35rem;
+    padding: 0.35rem 0.5rem;
+  }
+
+  .fastviz-subtitle {
+    max-width: 11.5rem;
+  }
+
+  .fastviz-toolbar {
+    gap: 0.25rem;
+  }
+
+  .fastviz-tool-button {
+    justify-content: center;
+    min-height: 2.05rem;
+    min-width: 2.05rem;
+    padding: 0 0.45rem;
+  }
+
+  .fastviz-toolbar .fastviz-tool-button span:not(.fastviz-appearance-dot) {
+    display: none;
+  }
+
+  .fastviz-appearance-popover {
+    left: auto;
+    max-width: calc(100vw - 1.5rem);
+    min-width: min(15.5rem, calc(100vw - 1.5rem));
+    right: 0;
+  }
+
+  .fastviz-appearance-chip {
+    min-height: 1.9rem;
+  }
+
+  .fastviz-hud-btn {
+    font-size: 0.8rem;
+    min-height: 1.95rem;
+    min-width: 1.95rem;
+  }
+
+  .fastviz-params:not([hidden]) {
+    grid-template-columns: 1fr;
+    padding: 0.5rem 0.55rem;
+  }
+
+  .fastviz-param-row {
+    gap: 0.42rem;
+    grid-template-columns: auto auto minmax(4.5rem, 1fr) 4.1rem;
+  }
+
+  .fastviz-param-input {
+    height: 7px;
+  }
+
+  .fastviz-param-input::-webkit-slider-thumb {
+    height: 22px;
+    width: 22px;
+  }
+
+  .fastviz-template-controls {
+    padding: 0.45rem 0.55rem;
+  }
+}
+
 @media print {
   .fastviz {
     box-shadow: none;
@@ -1258,6 +1922,14 @@
   .fastviz-stage {
     background-image: none !important;
     break-inside: avoid;
+    overflow: visible;
+    page-break-inside: avoid;
+  }
+
+  .fastviz-readout-bar:not([hidden]) {
+    background: transparent;
+    border-top: 1px solid var(--background-modifier-border);
+    break-inside: avoid;
     page-break-inside: avoid;
   }
 
@@ -1265,6 +1937,7 @@
   .fastviz-toolbar,
   .fastviz-hud-3d,
   .fastviz-hud-2d,
+  .fv-viewport-hud,
   .fastviz-colorbar,
   .fastviz-legend,
   .fastviz-readout,
@@ -1273,7 +1946,8 @@
   .fastviz-pipeline-controls,
   .fastviz-pipeline-timeline-header,
   .fastviz-pipeline-tooltip,
-  .fastviz-readout-bar,
+  .fastviz-template-controls,
+  .fastviz-step-player,
   .fastviz-params,
   .fastviz-hint {
     display: none !important;

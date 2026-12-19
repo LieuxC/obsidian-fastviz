@@ -159,15 +159,62 @@ export interface Plot3DSpec {
   colormapExplicit?: boolean;
 }
 
+export interface Curve2DAppearance {
+  color?: string;
+  dashed?: boolean;
+  width?: number;
+  opacity?: number;
+  label?: string;
+}
+
 export type Curve2D =
-  | { type: "function"; y: string }
-  | { type: "parametric"; x: string; y: string; t: Range };
+  | ({ type: "function"; y: string } & Curve2DAppearance)
+  | ({ type: "parametric"; x: string; y: string; t: Range } & Curve2DAppearance)
+  | ({ type: "polar"; r: string; theta: Range } & Curve2DAppearance)
+  | ({ type: "implicit"; expr: string; iso?: number; resolution?: number } & Curve2DAppearance);
+
+export type FillCondition2D = "all" | "y1>=y2" | "y1<=y2";
+
+export interface Fill2DSpec {
+  y1: string | number;
+  y2?: string | number;
+  domain?: [string | number, string | number];
+  color?: string;
+  opacity?: number;
+  where?: FillCondition2D;
+}
+
+export type RiemannMethod = "left" | "right" | "midpoint" | "trapezoid";
+
+export interface Riemann2DSpec {
+  expr: string;
+  domain: [string | number, string | number];
+  n?: number | string;
+  method?: RiemannMethod;
+  color?: string;
+  opacity?: number;
+}
+
+export interface VectorField2DSpec {
+  dx: string;
+  dy: string;
+  density?: number;
+  scale?: number;
+  color?: string;
+  colorByMagnitude?: boolean;
+  streamlines?: boolean;
+  seeds?: Array<[number, number]>;
+}
 
 export interface Plot2DSpec {
   kind: "plot";
   curves: Curve2D[];
   vectors?: Vector2DSpec[];
   points?: Point2DSpec[];
+  fills?: Fill2DSpec[];
+  riemann?: Riemann2DSpec;
+  vectorField?: VectorField2DSpec;
+  polarGrid?: boolean;
   x: Range;
   y: Range | null;
   params: ParamSpec[];
@@ -258,4 +305,56 @@ export interface Point2DData {
 export interface CurveData {
   points: Float64Array;
   yFinite: Range | null;
+}
+
+/** 2D 区域填充多边形（顺时针/闭合顶点，x、y 交替）。 */
+export interface FillPolygon2D {
+  points: Float64Array;
+}
+
+export interface Fill2DData {
+  polygons: FillPolygon2D[];
+}
+
+export interface RiemannCell2D {
+  x0: number;
+  x1: number;
+  yLeft: number;
+  yRight: number;
+  valid: boolean;
+}
+
+export interface Riemann2DData {
+  cells: RiemannCell2D[];
+  n: number;
+  method: RiemannMethod;
+  domain: Range;
+  sum: number;
+  referenceIntegral: number;
+  error: number;
+}
+
+export interface VectorFieldArrow2D {
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  magnitude: number;
+  normalizedMagnitude: number;
+}
+
+export interface VectorFieldStreamline2D {
+  /** x、y 交替；NaN 表示断开。 */
+  points: Float64Array;
+  seedX: number;
+  seedY: number;
+  isUserSeed: boolean;
+}
+
+export interface VectorField2DData {
+  arrows: VectorFieldArrow2D[];
+  streamlines: VectorFieldStreamline2D[];
+  cellWidth: number;
+  cellHeight: number;
+  maxMagnitude: number;
 }

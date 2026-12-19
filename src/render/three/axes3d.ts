@@ -3,10 +3,17 @@ import type { Diagnostics } from "../../core/runtime/diagnostics";
 import type { Range, ThemeInfo } from "../../core/types";
 import { formatTick, niceTicks } from "../../core/math";
 
-type ThreeNamespace = typeof import("three");
+import type {
+  CanvasTexture,
+  Color,
+  Group,
+  Sprite,
+  ThreeNamespace,
+  Vector3,
+} from "./threeSubset";
 
 export interface Axes3D {
-  object: import("three").Group;
+  object: Group;
   updateTheme(theme: ThemeInfo): void;
   dispose(): void;
 }
@@ -27,7 +34,7 @@ function blendOpaqueLineColor(
   fgColor: string,
   bgColor: string,
   alpha: number,
-): import("three").Color {
+): Color {
   const fg = new THREE.Color(fgColor);
   const bg = new THREE.Color(bgColor);
   return bg.lerp(fg, alpha);
@@ -45,7 +52,7 @@ export function createAxes3D(
   const yTicks = niceTicks(bounds.y.min, bounds.y.max, 5);
   const zTicks = niceTicks(bounds.z.min, bounds.z.max, 5);
 
-  const primaryEdges: import("three").Vector3[] = [
+  const primaryEdges: Vector3[] = [
     // Base perimeter on z = -0.7
     new THREE.Vector3(-1, -1, -0.7), new THREE.Vector3(1, -1, -0.7),
     new THREE.Vector3(1, -1, -0.7), new THREE.Vector3(1, 1, -0.7),
@@ -67,7 +74,7 @@ export function createAxes3D(
     primaryEdges.push(new THREE.Vector3(-1, -1, z), new THREE.Vector3(-1.03, -1.03, z));
   }
 
-  const secondaryEdges: import("three").Vector3[] = [
+  const secondaryEdges: Vector3[] = [
     // Subtle rear pillars and top rear frame (leaves front view unobstructed)
     new THREE.Vector3(-1, 1, -0.7), new THREE.Vector3(-1, 1, 0.7),
     new THREE.Vector3(1, 1, -0.7), new THREE.Vector3(1, 1, 0.7),
@@ -107,8 +114,8 @@ export function createAxes3D(
   object.add(secondaryLines);
   diagnostics.inc("geometries");
 
-  const sprites = new Set<import("three").Sprite>();
-  const textures = new Set<import("three").CanvasTexture>();
+  const sprites = new Set<Sprite>();
+  const textures = new Set<CanvasTexture>();
   let disposed = false;
 
   const clearLabels = (): void => {

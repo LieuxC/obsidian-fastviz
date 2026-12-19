@@ -1,11 +1,13 @@
 import { FastVizError } from "../../core/errors";
+import { getUiStrings } from "../../core/i18n";
 
 function categoryFor(code: string): string {
-  if (code.startsWith("EXPR_")) return "表达式错误";
-  if (code.startsWith("CONFIG_")) return "配置错误";
-  if (code.startsWith("FILE_")) return "文件错误";
-  if (code.startsWith("DATA_")) return "数据错误";
-  return "内部错误";
+  const categories = getUiStrings().errorCard.categories;
+  if (code.startsWith("EXPR_")) return categories.expr;
+  if (code.startsWith("CONFIG_")) return categories.config;
+  if (code.startsWith("FILE_")) return categories.file;
+  if (code.startsWith("DATA_")) return categories.data;
+  return categories.internal;
 }
 
 export function toFastVizError(error: unknown): FastVizError {
@@ -15,30 +17,28 @@ export function toFastVizError(error: unknown): FastVizError {
 }
 
 export function renderErrorCard(parent: HTMLElement, error: FastVizError, source: string): HTMLDivElement {
+  const strings = getUiStrings().errorCard;
   parent.replaceChildren();
   const card = parent.createDiv({
     cls: "fastviz-error",
     attr: { role: "alert" },
   });
 
-  card.createEl("strong", { text: `FastViz：${categoryFor(error.code)}` });
+  card.createEl("strong", { text: `${strings.prefix}${categoryFor(error.code)}` });
   card.createDiv({ cls: "fastviz-error-message", text: error.message });
 
   const line = error.detail?.line;
   const column = error.detail?.column;
   if (line !== undefined || column !== undefined) {
-    const parts: string[] = [];
-    if (line !== undefined) parts.push(`第 ${line} 行`);
-    if (column !== undefined) parts.push(`第 ${column} 列`);
-    card.createDiv({ cls: "fastviz-error-location", text: `位置：${parts.join("，")}` });
+    card.createDiv({ cls: "fastviz-error-location", text: strings.location(line, column) });
   }
 
   if (error.detail?.hint) {
-    card.createDiv({ cls: "fastviz-error-hint", text: `提示：${error.detail.hint}` });
+    card.createDiv({ cls: "fastviz-error-hint", text: `${strings.hintPrefix}${error.detail.hint}` });
   }
 
   const details = card.createEl("details");
-  details.createEl("summary", { text: "源码" });
+  details.createEl("summary", { text: strings.sourceSummary });
   details.createEl("pre", { text: source });
   return card;
 }

@@ -1,25 +1,36 @@
 import { FastVizError } from "../../core/errors";
-import { cameraPosition, formatTick, niceTicks } from "../../core/math";
+import { cameraPosition } from "../../core/math";
 import { resolvePlot3DBounds } from "../../core/runtime/plotModel";
 import type {
   Colormap,
-  Curve3DData,
   Plot3DFinish,
-  Plot3DSpec,
   PlotStyle,
-  Point3DData,
   Range,
   SurfaceData,
   ThemeInfo,
-  Vector3DData,
   View3D,
 } from "../../core/types";
 import { sampleColormap } from "../colormap";
 import { getPlotStylePreset, resolveSurfaceAppearance, type ResolvedSurfaceAppearance } from "../styles";
+import {
+  cross,
+  drawAxesForeground,
+  drawBackFrameAndFloor,
+  drawCurvesAndPoints2D,
+  drawSurfaceBorder2D,
+  makeProjector,
+  normalize,
+  normalizeAxis,
+  unionRange,
+  type Paint3DExtras,
+  type Projector3D,
+  type ScreenPoint,
+  type Vec3,
+} from "./softwareAxes";
 
-type Vec3 = [number, number, number];
-type ScreenPoint = { x: number; y: number; depth: number; distance: number };
-type Quad = {
+export type { Paint3DExtras };
+
+interface Quad {
   a: ScreenPoint;
   b: ScreenPoint;
   c: ScreenPoint;
@@ -36,42 +47,98 @@ type Quad = {
   meshColor: string;
   contourAlpha: number;
   contourColor: string;
-};
-
-export interface Paint3DExtras {
-  spec?: Plot3DSpec;
-  hiddenSurfaces?: ReadonlySet<number>;
-  curvesData?: readonly Curve3DData[];
-  pointsData?: readonly Point3DData[];
-  vectorsData?: readonly Vector3DData[];
-  finish?: Plot3DFinish;
-  contours?: boolean;
-  floorProjection?: boolean;
 }
 
 const MAX_CELLS_PER_SIDE = 48;
-const FOV_RADIANS = 35 * Math.PI / 180;
 
-function subtract(a: Vec3, b: Vec3): Vec3 {
-  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+// Reusable module-scoped typed scratch buffers to avoid GC churn during static orbit dragging.
+let sortDepthScratch = new Float64Array(4096);
+let sortIndexScratch = new Int32Array(4096);
+let sortStackScratch = new Int32Array(128);
+const colorScratch = new Float32Array(3);
+
+function ensureSortCapacity(count: number): void {
+  if (sortDepthScratch.length >= count) return;
+  let nextCap = sortDepthScratch.length;
+  while (nextCap < count) nextCap *= 2;
+  sortDepthScratch = new Float64Array(nextCap);
+  sortIndexScratch = new Int32Array(nextCap);
 }
 
-function cross(a: Vec3, b: Vec3): Vec3 {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
+function ensureSortStack(minLen: number): void {
+  if (sortStackScratch.length >= minLen) return;
+  const next = new Int32Array(Math.max(minLen, sortStackScratch.length * 2));
+  next.set(sortStackScratch);
+  sortStackScratch = next;
 }
 
-function dot(a: Vec3, b: Vec3): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
+function sortIndicesByDepthDesc(indices: Int32Array, depths: Float64Array, count: number): void {
+  if (count <= 1) return;
+  let sp = 0;
+  sortStackScratch[sp++] = 0;
+  sortStackScratch[sp++] = count - 1;
 
-function normalize(vector: Vec3): Vec3 {
-  const length = Math.hypot(vector[0], vector[1], vector[2]);
-  if (!(length > 0) || !Number.isFinite(length)) return [0, 0, 0];
-  return [vector[0] / length, vector[1] / length, vector[2] / length];
+  while (sp > 0) {
+    const hi = sortStackScratch[--sp]!;
+    const lo = sortStackScratch[--sp]!;
+    if (hi - lo <= 16) {
+      for (let i = lo + 1; i <= hi; i += 1) {
+        const idx = indices[i]!;
+        const d = depths[idx]!;
+        let j = i - 1;
+        while (j >= lo && depths[indices[j]!]! < d) {
+          indices[j + 1] = indices[j]!;
+          j -= 1;
+        }
+        indices[j + 1] = idx;
+      }
+      continue;
+    }
+
+    const mid = (lo + hi) >> 1;
+    const dLo = depths[indices[lo]!]!;
+    const dMid = depths[indices[mid]!]!;
+    const dHi = depths[indices[hi]!]!;
+    let pivot: number;
+    if ((dLo >= dMid && dMid >= dHi) || (dHi >= dMid && dMid >= dLo)) pivot = dMid;
+    else if ((dMid >= dLo && dLo >= dHi) || (dHi >= dLo && dLo >= dMid)) pivot = dLo;
+    else pivot = dHi;
+
+    let i = lo - 1;
+    let j = hi + 1;
+    for (;;) {
+      do { i += 1; } while (depths[indices[i]!]! > pivot);
+      do { j -= 1; } while (depths[indices[j]!]! < pivot);
+      if (i >= j) break;
+      const tmp = indices[i]!;
+      indices[i] = indices[j]!;
+      indices[j] = tmp;
+    }
+
+    if (j - lo > hi - (j + 1)) {
+      if (lo < j) {
+        ensureSortStack(sp + 2);
+        sortStackScratch[sp++] = lo;
+        sortStackScratch[sp++] = j;
+      }
+      if (j + 1 < hi) {
+        ensureSortStack(sp + 2);
+        sortStackScratch[sp++] = j + 1;
+        sortStackScratch[sp++] = hi;
+      }
+    } else {
+      if (j + 1 < hi) {
+        ensureSortStack(sp + 2);
+        sortStackScratch[sp++] = j + 1;
+        sortStackScratch[sp++] = hi;
+      }
+      if (lo < j) {
+        ensureSortStack(sp + 2);
+        sortStackScratch[sp++] = lo;
+        sortStackScratch[sp++] = j;
+      }
+    }
+  }
 }
 
 function quadLighting(
@@ -82,6 +149,7 @@ function quadLighting(
   d: number,
   viewDir: Vec3,
   keyLight: Vec3,
+  halfVec: Vec3,
 ): { diffuse: number; specular: number; ndotv: number; ndotl: number } {
   const offsetA = a * 3;
   const offsetB = b * 3;
@@ -113,54 +181,9 @@ function quadLighting(
   const ndotl = Math.max(0, fnx * keyLight[0] + fny * keyLight[1] + fnz * keyLight[2]);
   const sky = 0.5 + 0.5 * fnz;
   const diffuse = 0.54 + 0.16 * sky + 0.34 * ndotl;
-
-  const halfVec = normalize([keyLight[0] + viewDir[0], keyLight[1] + viewDir[1], keyLight[2] + viewDir[2]]);
   const ndoth = Math.max(0, fnx * halfVec[0] + fny * halfVec[1] + fnz * halfVec[2]);
   const specular = Math.pow(ndoth, 28) * 0.14;
   return { diffuse, specular, ndotv, ndotl };
-}
-
-function unionRange(ranges: Range[]): Range {
-  if (ranges.length === 0) return { min: -1, max: 1 };
-  return {
-    min: Math.min(...ranges.map((range) => range.min)),
-    max: Math.max(...ranges.map((range) => range.max)),
-  };
-}
-
-function normalizeAxis(value: number, range: Range, halfSpan: number): number {
-  const span = range.max - range.min;
-  if (!(span > 0)) return 0;
-  const center = range.min + span / 2;
-  return (value - center) * (2 * halfSpan / span);
-}
-
-function fraction(value: number, range: Range): number {
-  const span = range.max - range.min;
-  return span > 0 ? (value - range.min) / span : 0.5;
-}
-
-function makeProjector(
-  camera: Vec3,
-  width: number,
-  height: number,
-): (point: Vec3) => ScreenPoint | null {
-  const direction = normalize([-camera[0], -camera[1], -camera[2]]);
-  const right = normalize(cross(direction, [0, 0, 1]));
-  const up = normalize(cross(right, direction));
-  const focalLength = (height / 2) / Math.tan(FOV_RADIANS / 2);
-
-  return (point): ScreenPoint | null => {
-    const relative = subtract(point, camera);
-    const depth = dot(relative, direction);
-    if (!(depth > 0) || !Number.isFinite(depth)) return null;
-    return {
-      x: width / 2 + (dot(relative, right) * focalLength) / depth,
-      y: height / 2 - (dot(relative, up) * focalLength) / depth,
-      depth,
-      distance: Math.hypot(relative[0], relative[1], relative[2]),
-    };
-  };
 }
 
 function normalizedVertices(
@@ -193,7 +216,6 @@ function shadeQuadByFinish(
   baseOpacity: number,
   finish: Plot3DFinish,
   isDark: boolean,
-  color: Float32Array,
 ): { color: string; opacity: number } {
   let baseR: number;
   let baseG: number;
@@ -205,10 +227,10 @@ function shadeQuadByFinish(
   } else {
     const span = zRange.max - zRange.min;
     const t = span > 0 ? Math.min(1, Math.max(0, (z - zRange.min) / span)) : 0.5;
-    sampleColormap(colormap, t, color, 0);
-    baseR = color[0] ?? 0;
-    baseG = color[1] ?? 0;
-    baseB = color[2] ?? 0;
+    sampleColormap(colormap, t, colorScratch, 0);
+    baseR = colorScratch[0] ?? 0;
+    baseG = colorScratch[1] ?? 0;
+    baseB = colorScratch[2] ?? 0;
   }
 
   let r = baseR * lighting.diffuse + lighting.specular;
@@ -357,7 +379,6 @@ function shadeQuadByFinish(
       b = bB * (1 - m) + glowB * m;
       opacity = Math.min(0.88, Math.max(0.14, baseOpacity * 0.26 + fresnel * 0.56));
     } else {
-      // Light mode: crisp energy-conserving translucent optical hologram (no white blowout)
       const bR = 0.88 * 0.30 + baseR * 0.70;
       const bG = 0.95 * 0.30 + baseG * 0.70;
       const bB = 0.99 * 0.30 + baseB * 0.70;
@@ -445,11 +466,30 @@ function strokeQuadContours(
   ctx.restore();
 }
 
+function surfaceNormalizedSpan(vertices: Float32Array, valid: Uint8Array): number {
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < valid.length; i += 1) {
+    if (valid[i] !== 1) continue;
+    const ox = vertices[i * 3] ?? 0;
+    const oy = vertices[i * 3 + 1] ?? 0;
+    if (ox < minX) minX = ox;
+    if (ox > maxX) maxX = ox;
+    if (oy < minY) minY = oy;
+    if (oy > maxY) maxY = oy;
+  }
+  const sx = Number.isFinite(maxX - minX) ? maxX - minX : 1;
+  const sy = Number.isFinite(maxY - minY) ? maxY - minY : 1;
+  return Math.max(sx, sy);
+}
+
 function drawFloorProjection2D(
   ctx: CanvasRenderingContext2D,
   surface: SurfaceData,
   vertices: Float32Array,
-  project: (point: Vec3) => ScreenPoint | null,
+  project: Projector3D,
   zRange: Range,
   colormap: Colormap,
   visual: ResolvedSurfaceAppearance,
@@ -460,12 +500,9 @@ function drawFloorProjection2D(
   const maxCells = Math.max(4, Math.round(28 * Math.min(1, Math.max(0.22, normSpan / 1.8))));
   const stride = Math.max(1, Math.ceil((surface.nu - 1) / maxCells));
   const projected = new Array<ScreenPoint | null>(surface.nu * surface.nv);
+  const zSpan = zRange.max - zRange.min;
   const zAt = (index: number): number => surface.positions[index * 3 + 2] ?? 0;
-  const hAt = (index: number): number => {
-    const span = zRange.max - zRange.min;
-    return span > 0 ? Math.min(1, Math.max(0, (zAt(index) - zRange.min) / span)) : 0.5;
-  };
-  const colorBuf = new Float32Array(3);
+  const hAt = (index: number): number => (zSpan > 0 ? Math.min(1, Math.max(0, (zAt(index) - zRange.min) / zSpan)) : 0.5);
   const solidRgb = visual.useColormap ? null : visual.solidRgb;
 
   const projectVertex = (index: number): ScreenPoint | null => {
@@ -512,10 +549,10 @@ function drawFloorProjection2D(
         rgbG = solidRgb[1];
         rgbB = solidRgb[2];
       } else {
-        sampleColormap(colormap, avgH, colorBuf, 0);
-        rgbR = colorBuf[0] ?? 0;
-        rgbG = colorBuf[1] ?? 0;
-        rgbB = colorBuf[2] ?? 0;
+        sampleColormap(colormap, avgH, colorScratch, 0);
+        rgbR = colorScratch[0] ?? 0;
+        rgbG = colorScratch[1] ?? 0;
+        rgbB = colorScratch[2] ?? 0;
       }
 
       ctx.save();
@@ -537,30 +574,12 @@ function drawFloorProjection2D(
   }
 }
 
-function surfaceNormalizedSpan(vertices: Float32Array, valid: Uint8Array): number {
-  let minX = Number.POSITIVE_INFINITY;
-  let maxX = Number.NEGATIVE_INFINITY;
-  let minY = Number.POSITIVE_INFINITY;
-  let maxY = Number.NEGATIVE_INFINITY;
-  for (let i = 0; i < valid.length; i += 1) {
-    if (valid[i] !== 1) continue;
-    const ox = vertices[i * 3] ?? 0;
-    const oy = vertices[i * 3 + 1] ?? 0;
-    minX = Math.min(minX, ox);
-    maxX = Math.max(maxX, ox);
-    minY = Math.min(minY, oy);
-    maxY = Math.max(maxY, oy);
-  }
-  const sx = Number.isFinite(maxX - minX) ? maxX - minX : 1;
-  const sy = Number.isFinite(maxY - minY) ? maxY - minY : 1;
-  return Math.max(sx, sy);
-}
-
-function makeMeshTriangles(
+function appendMeshTriangles(
+  out: Quad[],
   surface: SurfaceData,
   vertices: Float32Array,
   camera: Vec3,
-  project: (point: Vec3) => ScreenPoint | null,
+  project: Projector3D,
   zRange: Range,
   colormap: Colormap,
   visual: ResolvedSurfaceAppearance,
@@ -571,10 +590,9 @@ function makeMeshTriangles(
   contours: boolean,
   isDark: boolean,
   accentColor: string,
-): Quad[] {
+): void {
   const indices = surface.indices;
-  if (indices === undefined || indices.length < 3) return [];
-  const tris: Quad[] = [];
+  if (indices === undefined || indices.length < 3) return;
   const viewDir = normalize(camera);
   const right = normalize(cross([-viewDir[0], -viewDir[1], -viewDir[2]], [0, 0, 1]));
   const up = normalize(cross(right, [-viewDir[0], -viewDir[1], -viewDir[2]]));
@@ -583,7 +601,7 @@ function makeMeshTriangles(
     viewDir[1] + right[1] * 0.45 + up[1] * 0.65,
     viewDir[2] + right[2] * 0.45 + up[2] * 0.65,
   ]);
-  const color = new Float32Array(3);
+  const halfVec = normalize([keyLight[0] + viewDir[0], keyLight[1] + viewDir[1], keyLight[2] + viewDir[2]]);
   const solidRgb = visual.useColormap ? null : visual.solidRgb;
   const vertexCount = surface.valid.length;
   const projected = new Array<ScreenPoint | null>(vertexCount);
@@ -658,7 +676,6 @@ function makeMeshTriangles(
     const ndotl = Math.max(0, fnx * keyLight[0] + fny * keyLight[1] + fnz * keyLight[2]);
     const sky = 0.5 + 0.5 * fnz;
     const diffuse = 0.54 + 0.16 * sky + 0.34 * ndotl;
-    const halfVec = normalize([keyLight[0] + viewDir[0], keyLight[1] + viewDir[1], keyLight[2] + viewDir[2]]);
     const ndoth = Math.max(0, fnx * halfVec[0] + fny * halfVec[1] + fnz * halfVec[2]);
     const specular = Math.pow(ndoth, 28) * 0.14;
 
@@ -673,9 +690,8 @@ function makeMeshTriangles(
       visual.opacity,
       finish,
       isDark,
-      color,
     );
-    tris.push({
+    out.push({
       a: pA,
       b: pB,
       c: pC,
@@ -694,14 +710,14 @@ function makeMeshTriangles(
       contourColor: quadContourColor,
     });
   }
-  return tris;
 }
 
-function makeQuads(
+function appendQuads(
+  out: Quad[],
   surface: SurfaceData,
   vertices: Float32Array,
   camera: Vec3,
-  project: (point: Vec3) => ScreenPoint | null,
+  project: Projector3D,
   zRange: Range,
   colormap: Colormap,
   visual: ResolvedSurfaceAppearance,
@@ -713,8 +729,7 @@ function makeQuads(
   contours: boolean,
   isDark: boolean,
   accentColor: string,
-): Quad[] {
-  const quads: Quad[] = [];
+): void {
   const normSpan = surfaceNormalizedSpan(vertices, surface.valid);
   const maxCells = Math.max(4, Math.round(MAX_CELLS_PER_SIDE * Math.min(1, Math.max(0.18, normSpan / 1.8))));
   const stride = Math.max(1, Math.ceil((surface.nu - 1) / maxCells));
@@ -726,13 +741,11 @@ function makeQuads(
     viewDir[1] + right[1] * 0.45 + up[1] * 0.65,
     viewDir[2] + right[2] * 0.45 + up[2] * 0.65,
   ]);
-  const color = new Float32Array(3);
+  const halfVec = normalize([keyLight[0] + viewDir[0], keyLight[1] + viewDir[1], keyLight[2] + viewDir[2]]);
   const projected = new Array<ScreenPoint | null>(surface.nu * surface.nv);
+  const zSpan = zRange.max - zRange.min;
   const zAt = (index: number): number => surface.positions[index * 3 + 2] ?? 0;
-  const hAt = (index: number): number => {
-    const span = zRange.max - zRange.min;
-    return span > 0 ? Math.min(1, Math.max(0, (zAt(index) - zRange.min) / span)) : 0.5;
-  };
+  const hAt = (index: number): number => (zSpan > 0 ? Math.min(1, Math.max(0, (zAt(index) - zRange.min) / zSpan)) : 0.5);
   const solidRgb = visual.useColormap ? null : visual.solidRgb;
   const ambientGrid = finish === "standard" && !contours && contourOpacity > 0;
   const meshAlpha = visual.wireframe ? 0.34 : (ambientGrid ? contourOpacity * 0.65 : 0);
@@ -745,48 +758,19 @@ function makeQuads(
     ? accentColor
     : (finish === "editorial" ? (isDark ? "#f1f5f9" : "#1e293b") : contourColor);
 
+  const projectAt = (index: number): void => {
+    if (surface.valid[index] !== 1) return;
+    const offset = index * 3;
+    projected[index] = project([vertices[offset] ?? 0, vertices[offset + 1] ?? 0, vertices[offset + 2] ?? 0]);
+  };
+
   for (let j = 0; j < surface.nv; j += stride) {
-    for (let i = 0; i < surface.nu; i += stride) {
-      const index = j * surface.nu + i;
-      if (surface.valid[index] !== 1) continue;
-      const offset = index * 3;
-      projected[index] = project([
-        vertices[offset] ?? 0,
-        vertices[offset + 1] ?? 0,
-        vertices[offset + 2] ?? 0,
-      ]);
-    }
+    for (let i = 0; i < surface.nu; i += stride) projectAt(j * surface.nu + i);
   }
   if ((surface.nu - 1) % stride !== 0 || (surface.nv - 1) % stride !== 0) {
-    for (let j = 0; j < surface.nv; j += stride) {
-      const index = j * surface.nu + surface.nu - 1;
-      if (surface.valid[index] !== 1) continue;
-      const offset = index * 3;
-      projected[index] = project([
-        vertices[offset] ?? 0,
-        vertices[offset + 1] ?? 0,
-        vertices[offset + 2] ?? 0,
-      ]);
-    }
-    for (let i = 0; i < surface.nu; i += stride) {
-      const index = (surface.nv - 1) * surface.nu + i;
-      if (surface.valid[index] !== 1) continue;
-      const offset = index * 3;
-      projected[index] = project([
-        vertices[offset] ?? 0,
-        vertices[offset + 1] ?? 0,
-        vertices[offset + 2] ?? 0,
-      ]);
-    }
-    const lastIndex = surface.nu * surface.nv - 1;
-    if (surface.valid[lastIndex] === 1) {
-      const offset = lastIndex * 3;
-      projected[lastIndex] = project([
-        vertices[offset] ?? 0,
-        vertices[offset + 1] ?? 0,
-        vertices[offset + 2] ?? 0,
-      ]);
-    }
+    for (let j = 0; j < surface.nv; j += stride) projectAt(j * surface.nu + surface.nu - 1);
+    for (let i = 0; i < surface.nu; i += stride) projectAt((surface.nv - 1) * surface.nu + i);
+    projectAt(surface.nu * surface.nv - 1);
   }
 
   let cellRow = 0;
@@ -813,7 +797,7 @@ function makeQuads(
         continue;
       }
 
-      const lighting = quadLighting(vertices, a, b, c, d, viewDir, keyLight);
+      const lighting = quadLighting(vertices, a, b, c, d, viewDir, keyLight, halfVec);
       const averageZ = (zAt(a) + zAt(b) + zAt(c) + zAt(d)) / 4;
       const depth = (screenA.distance + screenB.distance + screenC.distance + screenD.distance) / 4 + depthBias;
       const shaded = shadeQuadByFinish(
@@ -825,9 +809,8 @@ function makeQuads(
         visual.opacity,
         finish,
         isDark,
-        color,
       );
-      quads.push({
+      out.push({
         a: screenA,
         b: screenB,
         c: screenD,
@@ -849,345 +832,6 @@ function makeQuads(
     }
     cellRow += 1;
   }
-  return quads;
-}
-
-function strokeSegment(
-  ctx: CanvasRenderingContext2D,
-  project: (point: Vec3) => ScreenPoint | null,
-  from: Vec3,
-  to: Vec3,
-): void {
-  const a = project(from);
-  const b = project(to);
-  if (a === null || b === null) return;
-  ctx.beginPath();
-  ctx.moveTo(a.x, a.y);
-  ctx.lineTo(b.x, b.y);
-  ctx.stroke();
-}
-
-function drawBackFrameAndFloor(
-  ctx: CanvasRenderingContext2D,
-  project: (point: Vec3) => ScreenPoint | null,
-  bounds: { x: Range; y: Range; z: Range },
-  theme: ThemeInfo,
-  floorGridOpacity: number,
-): void {
-  const xTicks = niceTicks(bounds.x.min, bounds.x.max, 5);
-  const yTicks = niceTicks(bounds.y.min, bounds.y.max, 5);
-
-  ctx.save();
-  ctx.strokeStyle = theme.gridColor;
-  ctx.globalAlpha = floorGridOpacity;
-  ctx.lineWidth = 1;
-
-  // Floor interior grid
-  for (const tick of xTicks.ticks) {
-    const x = fraction(tick, bounds.x) * 2 - 1;
-    if (Math.abs(x) < 0.995) strokeSegment(ctx, project, [x, -1, -0.7], [x, 1, -0.7]);
-  }
-  for (const tick of yTicks.ticks) {
-    const y = fraction(tick, bounds.y) * 2 - 1;
-    if (Math.abs(y) < 0.995) strokeSegment(ctx, project, [-1, y, -0.7], [1, y, -0.7]);
-  }
-
-  // Subtle rear pillars and top rear edges
-  strokeSegment(ctx, project, [-1, 1, -0.7], [-1, 1, 0.7]);
-  strokeSegment(ctx, project, [1, 1, -0.7], [1, 1, 0.7]);
-  strokeSegment(ctx, project, [-1, -1, 0.7], [-1, 1, 0.7]);
-  strokeSegment(ctx, project, [-1, 1, 0.7], [1, 1, 0.7]);
-  ctx.restore();
-}
-
-function drawAxesForeground(
-  ctx: CanvasRenderingContext2D,
-  project: (point: Vec3) => ScreenPoint | null,
-  bounds: { x: Range; y: Range; z: Range },
-  theme: ThemeInfo,
-): void {
-  const xTicks = niceTicks(bounds.x.min, bounds.x.max, 5);
-  const yTicks = niceTicks(bounds.y.min, bounds.y.max, 5);
-  const zTicks = niceTicks(bounds.z.min, bounds.z.max, 5);
-
-  ctx.save();
-  ctx.strokeStyle = theme.mutedColor;
-  ctx.globalAlpha = theme.mode === "dark" ? 0.72 : 0.68;
-  ctx.lineWidth = 1.1;
-
-  // Base perimeter and Z vertical axis
-  strokeSegment(ctx, project, [-1, -1, -0.7], [1, -1, -0.7]);
-  strokeSegment(ctx, project, [1, -1, -0.7], [1, 1, -0.7]);
-  strokeSegment(ctx, project, [1, 1, -0.7], [-1, 1, -0.7]);
-  strokeSegment(ctx, project, [-1, 1, -0.7], [-1, -1, -0.7]);
-  strokeSegment(ctx, project, [-1, -1, -0.7], [-1, -1, 0.72]);
-
-  for (const tick of xTicks.ticks) {
-    const x = fraction(tick, bounds.x) * 2 - 1;
-    strokeSegment(ctx, project, [x, -1, -0.7], [x, -1.035, -0.7]);
-  }
-  for (const tick of yTicks.ticks) {
-    const y = fraction(tick, bounds.y) * 2 - 1;
-    strokeSegment(ctx, project, [1, y, -0.7], [1.035, y, -0.7]);
-  }
-  for (const tick of zTicks.ticks) {
-    const z = fraction(tick, bounds.z) * 1.4 - 0.7;
-    strokeSegment(ctx, project, [-1, -1, z], [-1.03, -1.03, z]);
-  }
-
-  ctx.globalAlpha = 0.88;
-  ctx.fillStyle = theme.mutedColor;
-  ctx.font = `11px ${theme.fontFamily || "sans-serif"}`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-
-  for (const tick of xTicks.ticks) {
-    const point = project([fraction(tick, bounds.x) * 2 - 1, -1.11, -0.72]);
-    if (point !== null) ctx.fillText(formatTick(tick, xTicks.step), point.x, point.y);
-  }
-  for (const tick of yTicks.ticks) {
-    const point = project([1.11, fraction(tick, bounds.y) * 2 - 1, -0.72]);
-    if (point !== null) ctx.fillText(formatTick(tick, yTicks.step), point.x, point.y);
-  }
-  for (const tick of zTicks.ticks) {
-    const point = project([-1.11, -1.11, fraction(tick, bounds.z) * 1.4 - 0.7]);
-    if (point !== null) ctx.fillText(formatTick(tick, zTicks.step), point.x, point.y);
-  }
-
-  ctx.globalAlpha = 0.96;
-  ctx.fillStyle = theme.textColor;
-  ctx.font = `600 12px ${theme.fontFamily || "sans-serif"}`;
-  const axisTitles: Array<[Vec3, string]> = [
-    [[0, -1.24, -0.74], "x"],
-    [[1.24, 0, -0.74], "y"],
-    [[-1.06, -1.06, 0.82], "z"],
-  ];
-  for (const [position, label] of axisTitles) {
-    const point = project(position);
-    if (point !== null) ctx.fillText(label, point.x, point.y);
-  }
-  ctx.restore();
-}
-
-function drawSurfaceBorder2D(
-  ctx: CanvasRenderingContext2D,
-  surface: SurfaceData,
-  vertices: Float32Array,
-  project: (point: Vec3) => ScreenPoint | null,
-  color: string,
-): void {
-  ctx.save();
-  ctx.strokeStyle = color;
-  ctx.globalAlpha = 0.92;
-  ctx.lineWidth = 1.45;
-  ctx.lineJoin = "round";
-
-  const drawEdgeChain = (indices: number[]): void => {
-    let started = false;
-    ctx.beginPath();
-    for (const idx of indices) {
-      if (surface.valid[idx] !== 1) {
-        started = false;
-        continue;
-      }
-      const offset = idx * 3;
-      const pt = project([
-        vertices[offset] ?? 0,
-        vertices[offset + 1] ?? 0,
-        vertices[offset + 2] ?? 0,
-      ]);
-      if (pt === null) {
-        started = false;
-        continue;
-      }
-      if (!started) {
-        ctx.moveTo(pt.x, pt.y);
-        started = true;
-      } else {
-        ctx.lineTo(pt.x, pt.y);
-      }
-    }
-    ctx.stroke();
-  };
-
-  if (surface.nu > 1 && surface.nv >= 1) {
-    drawEdgeChain(Array.from({ length: surface.nu }, (_, i) => i));
-    if (surface.nv > 1) {
-      const lastRow = (surface.nv - 1) * surface.nu;
-      drawEdgeChain(Array.from({ length: surface.nu }, (_, i) => lastRow + i));
-    }
-  }
-  if (surface.nv > 1 && surface.nu >= 1) {
-    drawEdgeChain(Array.from({ length: surface.nv }, (_, j) => j * surface.nu));
-    if (surface.nu > 1) {
-      drawEdgeChain(Array.from({ length: surface.nv }, (_, j) => j * surface.nu + surface.nu - 1));
-    }
-  }
-  ctx.restore();
-}
-
-function drawCurvesAndPoints2D(
-  ctx: CanvasRenderingContext2D,
-  project: (point: Vec3) => ScreenPoint | null,
-  bounds: { x: Range; y: Range; z: Range },
-  theme: ThemeInfo,
-  presetColors: readonly string[],
-  extras?: Paint3DExtras,
-): void {
-  if (extras === undefined) return;
-  const curvesSpec = extras.spec?.curves ?? [];
-  const curvesData = extras.curvesData ?? [];
-  curvesData.forEach((curve, index) => {
-    const spec = curvesSpec[index];
-    const stroke = spec?.color ?? presetColors[(index + 2) % presetColors.length] ?? theme.accentColor;
-    ctx.save();
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = spec?.width ?? 2.1;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    if (spec?.dashed === true) ctx.setLineDash([5, 3.8]);
-    let started = false;
-    ctx.beginPath();
-    for (let i = 0; i < curve.valid.length; i += 1) {
-      if (curve.valid[i] !== 1) {
-        started = false;
-        continue;
-      }
-      const offset = i * 3;
-      const nx = normalizeAxis(curve.positions[offset] ?? 0, bounds.x, 1);
-      const ny = normalizeAxis(curve.positions[offset + 1] ?? 0, bounds.y, 1);
-      const nz = normalizeAxis(curve.positions[offset + 2] ?? 0, bounds.z, 0.7);
-      const pt = project([nx, ny, nz]);
-      if (pt === null) {
-        started = false;
-        continue;
-      }
-      if (!started) {
-        ctx.moveTo(pt.x, pt.y);
-        started = true;
-      } else {
-        ctx.lineTo(pt.x, pt.y);
-      }
-    }
-    ctx.stroke();
-    ctx.restore();
-  });
-
-  const pointsSpec = extras.spec?.points ?? [];
-  const pointsData = extras.pointsData ?? [];
-  pointsData.forEach((point, index) => {
-    if (!point.valid) return;
-    const spec = pointsSpec[index];
-    const fill = spec?.color ?? presetColors[(index + 2) % presetColors.length] ?? "#f43f5e";
-    const radius = spec?.size ?? 4.6;
-    const nx = normalizeAxis(point.x, bounds.x, 1);
-    const ny = normalizeAxis(point.y, bounds.y, 1);
-    const nz = normalizeAxis(point.z, bounds.z, 0.7);
-    const screen = project([nx, ny, nz]);
-    if (screen === null) return;
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(screen.x, screen.y, radius + 2.5, 0, Math.PI * 2);
-    ctx.fillStyle = fill;
-    ctx.globalAlpha = 0.24;
-    ctx.fill();
-
-    ctx.globalAlpha = 1;
-    ctx.beginPath();
-    ctx.arc(screen.x, screen.y, radius, 0, Math.PI * 2);
-    ctx.fillStyle = fill;
-    ctx.fill();
-    ctx.lineWidth = 1.6;
-    ctx.strokeStyle = theme.backgroundColor;
-    ctx.stroke();
-
-    if (spec?.label !== undefined) {
-      ctx.font = `600 11px ${theme.fontFamily || "sans-serif"}`;
-      ctx.fillStyle = theme.textColor;
-      ctx.textAlign = "left";
-      ctx.textBaseline = "bottom";
-      ctx.fillText(spec.label, screen.x + radius + 4, screen.y - 3);
-    }
-    ctx.restore();
-  });
-
-  const vectorsSpec = extras.spec?.vectors ?? [];
-  const vectorsData = extras.vectorsData ?? [];
-  vectorsData.forEach((vec, index) => {
-    if (!vec.valid) return;
-    const spec = vectorsSpec[index];
-    const color = spec?.color ?? presetColors[(index + 2) % presetColors.length] ?? theme.accentColor;
-    const width = spec?.width ?? 2.1;
-
-    const startScreen = project([
-      normalizeAxis(vec.x, bounds.x, 1),
-      normalizeAxis(vec.y, bounds.y, 1),
-      normalizeAxis(vec.z, bounds.z, 0.7),
-    ]);
-    const endScreen = project([
-      normalizeAxis(vec.x + vec.dx, bounds.x, 1),
-      normalizeAxis(vec.y + vec.dy, bounds.y, 1),
-      normalizeAxis(vec.z + vec.dz, bounds.z, 0.7),
-    ]);
-    if (startScreen === null || endScreen === null) return;
-
-    const sdx = endScreen.x - startScreen.x;
-    const sdy = endScreen.y - startScreen.y;
-    const screenLength = Math.hypot(sdx, sdy);
-    if (!(screenLength > 1e-3)) return;
-
-    const ux = sdx / screenLength;
-    const uy = sdy / screenLength;
-    const headLen = Math.min(11, Math.max(7, width * 3.6));
-
-    ctx.save();
-    ctx.strokeStyle = color;
-    ctx.fillStyle = color;
-    ctx.lineWidth = width;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    if (spec?.dashed === true) ctx.setLineDash([5, 3.8]);
-
-    ctx.beginPath();
-    ctx.moveTo(startScreen.x, startScreen.y);
-    if (screenLength > 2) {
-      const trim = Math.min(headLen * 0.7, screenLength * 0.45);
-      ctx.lineTo(endScreen.x - ux * trim, endScreen.y - uy * trim);
-    } else {
-      ctx.lineTo(endScreen.x, endScreen.y);
-    }
-    ctx.stroke();
-
-    if (screenLength > 2) {
-      const halfWidth = headLen * 0.42;
-      const px = -uy;
-      const py = ux;
-      const baseX = endScreen.x - ux * headLen;
-      const baseY = endScreen.y - uy * headLen;
-      ctx.setLineDash([]);
-      ctx.beginPath();
-      ctx.moveTo(endScreen.x, endScreen.y);
-      ctx.lineTo(baseX + px * halfWidth, baseY + py * halfWidth);
-      ctx.lineTo(baseX - px * halfWidth, baseY - py * halfWidth);
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    if (spec?.label !== undefined) {
-      ctx.font = `600 11px ${theme.fontFamily || "sans-serif"}`;
-      ctx.textAlign = "left";
-      ctx.textBaseline = "bottom";
-      const lx = endScreen.x + ux * 6 + 4;
-      const ly = endScreen.y + uy * 6 - 3;
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = theme.backgroundColor;
-      ctx.strokeText(spec.label, lx, ly);
-      ctx.fillStyle = theme.textColor;
-      ctx.fillText(spec.label, lx, ly);
-    }
-    ctx.restore();
-  });
 }
 
 export function paintSurfaces(
@@ -1258,7 +902,7 @@ export function paintSurfaces(
     const visual: ResolvedSurfaceAppearance = extras?.spec !== undefined
       ? {
         ...resolveSurfaceAppearance(extras.spec, index, preset),
-        wireframe: (extras.spec.surfaces[index]?.wireframe ?? wireframe),
+        wireframe: extras.spec.surfaces[index]?.wireframe ?? wireframe,
       }
       : {
         useColormap: index === 0,
@@ -1273,66 +917,61 @@ export function paintSurfaces(
     const surfaceZSpan = surface.bounds.z.max - surface.bounds.z.min;
     const totalZSpan = Math.max(1e-6, zRange.max - zRange.min);
     if (floorProjection && surface.kind !== "mesh" && surfaceZSpan > totalZSpan * 1e-3 && (index === 0 || visual.useColormap)) {
-      drawFloorProjection2D(
-        ctx,
+      drawFloorProjection2D(ctx, surface, vertices, project, zRange, colormap, visual, preset.contourColor, isDark);
+    }
+    const depthBias = index > 0 ? -0.008 * index : 0;
+    if (surface.kind === "mesh") {
+      appendMeshTriangles(
+        allQuads,
         surface,
         vertices,
+        camera,
         project,
         zRange,
         colormap,
         visual,
         preset.contourColor,
+        theme.mutedColor,
+        depthBias,
+        finish,
+        contours,
         isDark,
-      );
-    }
-    const depthBias = index > 0 ? -0.008 * index : 0;
-    if (surface.kind === "mesh") {
-      allQuads.push(
-        ...makeMeshTriangles(
-          surface,
-          vertices,
-          camera,
-          project,
-          zRange,
-          colormap,
-          visual,
-          preset.contourColor,
-          theme.mutedColor,
-          depthBias,
-          finish,
-          contours,
-          isDark,
-          theme.accentColor,
-        ),
+        theme.accentColor,
       );
     } else {
-      allQuads.push(
-        ...makeQuads(
-          surface,
-          vertices,
-          camera,
-          project,
-          zRange,
-          colormap,
-          visual,
-          preset.contourColor,
-          preset.contourOpacity,
-          theme.mutedColor,
-          depthBias,
-          finish,
-          contours,
-          isDark,
-          theme.accentColor,
-        ),
+      appendQuads(
+        allQuads,
+        surface,
+        vertices,
+        camera,
+        project,
+        zRange,
+        colormap,
+        visual,
+        preset.contourColor,
+        preset.contourOpacity,
+        theme.mutedColor,
+        depthBias,
+        finish,
+        contours,
+        isDark,
+        theme.accentColor,
       );
-      if (visual.emphasizeBorder) {
-        borders.push({ surface, vertices, color: visual.solidHex });
-      }
+      if (visual.emphasizeBorder) borders.push({ surface, vertices, color: visual.solidHex });
     }
   });
-  allQuads.sort((a, b) => b.depth - a.depth);
 
-  for (const quad of allQuads) {
+  const quadCount = allQuads.length;
+  ensureSortCapacity(quadCount);
+  for (let i = 0; i < quadCount; i += 1) {
+    const d = allQuads[i]!.depth;
+    sortDepthScratch[i] = Number.isFinite(d) ? d : 0;
+    sortIndexScratch[i] = i;
+  }
+  sortIndicesByDepthDesc(sortIndexScratch, sortDepthScratch, quadCount);
+
+  for (let k = 0; k < quadCount; k += 1) {
+    const quad = allQuads[sortIndexScratch[k]!]!;
     ctx.save();
     ctx.globalAlpha = quad.opacity;
     ctx.beginPath();

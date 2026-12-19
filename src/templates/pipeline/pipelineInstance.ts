@@ -1,9 +1,12 @@
+import { getUiStrings } from "../../core/i18n";
 import { ResourceBag } from "../../core/runtime/resourceBag";
+import type { VisibilityManager } from "../../core/runtime/visibility";
 import { createStore, type Store } from "../../core/state/store";
 import { TimelineController, type TimelineClock } from "../../core/state/timeline";
 import type { FrameScheduler } from "../../core/runtime/frameScheduler";
 import type { Diagnostics } from "../../core/runtime/diagnostics";
 import type { ThemeSource } from "../../core/types";
+import { applyCssProps } from "../../render/svg/svgUtil";
 import type { PipelineData, PipelineState } from "./schema";
 import { getActiveEventIds, getPipelineTotalTime, formatTime } from "./palette";
 import { TopologyView } from "./topologyView";
@@ -15,6 +18,8 @@ export interface PipelineInstanceOptions {
   scheduler: FrameScheduler;
   theme: ThemeSource;
   diagnostics: Diagnostics;
+  visibility?: VisibilityManager;
+  isMobile?: boolean;
   clock?: TimelineClock;
 }
 
@@ -84,15 +89,19 @@ export class PipelineInstance {
       attr: { "aria-label": this.options.data.title ?? "流水线调度可视化" },
     });
     root.tabIndex = 0;
-    root.style.minHeight = `${this.options.height}px`;
+    applyCssProps(root, { "--fv-min-height": `${this.options.height}px` });
 
     root.createDiv({
       cls: "fastviz-pipeline-title",
       text: this.options.data.title ?? "流水线调度",
     });
 
+    const topoHeight = Math.min(360, Math.max(180, Math.round(this.options.height * 0.34)));
     const topologyHost = root.createDiv({ cls: "fastviz-pipeline-topology" });
-    topologyHost.style.height = `${Math.min(360, Math.max(180, Math.round(this.options.height * 0.34)))}px`;
+    applyCssProps(topologyHost, {
+      "--fv-topo-height": `${topoHeight}px`,
+      "--fv-stage-height": `${topoHeight}px`,
+    });
     const timelineHost = root.createDiv({ cls: "fastviz-pipeline-timeline-host" });
     this.buildControls(root);
     this.root = root;
@@ -104,6 +113,9 @@ export class PipelineInstance {
       scheduler: this.options.scheduler,
       theme: this.options.theme,
       diagnostics: this.options.diagnostics,
+      visibility: this.options.visibility,
+      isMobile: this.options.isMobile,
+      explicitHeight: topoHeight,
     });
     this.timelineView = new TimelineView({
       host: timelineHost,
@@ -117,6 +129,11 @@ export class PipelineInstance {
       seek: (time) => this.timeline.seek(time),
     });
     this.resources.add(this.store.subscribe(() => this.updateControls()));
+    if (this.options.visibility !== undefined) {
+      this.resources.add(this.options.visibility.observe(root, (visible) => {
+        if (!visible) this.timeline.pause();
+      }));
+    }
     this.updateControls();
   }
 
@@ -157,10 +174,11 @@ export class PipelineInstance {
   }
 
   private buildControls(root: HTMLElement): void {
+    const stepStrings = getUiStrings().stepPlayer;
     const controls = root.createDiv({ cls: "fastviz-pipeline-controls" });
     const back = controls.createEl("button", {
       cls: "fastviz-tool-button",
-      text: "◀ 上一步",
+      text: stepStrings.prev,
       attr: { type: "button" },
     });
     const play = controls.createEl("button", {
@@ -170,17 +188,17 @@ export class PipelineInstance {
     this.playButton = play;
     const next = controls.createEl("button", {
       cls: "fastviz-tool-button",
-      text: "下一步 ▶",
+      text: stepStrings.next,
       attr: { type: "button" },
     });
 
     const speedLabel = controls.createEl("label", {
       cls: "fastviz-pipeline-speed-label",
-      text: "速度",
+      text: stepStrings.speed,
     });
     const speed = speedLabel.createEl("select", {
       cls: "fastviz-pipeline-speed",
-      attr: { "aria-label": "播放速度" },
+      attr: { "aria-label": stepStrings.speedAria },
     });
     for (const value of [0.25, 0.5, 1, 2, 4]) {
       const option = speed.createEl("option", {
@@ -244,11 +262,12 @@ export class PipelineInstance {
         this.timeSlider.value = String(state.time);
       }
       const progress = this.totalTime > 0 ? Math.min(100, Math.max(0, (state.time / this.totalTime) * 100)) : 0;
-      this.timeSlider.style.setProperty("--fv-progress", `${progress.toFixed(1)}%`);
+      applyCssProps(this.timeSlider, { "--fv-progress": `${progress.toFixed(1)}%` });
     }
     if (this.timeLabel !== null) this.timeLabel.textContent = formatTime(state.time, this.options.data.schedule.timeUnit);
+    const stepStrings = getUiStrings().stepPlayer;
     if (this.playButton !== null) {
-      this.playButton.textContent = state.playing ? "⏸ 暂停" : "▶ 播放";
+      this.playButton.textContent = state.playing ? stepStrings.pause : stepStrings.play;
       this.playButton.setAttribute("aria-pressed", String(state.playing));
       this.playButton.classList.toggle("is-active", state.playing);
     }
@@ -260,8 +279,8 @@ export class PipelineInstance {
       const heading = this.stepLabel?.querySelector("strong");
       if (heading !== undefined && heading !== null) {
         heading.textContent = step === undefined
-          ? `步骤 0 / ${this.steps.length}`
-          : `步骤 ${(state.stepIndex ?? 0) + 1} / ${this.steps.length}：${step.title}`;
+          ? stepStrings.stepCounter(0, this.steps.length)
+          : stepStrings.stepCounter((state.stepIndex ?? 0) + 1, this.steps.length, step.title);
       }
       if (this.stepText !== null) this.stepText.textContent = step?.text ?? "";
     }

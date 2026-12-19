@@ -1,4 +1,4 @@
-import { MarkdownRenderChild, Notice, stringifyYaml, type App, type MarkdownSectionInformation } from "obsidian";
+import { MarkdownRenderChild, stringifyYaml, type App, type MarkdownSectionInformation } from "obsidian";
 import { FastVizError } from "../src/core/errors";
 import { hashString } from "../src/core/hash";
 import type { YamlParser } from "../src/core/config/plot3dConfig";
@@ -19,12 +19,12 @@ import type { Plot3DFinish, PlotStyle } from "../src/core/types";
 import type { Services } from "../src/main";
 import { paintSurfaces } from "../src/render/software/surfacePainter";
 import { createPlotContainer, updateReadoutBar, type PlotContainerElements } from "../src/render/ui/container";
-import { exportStaticLayerPng } from "../src/render/ui/exportPng";
 import { renderErrorCard, toFastVizError } from "../src/render/ui/errorCard";
 import { createParamControls } from "../src/render/ui/paramControls";
 import { isPrintContext } from "../src/render/ui/printContext";
 import { createToolbar } from "../src/render/ui/toolbar";
 import { plot3dToYamlObject } from "../src/core/config/serialize";
+import { copyStaticPngWithFallback, exportStaticPngToVault } from "./exportService";
 import { saveViewToBlock } from "./saveView";
 import { ResourceBag } from "../src/core/runtime/resourceBag";
 import { normalizeSource } from "./instanceCache";
@@ -45,6 +45,9 @@ export class PlotChild extends MarkdownRenderChild {
   private readonly resources: ResourceBag;
   private counted = false;
   private failed = false;
+  private unloaded = false;
+  private staticParamToken = 0;
+  private latestStaticParamToken = 0;
   private container: PlotContainerElements | null = null;
   private model: Plot3DModel | null = null;
   private controller: Plot3DController | null = null;
@@ -149,6 +152,7 @@ export class PlotChild extends MarkdownRenderChild {
             this.drawStatic(this.options.services.theme.current);
           }
         },
+        onCopyPng: () => { void this.copyPng(); },
         onExportPng: () => { void this.exportPng(); },
         onSaveView: () => { void this.saveView(); },
       });
@@ -199,6 +203,7 @@ export class PlotChild extends MarkdownRenderChild {
   }
 
   override onunload(): void {
+    this.unloaded = true;
     this.controller?.dispose();
     this.controller = null;
     this.resources.dispose();
@@ -243,6 +248,29 @@ export class PlotChild extends MarkdownRenderChild {
     model.paramValues = clamped;
     clearLiveSnapshot(model);
     const resolution = fullResolution ? spec.resolution : Math.max(20, Math.floor(spec.resolution / 2));
+    const workerPool = this.options.services.samplingWorker;
+    if (workerPool !== undefined) {
+      const token = ++this.staticParamToken;
+      void workerPool.samplePlot3DAsync(
+        model.key,
+        model.compiled,
+        clamped,
+        resolution,
+        model.baseZRange,
+      ).then((res) => {
+        if (res.superseded || this.unloaded || this.model !== model || token < this.latestStaticParamToken) return;
+        this.latestStaticParamToken = token;
+        model.data = res.data;
+        model.curvesData = res.curvesData;
+        model.pointsData = res.pointsData;
+        model.vectorsData = res.vectorsData;
+        model.dataResolution = resolution;
+        this.drawStatic(this.options.services.theme.current);
+      }).catch((error: unknown) => {
+        console.error("[FastViz] async static parameter resampling failed", error);
+      });
+      return;
+    }
     model.data = samplePlot3D(model.compiled, model.paramValues, resolution, model.baseZRange);
     const extras = samplePlot3DExtras(model.compiled, model.paramValues);
     model.curvesData = extras.curves;
@@ -366,26 +394,35 @@ export class PlotChild extends MarkdownRenderChild {
     };
   }
 
+  private async copyPng(): Promise<void> {
+    const model = this.model;
+    const container = this.container;
+    if (model === null || container === null) return;
+    await copyStaticPngWithFallback({
+      app: this.options.app,
+      sourcePath: this.options.sourcePath,
+      sourceHash: model.sourceHash,
+      layer: container.staticLayer,
+      backgroundColor: this.options.services.theme.current.backgroundColor,
+      getBlob: () => this.controller?.exportBlob(),
+      isMobile: this.options.services.isMobile,
+      logLabel: "PNG",
+    });
+  }
+
   private async exportPng(): Promise<void> {
     const model = this.model;
     const container = this.container;
     if (model === null || container === null) return;
-    try {
-      const liveBlob = await this.controller?.exportBlob();
-      const blob = liveBlob ?? await exportStaticLayerPng(
-        container.staticLayer,
-        this.options.services.theme.current.backgroundColor,
-      );
-      const noteName = this.options.sourcePath.split("/").pop()?.replace(/\.md$/i, "") || "note";
-      const filename = `${noteName}-fastviz-${model.sourceHash.slice(0, 8)}.png`;
-      const path = await this.options.app.fileManager.getAvailablePathForAttachment(filename, this.options.sourcePath);
-      await this.options.app.vault.createBinary(path, await blob.arrayBuffer());
-      new Notice(`PNG 已导出：${path}`);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.error("[FastViz] PNG export failed", error);
-      new Notice(`PNG 导出失败：${message}`);
-    }
+    await exportStaticPngToVault({
+      app: this.options.app,
+      sourcePath: this.options.sourcePath,
+      sourceHash: model.sourceHash,
+      layer: container.staticLayer,
+      backgroundColor: this.options.services.theme.current.backgroundColor,
+      getBlob: () => this.controller?.exportBlob(),
+      logLabel: "PNG",
+    });
   }
 
   private async saveView(): Promise<void> {

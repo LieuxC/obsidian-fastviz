@@ -1,9 +1,19 @@
 import type { CompiledPlot3D } from "../config/plot3dConfig";
 import type { CompiledPlot2D } from "../config/plot2dConfig";
 import { autoRange, finalizeSurfaces } from "../sampling/autoRange";
-import { sampleFunction2D, sampleParametric2D, samplePoint2D, sampleVector2D } from "../sampling/curve2d";
+import {
+  sampleFill2D,
+  sampleFunction2D,
+  sampleParametric2D,
+  samplePoint2D,
+  samplePolar2D,
+  sampleRiemann2D,
+  sampleVector2D,
+} from "../sampling/curve2d";
 import { LIMITS } from "../sampling/limits";
 import { sampleImplicit } from "../sampling/marchingCubes";
+import { sampleImplicit2D } from "../sampling/marchingSquares2d";
+import { sampleVectorField2D } from "../sampling/vectorField2d";
 import {
   sampleCurve3D,
   sampleExplicit,
@@ -17,6 +27,7 @@ import {
   type Colormap,
   type Curve3DData,
   type CurveData,
+  type Fill2DData,
   type Plot3DFinish,
   type Plot3DSpec,
   type PlotStyle,
@@ -24,9 +35,11 @@ import {
   type Point3DData,
   type Range,
   type ReadoutValue,
+  type Riemann2DData,
   type SurfaceData,
   type Vector2DData,
   type Vector3DData,
+  type VectorField2DData,
   type View3D,
 } from "../types";
 
@@ -75,6 +88,10 @@ export interface Plot2DModel {
   data: CurveData[];
   vectorsData: Vector2DData[];
   pointsData: Point2DData[];
+  fillsData: Fill2DData[];
+  riemannData: Riemann2DData | null;
+  vectorFieldData: VectorField2DData | null;
+  userSeeds: Array<[number, number]>;
 }
 
 export function resolvePlot3DStyle(model: Plot3DModel, defaultStyle: PlotStyle): PlotStyle {
@@ -390,18 +407,132 @@ export function computeStablePlot3DZRange(compiled: CompiledPlot3D): Range | nul
   return autoRange(allFiniteZ, null);
 }
 
+export interface SamplePlot2DOptions {
+  viewOnly?: boolean;
+  previousData?: readonly CurveData[];
+}
+
 export function samplePlot2D(
   compiled: CompiledPlot2D,
   paramValues: number[],
   xView: Range,
   yView: Range | null,
+  options: SamplePlot2DOptions = {},
 ): CurveData[] {
-  return compiled.curves.map((curve) => curve.type === "function"
-    ? sampleFunction2D(curve.y, xView, paramValues, yView)
-    : sampleParametric2D(curve.x, curve.y, curve.t, paramValues, {
-      x: xView,
-      y: yView ?? { min: -1, max: 1 },
-    }));
+  const effectiveY = yView ?? { min: -1, max: 1 };
+  const implicitY = yView ?? xView;
+  return compiled.curves.map((curve, index) => {
+    if (options.viewOnly === true && (curve.type === "parametric" || curve.type === "polar")) {
+      const cached = options.previousData?.[index];
+      if (cached !== undefined) return cached;
+    }
+    if (curve.type === "function") {
+      return sampleFunction2D(curve.y, xView, paramValues, yView);
+    }
+    if (curve.type === "parametric") {
+      return sampleParametric2D(curve.x, curve.y, curve.t, paramValues, {
+        x: xView,
+        y: effectiveY,
+      });
+    }
+    if (curve.type === "polar") {
+      return samplePolar2D(
+        curve.r,
+        curve.theta,
+        paramValues,
+        { x: xView, y: effectiveY },
+        curve.angleVarCount,
+      );
+    }
+    return sampleImplicit2D(
+      curve.expr,
+      xView,
+      implicitY,
+      curve.iso,
+      curve.resolution,
+      paramValues,
+    );
+  });
+}
+
+export function samplePlot2DFills(
+  compiled: CompiledPlot2D,
+  paramValues: number[],
+  xView: Range,
+): Fill2DData[] {
+  return compiled.fills.map((fill) => sampleFill2D(fill.y1, fill.y2, xView, paramValues, {
+    ...(fill.domain !== undefined ? { domain: fill.domain } : {}),
+    where: fill.where,
+  }));
+}
+
+export function samplePlot2DRiemann(
+  compiled: CompiledPlot2D,
+  paramValues: number[],
+): Riemann2DData | null {
+  if (compiled.riemann === null) return null;
+  return sampleRiemann2D(
+    compiled.riemann.expr,
+    compiled.riemann.domain,
+    compiled.riemann.nExpr,
+    compiled.riemann.method,
+    paramValues,
+  );
+}
+
+export function samplePlot2DVectorField(
+  compiled: CompiledPlot2D,
+  paramValues: number[],
+  xView: Range,
+  yView: Range,
+  userSeeds: ReadonlyArray<readonly [number, number]> = [],
+): VectorField2DData | null {
+  if (compiled.vectorField === null) return null;
+  return sampleVectorField2D(
+    compiled.vectorField.dx,
+    compiled.vectorField.dy,
+    xView,
+    yView,
+    paramValues,
+    {
+      density: compiled.vectorField.density,
+      streamlines: compiled.vectorField.streamlines,
+      seeds: compiled.vectorField.seeds,
+      userSeeds,
+    },
+  );
+}
+
+export function resamplePlot2D(model: Plot2DModel, mode: "view" | "params"): void {
+  if (mode === "view") {
+    model.data = samplePlot2D(model.compiled, model.paramValues, model.xView, model.yView, {
+      viewOnly: true,
+      previousData: model.data,
+    });
+    model.fillsData = samplePlot2DFills(model.compiled, model.paramValues, model.xView);
+    model.vectorFieldData = samplePlot2DVectorField(
+      model.compiled,
+      model.paramValues,
+      model.xView,
+      model.yView,
+      model.userSeeds,
+    );
+    return;
+  }
+
+  model.data = samplePlot2D(model.compiled, model.paramValues, model.xView, model.yView);
+  const extras = samplePlot2DExtras(model.compiled, model.paramValues);
+  model.vectorsData = extras.vectors;
+  model.pointsData = extras.points;
+  model.fillsData = samplePlot2DFills(model.compiled, model.paramValues, model.xView);
+  model.riemannData = samplePlot2DRiemann(model.compiled, model.paramValues);
+  model.vectorFieldData = samplePlot2DVectorField(
+    model.compiled,
+    model.paramValues,
+    model.xView,
+    model.yView,
+    model.userSeeds,
+  );
 }
 
 export function samplePlot2DExtras(
@@ -427,6 +558,7 @@ export function automaticPlot2DXRange(
   data: CurveData[],
   vectors: readonly Vector2DData[] = [],
   points: readonly Point2DData[] = [],
+  riemann?: Riemann2DData | null,
 ): Range {
   const values: number[] = [];
   for (const curve of data) {
@@ -447,13 +579,32 @@ export function automaticPlot2DXRange(
     if (!pt.valid) continue;
     if (Number.isFinite(pt.x)) values.push(pt.x);
   }
-  return autoRange(values, null, 0, 1);
+  if (riemann !== undefined && riemann !== null) {
+    if (Number.isFinite(riemann.domain.min)) values.push(riemann.domain.min);
+    if (Number.isFinite(riemann.domain.max)) values.push(riemann.domain.max);
+  }
+  if (values.length === 0) return { min: -1, max: 1 };
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  for (const v of values) {
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  const span = max - min;
+  if (!(span > 1e-12)) {
+    const center = min + span * 0.5;
+    return { min: center - 1, max: center + 1 };
+  }
+  const padding = span * 0.04;
+  return { min: min - padding, max: max + padding };
 }
 
 export function automaticPlot2DYRange(
   data: CurveData[],
   vectors: readonly Vector2DData[] = [],
   points: readonly Point2DData[] = [],
+  fills: readonly Fill2DData[] = [],
+  riemann?: Riemann2DData | null,
 ): Range {
   const values: number[] = [];
   for (const curve of data) {
@@ -471,7 +622,42 @@ export function automaticPlot2DYRange(
     if (!pt.valid) continue;
     if (Number.isFinite(pt.y)) values.push(pt.y);
   }
+  for (const fill of fills) {
+    for (const poly of fill.polygons) {
+      for (let i = 1; i < poly.points.length; i += 2) {
+        const y = poly.points[i];
+        if (y !== undefined && Number.isFinite(y)) values.push(y);
+      }
+    }
+  }
+  if (riemann !== undefined && riemann !== null && riemann.cells.length > 0) {
+    values.push(0);
+    for (const cell of riemann.cells) {
+      if (!cell.valid) continue;
+      if (Number.isFinite(cell.yLeft)) values.push(cell.yLeft);
+      if (Number.isFinite(cell.yRight)) values.push(cell.yRight);
+    }
+  }
   return autoRange(values, null, 0.02, 0.98);
+}
+
+function formatIntegralReadout(value: number): string {
+  if (!Number.isFinite(value)) return "—";
+  const fixed = value.toFixed(4);
+  return /^-0(?:\.0+)?$/.test(fixed) ? "0.0000" : fixed;
+}
+
+export function buildPlot2DReadouts(model: Plot2DModel): ReadoutValue[] {
+  const items = evaluateReadouts(model.compiled.readout, model.paramValues);
+  const riemann = model.riemannData;
+  if (riemann !== null) {
+    items.push(
+      { label: "S_n", value: riemann.sum, formatted: formatIntegralReadout(riemann.sum) },
+      { label: "∫f(x)dx", value: riemann.referenceIntegral, formatted: formatIntegralReadout(riemann.referenceIntegral) },
+      { label: "|误差|", value: riemann.error, formatted: formatIntegralReadout(riemann.error) },
+    );
+  }
+  return items;
 }
 
 export function evaluateReadouts(

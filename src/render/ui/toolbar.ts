@@ -1,18 +1,14 @@
+import { getUiStrings } from "../../core/i18n";
 import type { Diagnostics } from "../../core/runtime/diagnostics";
 import { ResourceBag } from "../../core/runtime/resourceBag";
 import { PLOT3D_FINISHES, PLOT_STYLES, type Plot3DFinish, type PlotStyle } from "../../core/types";
-import {
-  PLOT3D_FINISH_DESCRIPTIONS,
-  PLOT3D_FINISH_LABELS,
-  PLOT_STYLE_LABELS,
-  PLOT_STYLE_SHORT_LABELS,
-  PLOT_STYLE_SWATCHES,
-} from "../styles";
-import { createSvgElement, setSvgAttributes } from "../svg/svgUtil";
+import { PLOT_STYLE_SWATCHES } from "../styles";
+import { applyCssProps, createSvgElement, setSvgAttributes } from "../svg/svgUtil";
 
 export interface ToolbarOptions {
-  onResetView(): void;
-  onExportPng(): void;
+  onResetView?: () => void;
+  onCopyPng?: () => void;
+  onExportPng?: () => void;
   onSaveView?: () => void;
   onEqualizeAspect?: () => void;
   wireframe?: boolean;
@@ -26,7 +22,7 @@ export interface ToolbarOptions {
   floorProjection?: boolean;
   onToggleFloorProjection?: (enabled: boolean) => void;
   diagnostics?: Diagnostics;
-  kind?: "plot3d" | "plot";
+  kind?: "plot3d" | "plot" | "template";
 }
 
 export interface ToolbarHandle {
@@ -83,7 +79,12 @@ function createIconButton(
 export function createToolbar(parent: HTMLDivElement, options: ToolbarOptions): ToolbarHandle {
   const doc = parent.ownerDocument;
   const resources = new ResourceBag(options.diagnostics);
-  const chartLabel = options.kind === "plot" ? "2D 函数图" : "3D 图";
+  const strings = getUiStrings();
+  const chartLabel = options.kind === "plot"
+    ? strings.chartNames.plot
+    : options.kind === "template"
+      ? strings.chartNames.template
+      : strings.chartNames.plot3d;
   parent.replaceChildren();
 
   let currentStyle: PlotStyle = options.style ?? "fresh";
@@ -108,15 +109,15 @@ export function createToolbar(parent: HTMLDivElement, options: ToolbarOptions): 
 
   const syncTriggerTitle = (): void => {
     if (appearanceTrigger === null) return;
-    const styleLabel = PLOT_STYLE_LABELS[currentStyle];
-    const finishText = options.onFinishChange !== undefined ? ` · ${PLOT3D_FINISH_LABELS[currentFinish]}` : "";
-    appearanceTrigger.title = `外观设置：${styleLabel}${finishText}`;
+    const styleLabel = strings.styles[currentStyle];
+    const finishLabel = options.onFinishChange !== undefined ? strings.finishes[currentFinish] : undefined;
+    appearanceTrigger.title = strings.toolbar.appearanceTitle(styleLabel, finishLabel);
   };
 
   const syncStyleUI = (style: PlotStyle): void => {
     currentStyle = style;
     if (appearanceDot !== null) {
-      appearanceDot.style.backgroundColor = PLOT_STYLE_SWATCHES[style];
+      applyCssProps(appearanceDot, { "--fv-swatch-color": PLOT_STYLE_SWATCHES[style] });
     }
     for (const [id, button] of styleButtons) {
       const active = id === style;
@@ -149,16 +150,16 @@ export function createToolbar(parent: HTMLDivElement, options: ToolbarOptions): 
       cls: "fastviz-tool-button fastviz-appearance-trigger",
       attr: {
         type: "button",
-        "aria-label": `调整${chartLabel}外观`,
+        "aria-label": strings.toolbar.appearanceAria(chartLabel),
         "aria-haspopup": "true",
         "aria-expanded": "false",
       },
     });
 
     const dot = trigger.createSpan({ cls: "fastviz-appearance-dot" });
-    dot.style.backgroundColor = PLOT_STYLE_SWATCHES[currentStyle];
+    applyCssProps(dot, { "--fv-swatch-color": PLOT_STYLE_SWATCHES[currentStyle] });
 
-    trigger.createSpan({ text: "外观" });
+    trigger.createSpan({ text: strings.toolbar.appearance });
 
     const chevron = makeIcon(doc, "M4 6l4 4 4-4");
     chevron.classList.add("fastviz-appearance-chevron");
@@ -172,7 +173,7 @@ export function createToolbar(parent: HTMLDivElement, options: ToolbarOptions): 
       cls: "fastviz-appearance-popover",
       attr: {
         role: "dialog",
-        "aria-label": `${chartLabel}外观设置`,
+        "aria-label": strings.toolbar.appearanceDialogAria(chartLabel),
       },
     });
     popover.hidden = true;
@@ -184,19 +185,19 @@ export function createToolbar(parent: HTMLDivElement, options: ToolbarOptions): 
     };
 
     if (options.onStyleChange !== undefined) {
-      const grid = addSection("配色");
+      const grid = addSection(strings.toolbar.paletteSection);
       for (const styleId of PLOT_STYLES) {
         const chip = grid.createEl("button", {
           cls: "fastviz-appearance-chip",
-          title: PLOT_STYLE_LABELS[styleId],
+          title: strings.styles[styleId],
           attr: {
             type: "button",
-            "aria-label": `配色：${PLOT_STYLE_LABELS[styleId]}`,
+            "aria-label": strings.toolbar.paletteAria(strings.styles[styleId]),
           },
         });
         const swatch = chip.createSpan({ cls: "fastviz-appearance-dot" });
-        swatch.style.backgroundColor = PLOT_STYLE_SWATCHES[styleId];
-        chip.createSpan({ text: PLOT_STYLE_SHORT_LABELS[styleId] });
+        applyCssProps(swatch, { "--fv-swatch-color": PLOT_STYLE_SWATCHES[styleId] });
+        chip.createSpan({ text: strings.styleShortLabels[styleId] });
         resources.listen(chip, "click", () => {
           syncStyleUI(styleId);
           options.onStyleChange?.(styleId);
@@ -207,17 +208,17 @@ export function createToolbar(parent: HTMLDivElement, options: ToolbarOptions): 
     }
 
     if (options.onFinishChange !== undefined) {
-      const grid = addSection("3D 质感");
+      const grid = addSection(strings.toolbar.finishSection);
       for (const finishId of PLOT3D_FINISHES) {
         const chip = grid.createEl("button", {
           cls: "fastviz-appearance-chip",
-          title: PLOT3D_FINISH_DESCRIPTIONS[finishId],
+          title: strings.finishDescriptions[finishId],
           attr: {
             type: "button",
-            "aria-label": `3D 质感：${PLOT3D_FINISH_LABELS[finishId]}`,
+            "aria-label": strings.toolbar.finishAria(strings.finishes[finishId]),
           },
         });
-        chip.createSpan({ text: PLOT3D_FINISH_LABELS[finishId] });
+        chip.createSpan({ text: strings.finishes[finishId] });
         resources.listen(chip, "click", () => {
           syncFinishUI(finishId);
           options.onFinishChange?.(finishId);
@@ -232,7 +233,7 @@ export function createToolbar(parent: HTMLDivElement, options: ToolbarOptions): 
       || options.onToggleWireframe !== undefined;
 
     if (hasToggles) {
-      const grid = addSection("空间辅助");
+      const grid = addSection(strings.toolbar.aidsSection);
       const makeToggleChip = (
         labelText: string,
         ariaLabel: string,
@@ -256,19 +257,24 @@ export function createToolbar(parent: HTMLDivElement, options: ToolbarOptions): 
       };
 
       if (options.onToggleContours !== undefined) {
-        contoursButton = makeToggleChip("曲面等高线", "切换曲面等高线显示", currentContours, (next) => {
+        contoursButton = makeToggleChip(strings.toolbar.contours, strings.toolbar.contoursAria, currentContours, (next) => {
           currentContours = next;
           options.onToggleContours?.(next);
         });
       }
       if (options.onToggleFloorProjection !== undefined) {
-        floorProjectionButton = makeToggleChip("底面投影", "切换底部等高线投影显示", currentFloorProjection, (next) => {
-          currentFloorProjection = next;
-          options.onToggleFloorProjection?.(next);
-        });
+        floorProjectionButton = makeToggleChip(
+          strings.toolbar.floorProjection,
+          strings.toolbar.floorProjectionAria,
+          currentFloorProjection,
+          (next) => {
+            currentFloorProjection = next;
+            options.onToggleFloorProjection?.(next);
+          },
+        );
       }
       if (options.onToggleWireframe !== undefined) {
-        wireframeButton = makeToggleChip("参数网格", "切换曲面参数网格线显示", currentWireframe, (next) => {
+        wireframeButton = makeToggleChip(strings.toolbar.wireframe, strings.toolbar.wireframeAria, currentWireframe, (next) => {
           currentWireframe = next;
           options.onToggleWireframe?.(next);
         });
@@ -311,37 +317,52 @@ export function createToolbar(parent: HTMLDivElement, options: ToolbarOptions): 
     const aspectBtn = createIconButton(
       parent,
       doc,
-      "1:1",
-      "将 X 与 Y 坐标轴设为 1:1 等比例",
+      strings.toolbar.aspect1to1,
+      strings.toolbar.aspect1to1Aria,
       "M2.5 5.5v-3h3M13.5 5.5v-3h-3M2.5 10.5v3h3M13.5 10.5v3h-3",
     );
     resources.listen(aspectBtn, "click", () => options.onEqualizeAspect?.());
   }
 
-  const reset = createIconButton(
-    parent,
-    doc,
-    "重置",
-    `重置${chartLabel}视图`,
-    "M2.5 8a5.5 5.5 0 1 0 1.4-3.65L2.5 5.8M2.5 2.6v3.2h3.2",
-  );
-  resources.listen(reset, "click", () => options.onResetView());
+  if (options.onResetView !== undefined) {
+    const reset = createIconButton(
+      parent,
+      doc,
+      strings.toolbar.reset,
+      strings.toolbar.resetAria(chartLabel),
+      "M2.5 8a5.5 5.5 0 1 0 1.4-3.65L2.5 5.8M2.5 2.6v3.2h3.2",
+    );
+    resources.listen(reset, "click", () => options.onResetView?.());
+  }
 
-  const exportButton = createIconButton(
-    parent,
-    doc,
-    "导出",
-    `导出${chartLabel}为 PNG`,
-    "M8 2.5v7.2M5.2 7l2.8 2.8L10.8 7M3 12.5h10",
-  );
-  resources.listen(exportButton, "click", () => options.onExportPng());
+  if (options.onCopyPng !== undefined) {
+    const copyButton = createIconButton(
+      parent,
+      doc,
+      strings.toolbar.copy,
+      strings.toolbar.copyAria(chartLabel),
+      "M5.5 3.5h7v9h-7zM3.5 5.5v8h7",
+    );
+    resources.listen(copyButton, "click", () => options.onCopyPng?.());
+  }
+
+  if (options.onExportPng !== undefined) {
+    const exportButton = createIconButton(
+      parent,
+      doc,
+      strings.toolbar.exportPng,
+      strings.toolbar.exportPngAria(chartLabel),
+      "M8 2.5v7.2M5.2 7l2.8 2.8L10.8 7M3 12.5h10",
+    );
+    resources.listen(exportButton, "click", () => options.onExportPng?.());
+  }
 
   if (options.onSaveView !== undefined) {
     const save = createIconButton(
       parent,
       doc,
-      "保存",
-      "将当前视图和参数写回代码块",
+      strings.toolbar.save,
+      strings.toolbar.saveAria,
       "M3.5 2.5h7.2L13 4.8v8.7H3.5zM5.5 2.5v3.5h4.5V2.5M5.5 13.5V9.5h5v4",
     );
     resources.listen(save, "click", () => options.onSaveView?.());

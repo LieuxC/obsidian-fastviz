@@ -1,5 +1,7 @@
 import {
   STYLE_DEFAULT_COLORMAP,
+  type Curve2DAppearance,
+  type Fill2DSpec,
   type ParamPresetSpec,
   type ParamSpec,
   type Plot2DSpec,
@@ -8,9 +10,11 @@ import {
   type PlotStyle,
   type Range,
   type ReadoutSpec,
+  type Riemann2DSpec,
   type SurfaceAppearance,
   type Vector2DSpec,
   type Vector3DSpec,
+  type VectorField2DSpec,
   type View3D,
 } from "../types";
 
@@ -267,6 +271,61 @@ export function plot3dToYamlObject(
   return output;
 }
 
+function hasCurve2DAppearance(curve: Curve2DAppearance): boolean {
+  return curve.color !== undefined
+    || curve.dashed !== undefined
+    || curve.width !== undefined
+    || curve.opacity !== undefined
+    || curve.label !== undefined;
+}
+
+function serializeCurve2DAppearance(curve: Curve2DAppearance): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (curve.color !== undefined) out.color = curve.color;
+  if (curve.dashed !== undefined) out.dashed = curve.dashed;
+  if (curve.width !== undefined) out.width = roundNumber(curve.width);
+  if (curve.opacity !== undefined) out.opacity = roundNumber(curve.opacity);
+  if (curve.label !== undefined) out.label = curve.label;
+  return out;
+}
+
+function serializeFill2D(fill: Fill2DSpec): Record<string, unknown> {
+  const out: Record<string, unknown> = { y1: fill.y1 };
+  if (fill.y2 !== undefined) out.y2 = fill.y2;
+  if (fill.domain !== undefined) {
+    out.domain = fill.domain.map((v) => typeof v === "number" ? roundNumber(v) : v);
+  }
+  if (fill.color !== undefined) out.color = fill.color;
+  if (fill.opacity !== undefined) out.opacity = roundNumber(fill.opacity);
+  if (fill.where !== undefined) out.where = fill.where;
+  return out;
+}
+
+function serializeRiemann2D(riemann: Riemann2DSpec): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    expr: riemann.expr,
+    domain: riemann.domain.map((v) => typeof v === "number" ? roundNumber(v) : v),
+  };
+  if (riemann.n !== undefined) out.n = typeof riemann.n === "number" ? roundNumber(riemann.n) : riemann.n;
+  if (riemann.method !== undefined) out.method = riemann.method;
+  if (riemann.color !== undefined) out.color = riemann.color;
+  if (riemann.opacity !== undefined) out.opacity = roundNumber(riemann.opacity);
+  return out;
+}
+
+function serializeVectorField2D(vf: VectorField2DSpec): Record<string, unknown> {
+  const out: Record<string, unknown> = { dx: vf.dx, dy: vf.dy };
+  if (vf.density !== undefined) out.density = roundNumber(vf.density);
+  if (vf.scale !== undefined) out.scale = roundNumber(vf.scale);
+  if (vf.color !== undefined) out.color = vf.color;
+  if (vf.colorByMagnitude !== undefined) out.colorByMagnitude = vf.colorByMagnitude;
+  if (vf.streamlines !== undefined) out.streamlines = vf.streamlines;
+  if (vf.seeds !== undefined && vf.seeds.length > 0) {
+    out.seeds = vf.seeds.map(([x, y]) => [roundNumber(x), roundNumber(y)]);
+  }
+  return out;
+}
+
 export function plot2dToYamlObject(
   spec: Plot2DSpec,
   overrides: {
@@ -277,19 +336,69 @@ export function plot2dToYamlObject(
   } = {},
 ): Record<string, unknown> {
   const output: Record<string, unknown> = {};
-  const functions = spec.curves.filter((curve) => curve.type === "function");
+  const functions = spec.curves
+    .filter((curve): curve is Extract<Plot2DSpec["curves"][number], { type: "function" }> => curve.type === "function")
+    .map((curve) => hasCurve2DAppearance(curve)
+      ? { expr: curve.y, ...serializeCurve2DAppearance(curve) }
+      : curve.y);
   const parametric = spec.curves.flatMap((curve, index) => curve.type === "parametric"
     ? [{
       x: curve.x,
       y: curve.y,
       t: rangeValue(spec.rawRanges, `curve.${index}.t`, curve.t),
+      ...serializeCurve2DAppearance(curve),
     }]
     : []);
+  const polar = spec.curves.flatMap<string | Record<string, unknown>>((curve, index) => {
+    if (curve.type !== "polar") return [];
+    const hasCustomTheta = spec.rawRanges?.[`curve.${index}.theta`] !== undefined
+      || Math.abs(curve.theta.min) > 1e-9
+      || Math.abs(curve.theta.max - 2 * Math.PI) > 1e-6;
+    if (!hasCustomTheta && !hasCurve2DAppearance(curve)) {
+      return [curve.r];
+    }
+    return [{
+      r: curve.r,
+      ...(hasCustomTheta ? { theta: rangeValue(spec.rawRanges, `curve.${index}.theta`, curve.theta) } : {}),
+      ...serializeCurve2DAppearance(curve),
+    }];
+  });
+  const implicit = spec.curves
+    .filter((curve): curve is Extract<Plot2DSpec["curves"][number], { type: "implicit" }> => curve.type === "implicit")
+    .map((curve) => {
+      const hasIso = curve.iso !== undefined && curve.iso !== 0;
+      const hasRes = curve.resolution !== undefined;
+      if (!hasIso && !hasRes && !hasCurve2DAppearance(curve)) {
+        return curve.expr;
+      }
+      return {
+        expr: curve.expr,
+        ...(hasIso ? { iso: roundNumber(curve.iso!) } : {}),
+        ...(hasRes ? { resolution: roundNumber(curve.resolution!) } : {}),
+        ...serializeCurve2DAppearance(curve),
+      };
+    });
 
-  if (functions.length === 1) output.y = functions[0]?.y;
-  if (functions.length > 1) output.y = functions.map((curve) => curve.y);
+  if (functions.length === 1) output.y = functions[0];
+  if (functions.length > 1) output.y = functions;
   if (parametric.length === 1) output.parametric = parametric[0];
   if (parametric.length > 1) output.parametric = parametric;
+  if (polar.length === 1) output.polar = polar[0];
+  if (polar.length > 1) output.polar = polar;
+  if (spec.polarGrid !== undefined) output.polarGrid = spec.polarGrid;
+  if (implicit.length === 1) output.implicit = implicit[0];
+  if (implicit.length > 1) output.implicit = implicit;
+
+  if (spec.fills !== undefined && spec.fills.length > 0) {
+    const serializedFills = spec.fills.map(serializeFill2D);
+    output.fill = serializedFills.length === 1 ? serializedFills[0] : serializedFills;
+  }
+  if (spec.riemann !== undefined) {
+    output.riemann = serializeRiemann2D(spec.riemann);
+  }
+  if (spec.vectorField !== undefined) {
+    output.vectorField = serializeVectorField2D(spec.vectorField);
+  }
 
   if (spec.vectors !== undefined && spec.vectors.length > 0) {
     const serializedVectors = spec.vectors.map(serializeVector2D);

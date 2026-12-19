@@ -8,6 +8,26 @@ const nodeBuiltins = [...new Set([
 
 const prod = process.argv[2] === "production";
 
+async function buildWorkerCode() {
+  const result = await esbuild.build({
+    entryPoints: ["src/core/runtime/samplingWorkerEntry.ts"],
+    bundle: true,
+    write: false,
+    format: "iife",
+    target: "es2020",
+    treeShaking: true,
+    minify: prod,
+  });
+  const output = result.outputFiles[0];
+  if (!output) throw new Error("Failed to bundle sampling worker.");
+  return output.text;
+}
+
+const workerCode = await buildWorkerCode();
+if (prod) {
+  console.log(`sampling worker size: ${(Buffer.byteLength(workerCode, "utf8") / 1024).toFixed(1)} KB`);
+}
+
 const ctx = await esbuild.context({
   entryPoints: ["src/main.ts"],
   bundle: true,
@@ -21,7 +41,10 @@ const ctx = await esbuild.context({
   ],
   format: "cjs",
   target: "es2020",
-  define: { __FASTVIZ_DEV__: prod ? "false" : "true" },
+  define: {
+    __FASTVIZ_DEV__: prod ? "false" : "true",
+    __FASTVIZ_WORKER_CODE__: JSON.stringify(workerCode),
+  },
   logLevel: "info",
   sourcemap: prod ? false : "inline",
   treeShaking: true,

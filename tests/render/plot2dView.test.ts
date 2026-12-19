@@ -7,6 +7,9 @@ import {
   automaticPlot2DYRange,
   samplePlot2D,
   samplePlot2DExtras,
+  samplePlot2DFills,
+  samplePlot2DRiemann,
+  samplePlot2DVectorField,
   type Plot2DModel,
 } from "../../src/core/runtime/plotModel";
 import { Plot2DView } from "../../src/render/svg/plot2dView";
@@ -248,6 +251,10 @@ describe("Plot2DView vectors and points rendering", () => {
       data: samplePlot2D(compiled, paramValues, xView, yView),
       vectorsData: extras.vectors,
       pointsData: extras.points,
+      fillsData: samplePlot2DFills(compiled, paramValues, xView),
+      riemannData: samplePlot2DRiemann(compiled, paramValues),
+      vectorFieldData: samplePlot2DVectorField(compiled, paramValues, xView, yView, []),
+      userSeeds: [],
     };
 
     const doc = new MockDocument();
@@ -301,5 +308,123 @@ describe("Plot2DView vectors and points rendering", () => {
     view.dispose();
     expect(diagnostics.snapshot().listeners).toBe(0);
     expect(diagnostics.snapshot().timers).toBe(0);
+  });
+
+  it("renders custom curve appearance, polarGrid, fill, riemann readout, and Shift+Click vectorField seeds", () => {
+    const compiled = parsePlot2D("y: ...", () => ({
+      y: [
+        { expr: "sin(x)", color: "rose", dashed: true, width: 3.5, opacity: 0.75, label: "基波" },
+      ],
+      polarGrid: true,
+      fill: { y1: 0, domain: [0, "b"], color: "sky", opacity: 0.3, where: "y1>=y2" },
+      riemann: { expr: "sin(x)", domain: [0, "b"], n: "N", method: "midpoint", color: "emerald", opacity: 0.25 },
+      vectorField: { dx: "-y", dy: "x", density: 8, streamlines: false },
+      x: [-3, 3],
+      yRange: [-3, 3],
+      params: { b: [1, 3.14159265, 3.14159265], N: { min: 4, max: 32, value: 8, step: 1 } },
+    }));
+
+    const paramValues = compiled.spec.params.map((p) => p.value);
+    const xView = { ...compiled.spec.x };
+    const yView = { ...compiled.spec.y! };
+    const model: Plot2DModel = {
+      kind: "plot",
+      key: "test::adv",
+      sourceHash: "def",
+      compiled,
+      paramValues,
+      styleOverride: null,
+      hiddenCurves: new Set(),
+      xView,
+      yView,
+      initialView: { x: { ...xView }, y: { ...yView } },
+      data: samplePlot2D(compiled, paramValues, xView, yView),
+      vectorsData: [],
+      pointsData: [],
+      fillsData: samplePlot2DFills(compiled, paramValues, xView),
+      riemannData: samplePlot2DRiemann(compiled, paramValues),
+      vectorFieldData: samplePlot2DVectorField(compiled, paramValues, xView, yView, []),
+      userSeeds: [],
+    };
+
+    const doc = new MockDocument();
+    const root = doc.createElement("div") as unknown as HTMLDivElement;
+    const stage = doc.createElement("div") as unknown as HTMLDivElement;
+    const staticLayer = doc.createElement("div") as unknown as HTMLDivElement;
+    const readoutBar = doc.createElement("div") as unknown as HTMLDivElement;
+    const diagnostics = new Diagnostics();
+    const { scheduler, flush } = createManualScheduler();
+
+    const view = new Plot2DView({
+      model,
+      root,
+      stage,
+      staticLayer,
+      readoutBar,
+      scheduler,
+      clipId: "clip-adv",
+      diagnostics,
+    });
+
+    const staticMock = staticLayer as unknown as MockElement;
+    const stageMock = stage as unknown as MockElement;
+    const readoutMock = readoutBar as unknown as MockElement;
+
+    // Custom curve appearance & legend label
+    const curvePaths = staticMock.querySelectorAll(".fastviz-curve");
+    expect(curvePaths).toHaveLength(1);
+    expect(curvePaths[0]?.getAttribute("stroke")).toBe("#f43f5e");
+    expect(curvePaths[0]?.getAttribute("stroke-dasharray")).toBe("6 4");
+    expect(curvePaths[0]?.getAttribute("stroke-width")).toBe("3.50");
+    expect(curvePaths[0]?.getAttribute("opacity")).toBe("0.75");
+    const legendText = stageMock.querySelector(".fastviz-legend-text");
+    expect(legendText?.textContent).toBe("基波");
+
+    // Polar grid rings and 30-degree rays
+    expect(staticMock.querySelectorAll(".fastviz-polar-ring").length).toBeGreaterThan(0);
+    expect(staticMock.querySelectorAll(".fastviz-polar-ray")).toHaveLength(12);
+
+    // Fill polygons & Riemann cells
+    expect(staticMock.querySelectorAll(".fastviz-fill").length).toBeGreaterThan(0);
+    expect(staticMock.querySelectorAll(".fastviz-riemann-cell")).toHaveLength(8);
+
+    // Readout bar displays S_n, ∫f(x)dx, and |误差|
+    const labels = readoutMock.querySelectorAll(".fastviz-readout-label").map((el) => el.textContent);
+    expect(labels).toEqual(["S_n", "∫f(x)dx", "|误差|"]);
+
+    // Vector field arrows present, no user streamlines yet
+    expect(staticMock.querySelectorAll(".fastviz-vf-arrow").length).toBeGreaterThan(0);
+    expect(staticMock.querySelectorAll(".fastviz-streamline-seed")).toHaveLength(0);
+
+    // Shift+Click drops an interactive seed and traces its RK4 streamline
+    const pointerDownListeners = [...(stageMock.listeners.get("pointerdown") ?? [])];
+    for (const listener of pointerDownListeners) {
+      listener({
+        button: 0,
+        shiftKey: true,
+        pointerId: 1,
+        clientX: 400,
+        clientY: 160,
+      } as unknown as Event);
+    }
+    flush();
+
+    expect(model.userSeeds).toHaveLength(1);
+    expect(staticMock.querySelectorAll(".fastviz-streamline-user")).toHaveLength(1);
+    expect(staticMock.querySelectorAll(".fastviz-streamline-seed")).toHaveLength(1);
+
+    // resetView clears userSeeds
+    view.resetView();
+    flush();
+    expect(model.userSeeds).toHaveLength(0);
+    expect(staticMock.querySelectorAll(".fastviz-streamline-seed")).toHaveLength(0);
+
+    // Param change updates Riemann cells & readout bar
+    view.setParamValues([Math.PI, 16]);
+    flush();
+    expect(staticMock.querySelectorAll(".fastviz-riemann-cell")).toHaveLength(16);
+
+    view.dispose();
+    expect(diagnostics.snapshot().listeners).toBe(0);
   });
 });

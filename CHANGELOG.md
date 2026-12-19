@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.2
+
+- **New Visualization Templates & Code Blocks**: Added dedicated block aliases (`fv-venn`, `fv-tree`, `fv-ds`, `fv-mem`, `fv-matrix`) and unified `@directive` syntax inside `fastviz` blocks covering 2–4 set Venn/Euler & SQL JOIN diagrams, 10 tree variants (Binary, BST, AVL, RB, Trie, Segment, B/B+Tree, Heap), CS data structures & finite state automata (`@fsm`), 64-bit bitfields / IEEE 754 / struct memory alignment / stack-heap diagrams, and block matrices / attention heatmaps / 2D linear transformations (`@transform`).
+- **Command Palette Template Gallery**: Added **FastViz: Insert visualization template...** modal to browse and insert curated interactive templates with localized labels (`src/core/i18n.ts`).
+- **Advanced 2D Math (`plot`)**: Added polar curves & polar grids, implicit curves (`F(x, y) = c`) via Marching Squares with saddle disambiguation, curve fills, Riemann sums (`left`/`right`/`midpoint`/`trapezoid`) with live error readouts, and vector fields with interactive click-to-drop RK4 streamlines.
+- **Desktop & Mobile Support (`isDesktopOnly: false`)**: Enabled mobile support (iOS / iPadOS / Android) with universal pan & zoom, two-finger pinch-to-zoom, scroll-safe tap-to-interact touch guard, zero-latency static 3D orbit, and mobile WebGL/DPR memory protection.
+- **Worker Sampling & Modular Rendering**: Added sampling worker pool with fallback (`samplingWorkerPool.ts`), refactored 2D/3D/software renderers into focused modules (`plot2dPrimitives.ts`, `plot2dSnap.ts`, `plot3dHud.ts`, `plot3dScene.ts`, `plot3dStaticOrbit.ts`, `softwareAxes.ts`, `threeSubset.ts`), and added unified PNG Copy/Export services (`exportService.ts`, `vaultFiles.ts`).
+- **Tests & Documentation**: Expanded unit and acceptance test suites (including Obsidian guidelines checks), updated English and Chinese READMEs, and updated `manifest.json` description.
+
 ## 0.1.1
 
 - **Obsidian 1.13.0 Declarative Settings API**: Migrated `FastVizSettingTab` to `getSettingDefinitions()`, `getControlValue()`, and `setControlValue()` (making all settings searchable in Obsidian's settings search), replaced deprecated `display()`/`setDynamicTooltip()`, and adopted Obsidian's `getLanguage()` and `moment` APIs.

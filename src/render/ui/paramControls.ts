@@ -1,3 +1,4 @@
+import { getUiStrings } from "../../core/i18n";
 import type { Diagnostics } from "../../core/runtime/diagnostics";
 import type { FrameScheduler, Renderable } from "../../core/runtime/frameScheduler";
 import { ResourceBag } from "../../core/runtime/resourceBag";
@@ -8,6 +9,7 @@ import type {
   SandboxParamPresetSpec,
   SandboxParamSpec,
 } from "../../core/types";
+import { applyCssProps } from "../svg/svgUtil";
 
 export type {
   BooleanParamSpec,
@@ -72,16 +74,17 @@ function appendNumericParamRow(
     onChange(): void;
   },
 ): (nextValue: number, forceNumberSync?: boolean) => void {
+  const ui = getUiStrings().paramControls;
   const row = parent.createDiv({ cls: "fastviz-param-row" });
   const id = `fastviz-param-${nextParamControlId++}`;
 
   const playBtn = row.createEl("button", {
     cls: "fastviz-param-play",
     text: "▶",
-    title: `自动演示参数 ${param.name}`,
+    title: ui.autoplayParam(param.name),
     attr: {
       type: "button",
-      "aria-label": `自动演示参数 ${param.name}`,
+      "aria-label": ui.autoplayParam(param.name),
       "aria-pressed": "false",
     },
   });
@@ -102,13 +105,13 @@ function appendNumericParamRow(
   input.min = String(param.min);
   input.max = String(param.max);
   input.step = String(param.step);
-  input.style.setProperty("--fv-progress", progressPercent(initialValue, param));
+  applyCssProps(input, { "--fv-progress": progressPercent(initialValue, param) });
 
   const numberInput = row.createEl("input", {
     cls: "fastviz-param-number",
     type: "number",
     value: String(initialValue),
-    attr: { "aria-label": `${param.name} 数值` },
+    attr: { "aria-label": ui.paramValueAria(param.name) },
   });
   numberInput.min = String(param.min);
   numberInput.max = String(param.max);
@@ -118,7 +121,7 @@ function appendNumericParamRow(
     const clamped = Math.min(param.max, Math.max(param.min, nextValue));
     callbacks.setValue(clamped);
     input.value = String(clamped);
-    input.style.setProperty("--fv-progress", progressPercent(clamped, param));
+    applyCssProps(input, { "--fv-progress": progressPercent(clamped, param) });
     if (forceNumberSync || doc.activeElement !== numberInput) {
       numberInput.value = String(clamped);
     }

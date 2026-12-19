@@ -4,6 +4,7 @@ import type { FrameScheduler } from "../../core/runtime/frameScheduler";
 import type { ThemeInfo, ThemeSource } from "../../core/types";
 import type { Diagnostics } from "../../core/runtime/diagnostics";
 import type { Store } from "../../core/state/store";
+import { applyCssProps } from "../../render/svg/svgUtil";
 import type { PipelineData, PipelineEvent, PipelineState } from "./schema";
 import { createPipelinePalette, formatTime } from "./palette";
 
@@ -105,8 +106,8 @@ export class TimelineView {
     const kindLegend = headerMeta.createDiv({ cls: "fastviz-pipeline-kind-legend" });
     for (const [kind, color] of this.palette.colorByKind) {
       const chip = kindLegend.createSpan({ cls: "fastviz-pipeline-kind-chip" });
-      const dot = chip.createSpan({ cls: "fastviz-legend-dot" });
-      dot.style.background = color;
+      const dot = chip.createSpan({ cls: "fastviz-legend-dot fastviz-pipeline-kind-dot" });
+      applyCssProps(dot, { "--fv-swatch-color": color });
       chip.createSpan({ text: this.palette.labelByKind.get(kind) ?? kind });
     }
 
@@ -259,12 +260,14 @@ export class TimelineView {
     const height = TOP + this.data.topology.stages * (LANE_HEIGHT + LANE_GAP) + AXIS_HEIGHT + 8;
     const dpr = Math.min(this.options.host.ownerDocument.defaultView?.devicePixelRatio || 1, 2);
     this.size = { width, height, dpr };
-    this.wrapper.style.height = `${height}px`;
+    applyCssProps(this.wrapper, { "--fv-canvas-h": `${height}px` });
     for (const canvas of [this.baseCanvas, this.overlayCanvas]) {
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
-      canvas.style.width = `${width}px`;
-      canvas.style.height = `${height}px`;
+      applyCssProps(canvas, {
+        "--fv-canvas-w": `${width}px`,
+        "--fv-canvas-h": `${height}px`,
+      });
       const context = canvas.getContext("2d");
       context?.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
@@ -509,8 +512,10 @@ export class TimelineView {
     this.tooltip.hidden = false;
     const left = Math.max(4, Math.min(this.size.width - this.tooltip.offsetWidth - 4, x + 12));
     const top = Math.max(4, Math.min(this.size.height - this.tooltip.offsetHeight - 4, y + 12));
-    this.tooltip.style.left = `${left}px`;
-    this.tooltip.style.top = `${top}px`;
+    applyCssProps(this.tooltip, {
+      "--fv-tooltip-x": `${left}px`,
+      "--fv-tooltip-y": `${top}px`,
+    });
   }
 
   private hideTooltip(): void {

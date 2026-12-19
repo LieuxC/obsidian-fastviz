@@ -1,4 +1,4 @@
-import { MarkdownRenderChild, Notice, stringifyYaml, type App, type MarkdownSectionInformation } from "obsidian";
+import { MarkdownRenderChild, stringifyYaml, type App, type MarkdownSectionInformation } from "obsidian";
 import { parsePlot2D, type YamlParser } from "../src/core/config/plot2dConfig";
 import { normalizeSource } from "../src/core/config/normalizeSource";
 import { plot2dToYamlObject } from "../src/core/config/serialize";
@@ -6,21 +6,24 @@ import { hashString } from "../src/core/hash";
 import {
   automaticPlot2DXRange,
   automaticPlot2DYRange,
-  evaluateReadouts,
+  buildPlot2DReadouts,
   resolvePlot2DStyle,
   samplePlot2D,
   samplePlot2DExtras,
+  samplePlot2DFills,
+  samplePlot2DRiemann,
+  samplePlot2DVectorField,
   type Plot2DModel,
 } from "../src/core/runtime/plotModel";
 import { ResourceBag } from "../src/core/runtime/resourceBag";
 import type { PlotStyle } from "../src/core/types";
 import { createPlotContainer, updateReadoutBar, type PlotContainerElements } from "../src/render/ui/container";
-import { exportStaticLayerPng } from "../src/render/ui/exportPng";
 import { renderErrorCard, toFastVizError } from "../src/render/ui/errorCard";
 import { createParamControls } from "../src/render/ui/paramControls";
 import { createToolbar } from "../src/render/ui/toolbar";
 import { Plot2DView } from "../src/render/svg/plot2dView";
 import type { Services } from "../src/main";
+import { copyStaticPngWithFallback, exportStaticPngToVault } from "./exportService";
 import { saveViewToBlock } from "./saveView";
 
 declare const __FASTVIZ_DEV__: boolean;
@@ -57,12 +60,20 @@ export class Plot2DChild extends MarkdownRenderChild {
       const model = this.options.services.plot2dCache.take(key) ?? this.createModel(key, sourceHash);
       this.model = model;
       const spec = model.compiled.spec;
-      const expressions = spec.curves.map((curve) => curve.type === "function"
-        ? `y = ${curve.y}`
-        : `x = ${curve.x}, y = ${curve.y}`);
+      const expressions = spec.curves.map((curve) => {
+        if (curve.type === "function") return `y = ${curve.y}`;
+        if (curve.type === "polar") return `r = ${curve.r}`;
+        if (curve.type === "implicit") {
+          return curve.expr.includes("=") ? curve.expr : `${curve.expr} = ${curve.iso ?? 0}`;
+        }
+        return `x = ${curve.x}, y = ${curve.y}`;
+      });
 
       const extrasSummary = (): string => {
         const parts: string[] = [];
+        if (spec.vectorField !== undefined) parts.push("向量场");
+        if (spec.riemann !== undefined) parts.push("黎曼和");
+        if ((spec.fills?.length ?? 0) > 0) parts.push(`${spec.fills!.length} 区域`);
         if ((spec.vectors?.length ?? 0) > 0) parts.push(`${spec.vectors!.length} 向量`);
         if ((spec.points?.length ?? 0) > 0) parts.push(`${spec.points!.length} 点`);
         return parts.length > 0 ? `2D (${parts.join(" · ")})` : "2D";
@@ -91,12 +102,15 @@ export class Plot2DChild extends MarkdownRenderChild {
         stage: elements.stage,
         staticLayer: elements.staticLayer,
         badge: elements.badge,
+        readoutBar: elements.readoutBar,
         scheduler: this.options.services.scheduler,
         clipId: `fastviz-clip-${hashString(`${key}::${lineStart}`)}`,
         diagnostics: this.options.services.diagnostics,
         theme: this.options.services.theme,
         defaultStyle,
         showDiagnosticsBadge: () => this.options.services.settings().showDiagnosticsBadge,
+        isMobile: Boolean(this.options.services.isMobile),
+        visibility: this.options.services.visibility,
       });
       this.view = view;
       this.resources.add(() => view.dispose());
@@ -108,6 +122,7 @@ export class Plot2DChild extends MarkdownRenderChild {
         onStyleChange: (style) => view.setStyleOverride(style),
         onEqualizeAspect: () => view.equalizeAspect(),
         onResetView: () => view.resetView(),
+        onCopyPng: () => { void this.copyPng(); },
         onExportPng: () => { void this.exportPng(); },
         onSaveView: () => { void this.saveView(); },
       });
@@ -116,7 +131,7 @@ export class Plot2DChild extends MarkdownRenderChild {
       if (spec.params.length > 0 || (spec.paramPresets?.length ?? 0) > 0) {
         const applyParams = (values: number[]): void => {
           view.setParamValues(values);
-          updateReadoutBar(elements.readoutBar, evaluateReadouts(model.compiled.readout, model.paramValues));
+          updateReadoutBar(elements.readoutBar, buildPlot2DReadouts(model));
         };
         this.resources.add(createParamControls(elements.params, {
           params: spec.params,
@@ -129,7 +144,7 @@ export class Plot2DChild extends MarkdownRenderChild {
         }));
       }
 
-      updateReadoutBar(elements.readoutBar, evaluateReadouts(model.compiled.readout, model.paramValues));
+      updateReadoutBar(elements.readoutBar, buildPlot2DReadouts(model));
 
       if (this.options.services.onSettingsChange !== undefined) {
         this.resources.add(this.options.services.onSettingsChange((settings) => {
@@ -169,21 +184,66 @@ export class Plot2DChild extends MarkdownRenderChild {
     const compiled = parsePlot2D(this.options.source, this.options.parseYaml);
     const paramValues = compiled.spec.params.map((param) => param.value);
     const extras = samplePlot2DExtras(compiled, paramValues);
-    const allParametricOrNoCurves = compiled.spec.curves.length === 0
-      || compiled.spec.curves.every((curve) => curve.type === "parametric");
-    const autoFitX = compiled.spec.xExplicit !== true && allParametricOrNoCurves;
+    const riemannData = samplePlot2DRiemann(compiled, paramValues);
+
+    const hasFunctions = compiled.spec.curves.some((curve) => curve.type === "function");
+    const hasVectorField = compiled.vectorField !== null;
+    const allPolar = compiled.spec.curves.length > 0
+      && compiled.spec.curves.every((curve) => curve.type === "polar");
+    const autoFitX = compiled.spec.xExplicit !== true
+      && !hasFunctions
+      && !hasVectorField
+      && (compiled.spec.curves.length > 0
+        || (compiled.spec.vectors?.length ?? 0) > 0
+        || (compiled.spec.points?.length ?? 0) > 0
+        || riemannData !== null);
+
     let xView = { ...compiled.spec.x };
     if (__FASTVIZ_DEV__) console.debug(`[FastViz] sample ${key}`);
     const firstData = samplePlot2D(compiled, paramValues, xView, compiled.spec.y);
     if (autoFitX) {
-      xView = automaticPlot2DXRange(firstData, extras.vectors, extras.points);
+      const hasFiniteGeometry = firstData.some((c) => c.yFinite !== null)
+        || extras.vectors.some((v) => v.valid)
+        || extras.points.some((p) => p.valid)
+        || (riemannData !== null && Number.isFinite(riemannData.domain.min));
+      if (hasFiniteGeometry) {
+        xView = automaticPlot2DXRange(firstData, extras.vectors, extras.points, riemannData);
+      }
     }
-    const yView = compiled.spec.y === null
-      ? automaticPlot2DYRange(firstData, extras.vectors, extras.points)
-      : { ...compiled.spec.y };
-    const data = (compiled.spec.y === null || autoFitX)
+
+    const firstFills = samplePlot2DFills(compiled, paramValues, xView);
+    let yView = compiled.spec.y !== null
+      ? { ...compiled.spec.y }
+      : (hasVectorField
+        && compiled.spec.curves.length === 0
+        && extras.vectors.length === 0
+        && extras.points.length === 0
+        && firstFills.length === 0
+        && riemannData === null)
+        ? { ...xView }
+        : automaticPlot2DYRange(firstData, extras.vectors, extras.points, firstFills, riemannData);
+
+    // Polar grid / polar-only scenes auto-fit a 1:1 square range when x & yRange are omitted.
+    if (compiled.spec.xExplicit !== true && compiled.spec.y === null && (compiled.spec.polarGrid === true || allPolar)) {
+      const cx = (xView.min + xView.max) * 0.5;
+      const cy = (yView.min + yView.max) * 0.5;
+      const halfSpan = Math.max(xView.max - xView.min, yView.max - yView.min) * 0.5;
+      if (Number.isFinite(halfSpan) && halfSpan > 0) {
+        xView = { min: cx - halfSpan, max: cx + halfSpan };
+        yView = { min: cy - halfSpan, max: cy + halfSpan };
+      }
+    }
+
+    const needResampleCurves = compiled.spec.y === null || autoFitX;
+    const data = needResampleCurves
       ? samplePlot2D(compiled, paramValues, xView, yView)
       : firstData;
+    const fillsData = needResampleCurves
+      ? samplePlot2DFills(compiled, paramValues, xView)
+      : firstFills;
+    const userSeeds: Array<[number, number]> = [];
+    const vectorFieldData = samplePlot2DVectorField(compiled, paramValues, xView, yView, userSeeds);
+
     return {
       kind: "plot",
       key,
@@ -198,28 +258,40 @@ export class Plot2DChild extends MarkdownRenderChild {
       data,
       vectorsData: extras.vectors,
       pointsData: extras.points,
+      fillsData,
+      riemannData,
+      vectorFieldData,
+      userSeeds,
     };
+  }
+
+  private async copyPng(): Promise<void> {
+    const model = this.model;
+    const container = this.container;
+    if (model === null || container === null) return;
+    await copyStaticPngWithFallback({
+      app: this.options.app,
+      sourcePath: this.options.sourcePath,
+      sourceHash: model.sourceHash,
+      layer: container.staticLayer,
+      backgroundColor: this.options.services.theme.current.backgroundColor,
+      isMobile: this.options.services.isMobile,
+      logLabel: "2D PNG",
+    });
   }
 
   private async exportPng(): Promise<void> {
     const model = this.model;
     const container = this.container;
     if (model === null || container === null) return;
-    try {
-      const blob = await exportStaticLayerPng(
-        container.staticLayer,
-        this.options.services.theme.current.backgroundColor,
-      );
-      const noteName = this.options.sourcePath.split("/").pop()?.replace(/\.md$/i, "") || "note";
-      const filename = `${noteName}-fastviz-${model.sourceHash.slice(0, 8)}.png`;
-      const path = await this.options.app.fileManager.getAvailablePathForAttachment(filename, this.options.sourcePath);
-      await this.options.app.vault.createBinary(path, await blob.arrayBuffer());
-      new Notice(`PNG 已导出：${path}`);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.error("[FastViz] 2D PNG export failed", error);
-      new Notice(`PNG 导出失败：${message}`);
-    }
+    await exportStaticPngToVault({
+      app: this.options.app,
+      sourcePath: this.options.sourcePath,
+      sourceHash: model.sourceHash,
+      layer: container.staticLayer,
+      backgroundColor: this.options.services.theme.current.backgroundColor,
+      logLabel: "2D PNG",
+    });
   }
 
   private async saveView(): Promise<void> {

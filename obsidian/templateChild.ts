@@ -1,10 +1,23 @@
-import { MarkdownRenderChild, TFile, type App } from "obsidian";
+import { MarkdownRenderChild, type App, type MarkdownSectionInformation } from "obsidian";
+import { normalizeSource } from "../src/core/config/normalizeSource";
+import type { YamlParser } from "../src/core/config/plot3dConfig";
+import type { FastVizBlockLanguage } from "../src/core/config/replacePlot3DBlock";
 import { FastVizError } from "../src/core/errors";
+import { hashString } from "../src/core/hash";
 import { ResourceBag } from "../src/core/runtime/resourceBag";
 import type { Services } from "../src/main";
-import { getTemplateFactory, loadTemplate, type TemplateInstance, type TemplateIO } from "../src/templates";
 import { renderErrorCard, toFastVizError } from "../src/render/ui/errorCard";
-import type { YamlParser } from "../src/core/config/plot3dConfig";
+import {
+  getTemplateFactory,
+  loadTemplateFromContext,
+  parseTemplateSource,
+  type ParsedTemplateSource,
+  type TemplateInstance,
+  type TemplateIO,
+} from "../src/templates";
+import { copyStaticPngWithFallback, exportStaticPngToVault } from "./exportService";
+import { saveViewToBlock } from "./saveView";
+import { readVaultTextFile, watchVaultFileModify } from "./vaultFiles";
 
 const MAX_TEMPLATE_BYTES = 5 * 1024 * 1024;
 
@@ -14,40 +27,21 @@ export interface TemplateChildOptions {
   app: App;
   parseYaml: YamlParser;
   services: Services;
-}
-
-function parseParams(source: string, parseYaml: YamlParser): Record<string, unknown> {
-  let value: unknown;
-  try {
-    value = parseYaml(source);
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new FastVizError("CONFIG_INVALID", `fastviz YAML 配置无法解析：${reason}`);
-  }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new FastVizError("CONFIG_INVALID", "fastviz 配置必须是键值对象。");
-  }
-  return value as Record<string, unknown>;
-}
-
-function resolveFile(app: App, sourcePath: string, path: string): TFile | null {
-  const rootPath = path.replace(/^\.\//, "");
-  const noteDirectory = sourcePath.split("/").slice(0, -1).join("/");
-  const relativePath = noteDirectory.length === 0 ? rootPath : `${noteDirectory}/${rootPath}`;
-  const rootFile = app.vault.getAbstractFileByPath(rootPath);
-  if (rootFile instanceof TFile) return rootFile;
-  const relativeFile = app.vault.getAbstractFileByPath(relativePath);
-  return relativeFile instanceof TFile ? relativeFile : null;
+  defaultTemplateId?: string;
+  language?: FastVizBlockLanguage;
+  getSectionInfo?: () => MarkdownSectionInformation | null;
 }
 
 export class TemplateChild extends MarkdownRenderChild {
   private readonly resources: ResourceBag;
   private counted = false;
   private disposed = false;
+  private failed = false;
   private revision = 0;
-  private params: Record<string, unknown> | null = null;
+  private parsed: ParsedTemplateSource | null = null;
+  private sourceHash = "";
+  private cacheKey = "";
   private instance: TemplateInstance | null = null;
-  private reloadTimer: number | null = null;
 
   constructor(containerEl: HTMLElement, private readonly options: TemplateChildOptions) {
     super(containerEl);
@@ -63,9 +57,15 @@ export class TemplateChild extends MarkdownRenderChild {
   override onunload(): void {
     this.disposed = true;
     this.revision += 1;
-    if (this.reloadTimer !== null) {
-      this.resources.clearTimeout(this.reloadTimer);
-      this.reloadTimer = null;
+    if (!this.failed && this.cacheKey.length > 0 && this.instance?.snapshot !== undefined) {
+      try {
+        const snapshot = this.instance.snapshot();
+        if (snapshot !== undefined) {
+          this.options.services.templateCache.put(this.cacheKey, snapshot);
+        }
+      } catch (error) {
+        console.error("[FastViz] failed to cache template snapshot", error);
+      }
     }
     this.resources.dispose();
     this.instance?.dispose();
@@ -78,33 +78,56 @@ export class TemplateChild extends MarkdownRenderChild {
 
   private async loadInitial(): Promise<void> {
     try {
-      const params = parseParams(this.options.source, this.options.parseYaml);
-      const templateId = params.template;
-      if (typeof templateId !== "string") throw new FastVizError("CONFIG_INVALID", "fastviz 配置必须指定 template。");
-      const factory = getTemplateFactory(templateId);
-      if (factory === null) throw new FastVizError("CONFIG_INVALID", `未知模板 “${templateId}”。`);
-      this.params = params;
-      const watchedPath = factory.dataPath?.(params) ?? null;
+      const normalized = normalizeSource(this.options.source);
+      this.sourceHash = hashString(normalized);
+      const language = this.options.language ?? "fastviz";
+      this.cacheKey = `${this.options.sourcePath}::${language}::${this.sourceHash}`;
+
+      const parsed = parseTemplateSource(
+        this.options.source,
+        this.options.parseYaml,
+        this.options.defaultTemplateId,
+      );
+      const factory = getTemplateFactory(parsed.templateId);
+      if (factory === null) {
+        throw new FastVizError("CONFIG_INVALID", `未知模板 “${parsed.templateId}”。`);
+      }
+      this.parsed = parsed;
+
+      const watchedPath = parsed.parsedYaml !== null ? (factory.dataPath?.(parsed.parsedYaml) ?? null) : null;
       if (watchedPath !== null) this.watchDataFile(watchedPath);
-      await this.reload(null);
+
+      const cachedSnapshot = this.options.services.templateCache.take(this.cacheKey) ?? null;
+      await this.reload(cachedSnapshot);
     } catch (error) {
+      this.failed = true;
       this.showError(error);
     }
   }
 
   private async reload(snapshot: unknown): Promise<void> {
-    const params = this.params;
-    if (params === null || this.disposed) return;
-    const templateId = params.template;
-    if (typeof templateId !== "string") return;
+    const parsed = this.parsed;
+    if (parsed === null || this.disposed) return;
     const token = ++this.revision;
     const io: TemplateIO = {
       readText: (path, maxBytes) => this.readText(path, maxBytes),
       services: this.options.services,
+      onCopyPng: (layer) => this.copyPng(layer),
+      onExportPng: (layer, suffix) => this.exportPng(layer, suffix),
+      onSaveSource: this.options.getSectionInfo !== undefined
+        ? (newBody) => this.saveSource(newBody)
+        : undefined,
     };
     let next: TemplateInstance | null = null;
     try {
-      next = await loadTemplate(templateId, params, io);
+      next = await loadTemplateFromContext(parsed.templateId, {
+        rawSource: parsed.rawSource,
+        bodySource: parsed.bodySource,
+        directive: parsed.directive,
+        parsedYaml: parsed.parsedYaml,
+        defaultTemplateId: this.options.defaultTemplateId,
+        io,
+      });
       if (this.disposed || token !== this.revision) {
         next.dispose();
         return;
@@ -112,11 +135,15 @@ export class TemplateChild extends MarkdownRenderChild {
       const previous = this.instance;
       previous?.dispose();
       next.mount(this.containerEl);
-      next.restore?.(snapshot);
+      if (snapshot !== null && snapshot !== undefined) {
+        next.restore?.(snapshot);
+      }
+      this.failed = false;
       this.instance = next;
     } catch (error) {
       next?.dispose();
       if (this.disposed || token !== this.revision) return;
+      this.failed = true;
       this.instance?.dispose();
       this.instance = null;
       this.showError(error);
@@ -124,39 +151,61 @@ export class TemplateChild extends MarkdownRenderChild {
   }
 
   private watchDataFile(path: string): void {
-    const file = resolveFile(this.options.app, this.options.sourcePath, path);
-    if (file === null) return;
-    const ref = this.options.app.vault.on("modify", (modified) => {
-      if (modified.path !== file.path || this.disposed) return;
-      if (this.reloadTimer !== null) this.resources.clearTimeout(this.reloadTimer);
-      this.reloadTimer = this.resources.timeout(() => {
-        this.reloadTimer = null;
+    watchVaultFileModify({
+      app: this.options.app,
+      sourcePath: this.options.sourcePath,
+      targetPath: path,
+      resources: this.resources,
+      diagnostics: this.options.services.diagnostics,
+      debounceMs: 300,
+      isDisposed: () => this.disposed,
+      onModify: () => {
         const snapshot = this.instance?.snapshot?.();
         void this.reload(snapshot);
-      }, 300);
-    });
-    this.options.services.diagnostics.inc("listeners");
-    this.resources.add(() => {
-      try {
-        this.options.app.vault.offref(ref);
-      } finally {
-        this.options.services.diagnostics.dec("listeners");
-      }
+      },
     });
   }
 
   private async readText(path: string, maxBytes: number): Promise<string> {
-    if (!Number.isFinite(maxBytes) || maxBytes <= 0) throw new FastVizError("CONFIG_INVALID", "数据文件大小限制无效。");
-    const file = resolveFile(this.options.app, this.options.sourcePath, path);
-    if (file === null) throw new FastVizError("FILE_NOT_FOUND", `找不到数据文件 “${path}”。`);
-    if (file.stat.size > Math.min(maxBytes, MAX_TEMPLATE_BYTES)) {
-      throw new FastVizError("FILE_TOO_LARGE", `数据文件不能超过 ${Math.floor(Math.min(maxBytes, MAX_TEMPLATE_BYTES) / (1024 * 1024))} MB。`);
-    }
-    const content = await this.options.app.vault.cachedRead(file);
-    if (new TextEncoder().encode(content).byteLength > Math.min(maxBytes, MAX_TEMPLATE_BYTES)) {
-      throw new FastVizError("FILE_TOO_LARGE", "数据文件超过大小限制。");
-    }
-    return content;
+    const limit = Number.isFinite(maxBytes) ? Math.min(maxBytes, MAX_TEMPLATE_BYTES) : maxBytes;
+    return readVaultTextFile(this.options.app, this.options.sourcePath, path, limit, "数据文件");
+  }
+
+  private async copyPng(layer: HTMLDivElement): Promise<void> {
+    await copyStaticPngWithFallback({
+      app: this.options.app,
+      sourcePath: this.options.sourcePath,
+      sourceHash: this.sourceHash,
+      layer,
+      backgroundColor: this.options.services.theme.current.backgroundColor,
+      suffix: this.parsed?.templateId ?? "template",
+      isMobile: this.options.services.isMobile,
+      logLabel: "template PNG",
+    });
+  }
+
+  private async exportPng(layer: HTMLDivElement, suffix?: string): Promise<void> {
+    await exportStaticPngToVault({
+      app: this.options.app,
+      sourcePath: this.options.sourcePath,
+      sourceHash: this.sourceHash,
+      layer,
+      backgroundColor: this.options.services.theme.current.backgroundColor,
+      suffix: suffix ?? this.parsed?.templateId ?? "template",
+      logLabel: "template PNG",
+    });
+  }
+
+  private async saveSource(newBody: string): Promise<boolean> {
+    if (this.options.getSectionInfo === undefined) return false;
+    return saveViewToBlock(
+      this.options.app,
+      this.options.sourcePath,
+      this.options.getSectionInfo,
+      this.options.source,
+      newBody,
+      this.options.language ?? "fastviz",
+    );
   }
 
   private showError(error: unknown): void {
@@ -164,4 +213,3 @@ export class TemplateChild extends MarkdownRenderChild {
     renderErrorCard(this.containerEl, toFastVizError(error), this.options.source);
   }
 }
-

@@ -1,6 +1,7 @@
 import { FastVizError } from "../errors";
 import type { Node } from "./ast";
-import { compile, type Evaluator } from "./compile";
+import { compile, foldConstants, type Evaluator } from "./compile";
+export { foldConstants };
 import { tokenize } from "./lexer";
 import { Parser } from "./parser";
 import { validate } from "./validate";

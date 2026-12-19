@@ -1,5 +1,15 @@
 import { normalizeSource } from "./normalizeSource";
 
+export type FastVizBlockLanguage =
+  | "plot3d"
+  | "plot"
+  | "fastviz"
+  | "fv-venn"
+  | "fv-tree"
+  | "fv-ds"
+  | "fv-mem"
+  | "fv-matrix";
+
 export interface BlockReplacementResult {
   content: string;
   matched: boolean;
@@ -18,7 +28,7 @@ export function replacePlotBlock(
   info: { lineStart: number; lineEnd: number },
   originalSource: string,
   newBody: string,
-  language: "plot3d" | "plot" = "plot3d",
+  language: FastVizBlockLanguage = "plot3d",
 ): BlockReplacementResult {
   const lineEnding = data.includes("\r\n") ? "\r\n" : "\n";
   const lines = data.split(/\r?\n/);

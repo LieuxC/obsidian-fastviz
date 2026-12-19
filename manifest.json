@@ -1,10 +1,10 @@
 {
   "id": "fastviz",
   "name": "FastViz",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "minAppVersion": "1.13.0",
-  "description": "Interactive 2D/3D math plots, sandboxed HTML demos, and pipeline schedules.",
+  "description": "Interactive 2D/3D math plots, Venn/Euler, trees, CS data structures, automata, bitfields, struct alignment, matrices & HTML sandboxes.",
   "author": "LieuxC",
   "authorUrl": "https://github.com/LieuxC",
-  "isDesktopOnly": true
+  "isDesktopOnly": false
 }

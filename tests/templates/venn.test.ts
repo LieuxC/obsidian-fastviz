@@ -1,0 +1,611 @@
+import { describe, expect, it, vi } from "vitest";
+import { FastVizError } from "../../src/core/errors";
+import { setActiveLocale } from "../../src/core/i18n";
+import type { TemplateIO, TemplateLoadContext } from "../../src/templates";
+import {
+  circleIntersectionArea,
+  compileBoolExpr,
+  computeVennLayout,
+  generateVennPresets,
+  hitTestBitmask,
+  parseVennSource,
+  solveEulerLayout,
+  vennTemplateFactory,
+} from "../../src/templates/venn";
+import { createMockDom, createMockServices, type MockElement } from "../sandbox/domStub";
+
+function createTestIo(overrides?: Partial<TemplateIO>) {
+  const env = createMockServices();
+  const io: TemplateIO = {
+    readText: vi.fn(async () => ""),
+    services: env.services,
+    ...overrides,
+  };
+  return { ...env, io };
+}
+
+function makeCtx(
+  parsedYaml: Record<string, unknown> | null,
+  opts?: { rawSource?: string; bodySource?: string; directive?: string | null; io?: TemplateIO },
+): TemplateLoadContext {
+  const io = opts?.io ?? createTestIo().io;
+  const raw = opts?.rawSource ?? "";
+  return {
+    rawSource: raw,
+    bodySource: opts?.bodySource ?? raw,
+    directive: opts?.directive ?? null,
+    parsedYaml,
+    io,
+  };
+}
+
+/**
+ * Extend the shared MockDocument with `createElementNS` and `getBoundingClientRect`
+ * so SVG rendering & pointer hit-testing work identically to browser DOM.
+ */
+function createSvgMockDom() {
+  const { doc, host } = createMockDom();
+  const docAny = doc as unknown as {
+    createElement(tagName: string): MockElement;
+    createElementNS(ns: string, tagName: string): MockElement;
+  };
+  const baseCreate = docAny.createElement.bind(docAny);
+  const enhance = (el: MockElement): MockElement => {
+    const origSetAttr = el.setAttribute.bind(el);
+    el.setAttribute = (name: string, value: string) => {
+      origSetAttr(name, value);
+      if (name === "class") el.className = value;
+    };
+    const ext = el as unknown as Record<string, unknown>;
+    ext.getBoundingClientRect = () => ({
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 380,
+      right: 640,
+      bottom: 380,
+    });
+    return el;
+  };
+  docAny.createElement = (tag: string) => enhance(baseCreate(tag));
+  docAny.createElementNS = (_ns: string, tag: string) => enhance(baseCreate(tag));
+  return { doc, host };
+}
+
+describe("fv-venn parser (L1 & L2 syntax)", () => {
+  it("computes exact disjoint atomic partitions for L1 element lists with deduplication", () => {
+    const spec = parseVennSource(makeCtx({
+      Frontend: ["TS", "React", "CSS", "Vite", "TS"],
+      Backend: ["TS", "Rust", "SQL", "Docker"],
+      Systems: ["Rust", "C++", "Linux", "Docker"],
+    }));
+
+    expect(spec.layout).toBe("venn");
+    expect(spec.hasElements).toBe(true);
+    expect(spec.hasNumericData).toBe(true);
+    expect(spec.sets.map((s) => s.id)).toEqual(["Frontend", "Backend", "Systems"]);
+    expect(spec.sets.map((s) => s.size)).toEqual([4, 4, 4]);
+
+    // 8 atomic regions (0..7)
+    expect(spec.regions).toHaveLength(8);
+    expect(spec.regions[0b001]!.elements).toEqual(["React", "CSS", "Vite"]);
+    expect(spec.regions[0b010]!.elements).toEqual(["SQL"]);
+    expect(spec.regions[0b011]!.elements).toEqual(["TS"]);
+    expect(spec.regions[0b100]!.elements).toEqual(["C++", "Linux"]);
+    expect(spec.regions[0b101]!.elements).toEqual([]);
+    expect(spec.regions[0b110]!.elements).toEqual(["Rust", "Docker"]);
+    expect(spec.regions[0b111]!.elements).toEqual([]);
+    expect(spec.totalCount).toBe(9);
+  });
+
+  it("supports L1 comma-separated strings, plain text fallback, and numeric intersections", () => {
+    const csvSpec = parseVennSource(makeCtx({
+      A: "1, 2, 3, 4",
+      B: "3, 4, 5, 6",
+    }));
+    expect(csvSpec.regions[0b01]!.elements).toEqual(["1", "2"]);
+    expect(csvSpec.regions[0b10]!.elements).toEqual(["5", "6"]);
+    expect(csvSpec.regions[0b11]!.elements).toEqual(["3", "4"]);
+
+    const textFallback = parseVennSource(makeCtx(null, {
+      bodySource: "A: [x, y, z]\nB: [y, z, w]\n",
+    }));
+    expect(textFallback.regions[0b01]!.elements).toEqual(["x"]);
+    expect(textFallback.regions[0b11]!.elements).toEqual(["y", "z"]);
+    expect(textFallback.regions[0b10]!.elements).toEqual(["w"]);
+
+    const numSpec = parseVennSource(makeCtx({
+      A: 30,
+      B: 25,
+      "A & B": 10,
+    }));
+    expect(numSpec.hasElements).toBe(false);
+    expect(numSpec.hasNumericData).toBe(true);
+    expect(numSpec.regions[0b01]!.size).toBe(20);
+    expect(numSpec.regions[0b10]!.size).toBe(15);
+    expect(numSpec.regions[0b11]!.size).toBe(10);
+    expect(numSpec.totalCount).toBe(45);
+  });
+
+  it("parses full L2 YAML with universe, inclusive intersections, SQL JOIN presets, and highlight", () => {
+    const spec = parseVennSource(makeCtx({
+      title: "SQL 连接关系",
+      layout: "venn",
+      universe: { label: "U (全体记录)", size: 200 },
+      sets: [
+        { id: "A", label: "Orders (A)", size: 120 },
+        { id: "B", label: "Customers (B)", size: 90 },
+      ],
+      intersections: {
+        "A & B": { size: 45, label: "匹配记录" },
+      },
+      highlight: "A - B",
+      presets: "sql-join",
+    }));
+
+    expect(spec.title).toBe("SQL 连接关系");
+    expect(spec.universe?.label).toBe("U (全体记录)");
+    expect(spec.regions[0b01]!.size).toBe(75);
+    expect(spec.regions[0b10]!.size).toBe(45);
+    expect(spec.regions[0b11]!.size).toBe(45);
+    expect(spec.regions[0b11]!.label).toBe("匹配记录");
+    expect(spec.regions[0b00]!.size).toBe(35); // 200 - (75 + 45 + 45)
+    expect(spec.totalCount).toBe(200);
+    expect(spec.initialHighlightExpr).toBe("A - B");
+    expect(spec.initialHighlightMask).toBe(1 << 0b01);
+    expect(spec.presets.map((p) => p.label)).toEqual([
+      "INNER JOIN",
+      "LEFT JOIN",
+      "LEFT ANTI JOIN",
+      "RIGHT JOIN",
+      "RIGHT ANTI JOIN",
+      "FULL OUTER JOIN",
+      "FULL EXCLUDING",
+    ]);
+  });
+
+  it("supports @euler directive, 3-set inclusion-exclusion, and enforces CONFIG_LIMIT / CONFIG_UNKNOWN_KEY", () => {
+    const eulerSpec = parseVennSource(makeCtx({
+      sets: { A: 50, B: 40, C: 30 },
+      intersections: { AB: 15, BC: 10, AC: 8, ABC: 4 },
+    }, { directive: "euler" }));
+
+    expect(eulerSpec.layout).toBe("euler");
+    expect(eulerSpec.regions[0b111]!.size).toBe(4);
+    expect(eulerSpec.regions[0b011]!.size).toBe(11);
+    expect(eulerSpec.regions[0b110]!.size).toBe(6);
+    expect(eulerSpec.regions[0b101]!.size).toBe(4);
+    expect(eulerSpec.regions[0b001]!.size).toBe(31);
+    expect(eulerSpec.regions[0b010]!.size).toBe(19);
+    expect(eulerSpec.regions[0b100]!.size).toBe(16);
+
+    expect(() => parseVennSource(makeCtx({ A: [1, 2] }))).toThrowError(FastVizError);
+    try {
+      parseVennSource(makeCtx({ A: [1], B: [2], C: [3], D: [4], E: [5] }));
+    } catch (e) {
+      expect(e).toBeInstanceOf(FastVizError);
+      expect((e as FastVizError).code).toBe("CONFIG_LIMIT");
+    }
+
+    try {
+      parseVennSource(makeCtx({
+        layout: "euler",
+        sets: [{ id: "A", size: 10 }, { id: "B", size: 10 }, { id: "C", size: 10 }, { id: "D", size: 10 }],
+      }));
+    } catch (e) {
+      expect((e as FastVizError).code).toBe("CONFIG_LIMIT");
+    }
+
+    try {
+      parseVennSource(makeCtx({
+        sets: [{ id: "A" }, { id: "B" }],
+        bogusKey: true,
+      }));
+    } catch (e) {
+      expect((e as FastVizError).code).toBe("CONFIG_UNKNOWN_KEY");
+    }
+  });
+});
+
+describe("fv-venn boolExpr set algebra parser", () => {
+  const sets2 = [{ index: 0, id: "A" }, { index: 1, id: "B" }];
+  const sets3 = [{ index: 0, id: "A" }, { index: 1, id: "B" }, { index: 2, id: "C" }];
+  const sets4 = [
+    { index: 0, id: "Alpha" },
+    { index: 1, id: "Beta" },
+    { index: 2, id: "Gamma" },
+    { index: 3, id: "Delta" },
+  ];
+
+  it("enforces operator precedence, Unicode operators, postfix prime, and De Morgan laws", () => {
+    // 2-set De Morgan
+    expect(compileBoolExpr("!(A | B)", sets2).regionBitmask).toBe(compileBoolExpr("!A & !B", sets2).regionBitmask);
+    expect(compileBoolExpr("¬(A ∩ B)", sets2).regionBitmask).toBe(compileBoolExpr("A' ∪ B'", sets2).regionBitmask);
+    expect(compileBoolExpr("A ^ B", sets2).regionBitmask).toBe(compileBoolExpr("(A | B) - (A & B)", sets2).regionBitmask);
+    expect(compileBoolExpr("A ⊕ B", sets2).regionBitmask).toBe(compileBoolExpr("(A \\ B) | (B \\ A)", sets2).regionBitmask);
+
+    // 3-set precedence: & binds tighter than | and -
+    expect(compileBoolExpr("A & B | C", sets3).regionBitmask).toBe(compileBoolExpr("(A & B) | C", sets3).regionBitmask);
+    expect(compileBoolExpr("A & B - C", sets3).regionBitmask).toBe(compileBoolExpr("(A & B) & !C", sets3).regionBitmask);
+    expect(compileBoolExpr("!(A | B | C)", sets3).regionBitmask).toBe(compileBoolExpr("~A & ~B & ~C", sets3).regionBitmask);
+
+    // 4-set aliases (A/B/C/D) and full 16-bit complement
+    expect(compileBoolExpr("A & B & C & D", sets4).regionBitmask).toBe(1 << 0b1111);
+    expect(compileBoolExpr("!(Alpha | Beta | Gamma | Delta)", sets4).regionBitmask).toBe(1 << 0b0000);
+    expect(compileBoolExpr("U", sets4).regionBitmask).toBe(0xffff);
+    expect(compileBoolExpr("∅", sets4).regionBitmask).toBe(0);
+  });
+
+  it("generates exact SQL JOIN bitmasks for 2 sets", () => {
+    const presets = generateVennPresets("sql-join", sets2);
+    const byLabel = new Map(presets.map((p) => [p.label, p.regionBitmask]));
+
+    // Bits: m=0 (none), m=1 (A only), m=2 (B only), m=3 (A&B)
+    expect(byLabel.get("INNER JOIN")).toBe(0b1000);
+    expect(byLabel.get("LEFT JOIN")).toBe(0b1010);
+    expect(byLabel.get("LEFT ANTI JOIN")).toBe(0b0010);
+    expect(byLabel.get("RIGHT JOIN")).toBe(0b1100);
+    expect(byLabel.get("RIGHT ANTI JOIN")).toBe(0b0100);
+    expect(byLabel.get("FULL OUTER JOIN")).toBe(0b1110);
+    expect(byLabel.get("FULL EXCLUDING")).toBe(0b0110);
+  });
+
+  it("throws structured FastVizError on syntax or unknown set symbol errors", () => {
+    expect(() => compileBoolExpr("A & ", sets2)).toThrowError(FastVizError);
+    expect(() => compileBoolExpr("(A | B", sets2)).toThrowError(FastVizError);
+    try {
+      compileBoolExpr("A & Z", sets2);
+    } catch (e) {
+      expect(e).toBeInstanceOf(FastVizError);
+      expect((e as FastVizError).code).toBe("EXPR_UNKNOWN_SYMBOL");
+    }
+  });
+});
+
+describe("fv-venn 4-ellipse 16-region symmetric geometry", () => {
+  it("contains all 16 atomic regions (0..15) with positive area and distinct, accurate interior centroids", () => {
+    const spec = parseVennSource(makeCtx({
+      sets: [
+        { id: "A", size: 80 },
+        { id: "B", size: 80 },
+        { id: "C", size: 80 },
+        { id: "D", size: 80 },
+      ],
+    }));
+
+    const layout = computeVennLayout(spec, 640, 420);
+    expect(layout.shapes).toHaveLength(4);
+    expect(layout.shapes.every((s) => s.kind === "ellipse")).toBe(true);
+    expect(layout.regions).toHaveLength(16);
+
+    // Every single bitmask 0..15 must exist with strictly positive area & clearance
+    for (let m = 0; m < 16; m += 1) {
+      const reg = layout.regions[m]!;
+      expect(reg.exists, `region mask ${m} (0b${m.toString(2).padStart(4, "0")}) should exist`).toBe(true);
+      expect(reg.areaWeight).toBeGreaterThan(0);
+      expect(reg.clearance).toBeGreaterThan(10);
+      if (m > 0) {
+        // Centroid must analytically hit-test back to exact bitmask m!
+        expect(hitTestBitmask(layout.shapes, reg.cx, reg.cy)).toBe(m);
+      }
+    }
+
+    // All 15 interior centroids must be well-separated (no overlapping labels)
+    for (let i = 1; i < 16; i += 1) {
+      for (let j = i + 1; j < 16; j += 1) {
+        const a = layout.regions[i]!;
+        const b = layout.regions[j]!;
+        const dist = Math.hypot(a.cx - b.cx, a.cy - b.cy);
+        expect(dist, `centroids for regions ${i} and ${j} should be separated`).toBeGreaterThan(22);
+      }
+    }
+  });
+});
+
+describe("fv-venn area-proportional Euler solver", () => {
+  const box = { x: 40, y: 40, width: 560, height: 300 };
+
+  it("achieves < 0.1% area error for 2-circle partial overlap", () => {
+    const out = solveEulerLayout({
+      setSizes: [100, 64],
+      pairwise: [
+        [100, 25],
+        [25, 64],
+      ],
+      box,
+    });
+
+    expect(out.circles).toHaveLength(2);
+    expect(out.maxRelativeError).toBeLessThan(1e-3);
+
+    const [c0, c1] = out.circles;
+    const area0 = Math.PI * c0!.r * c0!.r;
+    const area1 = Math.PI * c1!.r * c1!.r;
+    const dist = Math.hypot(c1!.cx - c0!.cx, c1!.cy - c0!.cy);
+    const lens = circleIntersectionArea(c0!.r, c1!.r, dist);
+
+    expect(area1 / area0).toBeCloseTo(64 / 100, 3);
+    expect(lens / area0).toBeCloseTo(25 / 100, 3);
+  });
+
+  it("places a strict subset cleanly inside the superset circle", () => {
+    const spec = parseVennSource(makeCtx({
+      layout: "euler",
+      sets: [
+        { id: "All", size: 100 },
+        { id: "Sub", size: 36 },
+      ],
+      intersections: { "All & Sub": 36 },
+    }));
+    const layout = computeVennLayout(spec, 640, 380);
+    expect(layout.eulerMaxError).toBeLessThan(1e-3);
+    const c0 = layout.shapes[0]!;
+    const c1 = layout.shapes[1]!;
+    expect(c0.kind).toBe("circle");
+    expect(c1.kind).toBe("circle");
+    if (c0.kind === "circle" && c1.kind === "circle") {
+      const dist = Math.hypot(c1.cx - c0.cx, c1.cy - c0.cy);
+      expect(dist + c1.r).toBeLessThan(c0.r);
+      expect(dist).toBeGreaterThan(0);
+    }
+    // B \ A (mask 0b10) should not exist; A \ B (0b01) and A ∩ B (0b11) must exist
+    expect(layout.regions[0b10]!.exists).toBe(false);
+    expect(layout.regions[0b01]!.exists).toBe(true);
+    expect(layout.regions[0b11]!.exists).toBe(true);
+  });
+
+  it("separates completely disjoint sets with zero overlap", () => {
+    const spec = parseVennSource(makeCtx({
+      layout: "euler",
+      sets: [
+        { id: "Left", size: 50 },
+        { id: "Right", size: 50 },
+      ],
+      intersections: { "Left & Right": 0 },
+    }));
+    const layout = computeVennLayout(spec, 640, 380);
+    expect(layout.eulerMaxError).toBeLessThan(1e-6);
+    const c0 = layout.shapes[0]!;
+    const c1 = layout.shapes[1]!;
+    if (c0.kind === "circle" && c1.kind === "circle") {
+      const dist = Math.hypot(c1.cx - c0.cx, c1.cy - c0.cy);
+      expect(dist).toBeGreaterThan(c0.r + c1.r);
+    }
+    expect(layout.regions[0b11]!.exists).toBe(false);
+    expect(layout.regions[0b01]!.exists).toBe(true);
+    expect(layout.regions[0b10]!.exists).toBe(true);
+  });
+
+  it("converges within < 1% relative pairwise error for 3-circle Euler diagrams", () => {
+    const out = solveEulerLayout({
+      setSizes: [100, 80, 60],
+      pairwise: [
+        [100, 30, 20],
+        [30, 80, 18],
+        [20, 18, 60],
+      ],
+      box,
+    });
+    expect(out.circles).toHaveLength(3);
+    expect(out.maxRelativeError).toBeLessThan(0.01);
+  });
+});
+
+describe("fv-venn DOM view, presets, hit-testing, and lifecycle", () => {
+  it("mounts standalone SVG, reacts to preset clicks, pointer hit-tests, expression input, snapshot/restore, and disposes cleanly", async () => {
+    setActiveLocale("zh");
+    const { host } = createSvgMockDom();
+    const { io, diagnostics, pushTheme, updateSettings } = createTestIo();
+
+    const instance = await vennTemplateFactory.loadContext!(makeCtx({
+      title: "SQL JOIN 演示",
+      universe: { label: "U", size: 200 },
+      sets: [
+        { id: "A", label: "Orders", size: 120 },
+        { id: "B", label: "Customers", size: 90 },
+      ],
+      intersections: { "A & B": 45 },
+      presets: "sql-join",
+    }, { io }));
+
+    instance.mount(host);
+    const root = host as unknown as MockElement;
+
+    const svgList = root.findAll((el) => el.tagName === "svg" && el.classList.contains("fastviz-venn-svg"));
+    expect(svgList).toHaveLength(1);
+    const svg = svgList[0]!;
+
+    // Verify defs clipPath + subtraction masks exist
+    expect(svg.findAll((el) => el.tagName === "clippath")).toHaveLength(2);
+    expect(svg.findAll((el) => el.tagName === "mask")).toHaveLength(3);
+
+    // Click LEFT ANTI JOIN preset chip -> should highlight only atomic region m=1 (75 rows)
+    const antiBtn = root.findAll((el) => el.tagName === "button" && el.textContent === "LEFT ANTI JOIN")[0];
+    expect(antiBtn).toBeDefined();
+    antiBtn!.dispatchEvent({ type: "click" });
+
+    const highlighted = svg.findAll((el) => el.classList.contains("fastviz-venn-highlight-region"));
+    expect(highlighted).toHaveLength(1);
+    expect(highlighted[0]!.getAttribute("data-region-mask")).toBe("1");
+
+    const readoutValues = root.findAll((el) => el.classList.contains("fastviz-readout-value")).map((e) => e.textContent);
+    expect(readoutValues.some((v) => v.includes("LEFT ANTI JOIN"))).toBe(true);
+    expect(readoutValues.some((v) => v.includes("75"))).toBe(true);
+
+    // Snapshot & restore round-trip
+    const snap = instance.snapshot?.();
+    expect(snap).toMatchObject({ activeExpr: "A - B", activeMask: 0b0010 });
+
+    // Hover over the center intersection (m = 3, count = 45)
+    const spec = parseVennSource(makeCtx({
+      universe: { label: "U", size: 200 },
+      sets: [{ id: "A", size: 120 }, { id: "B", size: 90 }],
+      intersections: { "A & B": 45 },
+    }));
+    const layout = computeVennLayout(spec, 640, 380);
+    const interPt = layout.regions[0b11]!;
+    svg.dispatchEvent({ type: "pointermove", clientX: interPt.cx, clientY: interPt.cy } as unknown as Event);
+
+    const hoverReadouts = root.findAll((el) => el.classList.contains("fastviz-readout-value")).map((e) => e.textContent);
+    expect(hoverReadouts.some((v) => v.includes("A ∩ B"))).toBe(true);
+    expect(hoverReadouts.some((v) => v.includes("45"))).toBe(true);
+
+    // Pointer leave restores preset selection readout
+    svg.dispatchEvent({ type: "pointerleave" });
+    const afterLeave = root.findAll((el) => el.classList.contains("fastviz-readout-value")).map((e) => e.textContent);
+    expect(afterLeave.some((v) => v.includes("LEFT ANTI JOIN"))).toBe(true);
+
+    // Click intersection region to pin it
+    svg.dispatchEvent({ type: "click", clientX: interPt.cx, clientY: interPt.cy } as unknown as Event);
+    const pinnedHighlights = svg.findAll((el) => el.classList.contains("fastviz-venn-highlight-region"));
+    expect(pinnedHighlights).toHaveLength(1);
+    expect(pinnedHighlights[0]!.getAttribute("data-region-mask")).toBe("3");
+
+    // Enter custom complement expression !(A | B)
+    const exprInput = root.findAll((el) => el.classList.contains("fastviz-venn-expr-input"))[0]!;
+    exprInput.value = "!(A | B)";
+    exprInput.dispatchEvent({ type: "keydown", key: "Enter", preventDefault: vi.fn() });
+    const compHighlights = svg.findAll((el) => el.classList.contains("fastviz-venn-highlight-region"));
+    expect(compHighlights).toHaveLength(1);
+    expect(compHighlights[0]!.getAttribute("data-region-mask")).toBe("0");
+
+    // Live theme & defaultPlotStyle settings changes should re-render without listener leaks
+    const listenersBefore = diagnostics.snapshot().listeners;
+    pushTheme({
+      mode: "dark",
+      textColor: "#f8fafc",
+      mutedColor: "#94a3b8",
+      gridColor: "#334155",
+      accentColor: "#38bdf8",
+      backgroundColor: "#0f172a",
+      fontFamily: "Inter, sans-serif",
+    });
+    updateSettings({ defaultPlotStyle: "sunset" });
+    expect(diagnostics.snapshot().listeners).toBe(listenersBefore);
+
+    // Restore snapshot & dispose cleanly
+    instance.restore?.(snap);
+    expect(instance.snapshot?.()).toMatchObject({ activeExpr: "A - B" });
+
+    instance.dispose();
+    expect(diagnostics.snapshot().listeners).toBe(0);
+  });
+
+  it("supports exclusive region overrides, custom presets, 2/3-circle symmetric Venn centroids, and save callback", async () => {
+    const spec2 = parseVennSource(makeCtx({
+      sets: [{ id: "X", size: 50 }, { id: "Y", size: 50 }],
+      regions: {
+        "X & Y": { size: 12, exclusive: true, label: "Shared" },
+        "X - Y": { size: 38, label: "Only X" },
+      },
+      presets: [{ label: "Only X", expr: "X - Y" }],
+    }));
+    expect(spec2.regions[0b11]!.size).toBe(12);
+    expect(spec2.regions[0b11]!.label).toBe("Shared");
+    expect(spec2.regions[0b01]!.size).toBe(38);
+    expect(spec2.presets).toEqual([{ label: "Only X", expr: "X - Y", regionBitmask: 0b0010 }]);
+
+    const layout2 = computeVennLayout(spec2, 640, 380);
+    for (let m = 1; m < 4; m += 1) {
+      expect(layout2.regions[m]!.exists).toBe(true);
+      expect(hitTestBitmask(layout2.shapes, layout2.regions[m]!.cx, layout2.regions[m]!.cy)).toBe(m);
+    }
+
+    const spec3 = parseVennSource(makeCtx({
+      A: ["a", "ab", "ac", "abc"],
+      B: ["b", "ab", "bc", "abc"],
+      C: ["c", "ac", "bc", "abc"],
+    }));
+    const layout3 = computeVennLayout(spec3, 640, 380);
+    for (let m = 1; m < 8; m += 1) {
+      expect(layout3.regions[m]!.exists).toBe(true);
+      expect(hitTestBitmask(layout3.shapes, layout3.regions[m]!.cx, layout3.regions[m]!.cy)).toBe(m);
+    }
+
+    const onSaveSource = vi.fn<(newBody: string) => Promise<boolean>>(async () => true);
+    const { host } = createSvgMockDom();
+    const { io } = createTestIo({ onSaveSource });
+    const inst = await vennTemplateFactory.loadContext!(makeCtx({
+      A: ["a", "b"],
+      B: ["b", "c"],
+      highlight: "A & B",
+    }, {
+      rawSource: "A: [a, b]\nB: [b, c]\nhighlight: \"A & B\"",
+      io,
+    }));
+    inst.mount(host);
+    const root = host as unknown as MockElement;
+    const saveBtn = root.findAll((el) => el.tagName === "button" && el.getAttribute("aria-label")?.includes("写回") === true)[0];
+    expect(saveBtn).toBeDefined();
+    saveBtn!.dispatchEvent({ type: "click" });
+    expect(onSaveSource).toHaveBeenCalledTimes(1);
+    const saved = onSaveSource.mock.calls[0]?.[0] ?? "";
+    expect(saved).toContain("style: fresh");
+    expect(saved).toContain("highlight: \"A & B\"");
+    inst.dispose();
+  });
+
+  it("mounts with SvgViewportController auto-fit viewBox and keeps hit-testing accurate after zoom and pan", async () => {
+    setActiveLocale("en");
+    const { host } = createSvgMockDom();
+    const { io, flushRaf } = createTestIo();
+
+    const inst = await vennTemplateFactory.loadContext!(makeCtx({
+      universe: { label: "U", size: 200 },
+      sets: [
+        { id: "A", size: 120 },
+        { id: "B", size: 90 },
+      ],
+      intersections: { "A & B": 45 },
+    }, { io }));
+
+    inst.mount(host);
+    const root = host as unknown as MockElement;
+    const stage = root.querySelector(".fastviz-template-stage")!;
+    const staticLayer = root.querySelector(".fastviz-static")!;
+    const initialSvg = staticLayer.querySelector("svg")!;
+
+    // Auto-fit viewBox includes safety padding around 640x380 -> -8 -8 656 396
+    expect(initialSvg.getAttribute("viewBox")).toBe("-8 -8 656 396");
+    expect(stage.style.getPropertyValue("--fv-stage-height")).toMatch(/^\d+px$/);
+
+    // Zoom in via HUD '+' button and drag-pan the viewport
+    const zoomInBtn = root.querySelector(".fv-viewport-zoom-in")!;
+    zoomInBtn.dispatchEvent({ type: "click" });
+    flushRaf();
+    const zoomedBox = initialSvg.getAttribute("viewBox")!;
+    expect(zoomedBox).not.toBe("-8 -8 656 396");
+
+    stage.dispatchEvent({ type: "pointerdown", pointerType: "mouse", button: 0, pointerId: 1, clientX: 100, clientY: 100 });
+    stage.dispatchEvent({ type: "pointermove", pointerType: "mouse", pointerId: 1, clientX: 160, clientY: 130 });
+    stage.dispatchEvent({ type: "pointerup", pointerType: "mouse", pointerId: 1, clientX: 160, clientY: 130 });
+    flushRaf();
+    const pannedBox = initialSvg.getAttribute("viewBox")!;
+    expect(pannedBox).not.toBe(zoomedBox);
+
+    // Compute exact client coordinate that projects to the intersection centroid under the zoomed+panned viewBox
+    const [vx, vy, vw, vh] = pannedBox.split(" ").map(Number) as [number, number, number, number];
+    const spec = parseVennSource(makeCtx({
+      universe: { label: "U", size: 200 },
+      sets: [{ id: "A", size: 120 }, { id: "B", size: 90 }],
+      intersections: { "A & B": 45 },
+    }));
+    const layout = computeVennLayout(spec, 640, 380);
+    const interPt = layout.regions[0b11]!;
+    const rect = initialSvg.getBoundingClientRect();
+    const scale = Math.min(rect.width / vw, rect.height / vh);
+    const offsetX = rect.left + (rect.width - vw * scale) * 0.5;
+    const offsetY = rect.top + (rect.height - vh * scale) * 0.5;
+    const clientX = offsetX + (interPt.cx - vx) * scale;
+    const clientY = offsetY + (interPt.cy - vy) * scale;
+
+    // Hover & click at the projected client point -> must hit exact region m=3 (A ∩ B) without recreating <svg>
+    initialSvg.dispatchEvent({ type: "pointermove", clientX, clientY } as unknown as Event);
+    expect(staticLayer.querySelector("svg")).toBe(initialSvg);
+    const highlighted = initialSvg.findAll((el) => el.classList.contains("fastviz-venn-highlight-region"));
+    expect(highlighted).toHaveLength(1);
+    expect(highlighted[0]!.getAttribute("data-region-mask")).toBe("3");
+
+    inst.dispose();
+  });
+});

@@ -372,4 +372,119 @@ describe("plot2d config", () => {
       vectors: Array.from({ length: 33 }, () => ({ dx: 1, dy: 1 })),
     }))).toThrowError(expect.objectContaining({ code: "CONFIG_LIMIT" }));
   });
+
+  it("parses and round-trips per-curve appearance, polar, implicit, fill, riemann, and vectorField", () => {
+    const parsed = parsePlot2D("y: ...", parseYamlStub({
+      y: [
+        "sin(x)",
+        { expr: "cos(x)", color: "rose", dashed: true, width: 3, opacity: 0.8, label: "余弦" },
+      ],
+      parametric: { x: "cos(t)", y: "sin(t)", t: [0, "2*pi"], color: "sky", dashed: true, label: "圆" },
+      polar: [
+        "1 + cos(theta)",
+        { r: "sin(2*theta)", theta: [0, "pi"], color: "emerald", width: 2.5, label: "花瓣" },
+      ],
+      polarGrid: true,
+      implicit: [
+        "x^2 + y^2 = 4",
+        { expr: "y^2 - x^3 + x", iso: 0.5, resolution: 72, color: "violet", dashed: true, label: "椭圆曲线" },
+      ],
+      fill: { y1: 0, y2: 1, domain: [0, "pi"], color: "amber", opacity: 0.25, where: "y1>=y2" },
+      riemann: { expr: "sin(x)", domain: [0, "pi"], n: "N", method: "trapezoid", color: "teal", opacity: 0.3 },
+      vectorField: {
+        dx: "y",
+        dy: "-sin(x) - c * y",
+        density: 16,
+        scale: 1.2,
+        colorByMagnitude: true,
+        streamlines: true,
+        seeds: [[0, 1], ["pi/2", 0]],
+      },
+      params: {
+        N: [4, 64, 12],
+        c: [0, 1, 0.2],
+      },
+    }));
+
+    expect(parsed.spec.curves).toHaveLength(7);
+    expect(parsed.spec.curves[0]).toEqual({ type: "function", y: "sin(x)" });
+    expect(parsed.spec.curves[1]).toEqual({
+      type: "function",
+      y: "cos(x)",
+      color: "#f43f5e",
+      dashed: true,
+      width: 3,
+      opacity: 0.8,
+      label: "余弦",
+    });
+    expect(parsed.spec.curves[3]).toMatchObject({ type: "polar", r: "1 + cos(theta)" });
+    expect(parsed.spec.curves[5]).toMatchObject({ type: "implicit", expr: "x^2 + y^2 = 4" });
+    expect(parsed.spec.curves[6]).toMatchObject({ type: "implicit", expr: "y^2 - x^3 + x", iso: 0.5, resolution: 72 });
+    expect(parsed.spec.polarGrid).toBe(true);
+    expect(parsed.fills).toHaveLength(1);
+    expect(parsed.riemann).not.toBeNull();
+    expect(parsed.vectorField).not.toBeNull();
+
+    const roundTrip = plot2dToYamlObject(parsed.spec);
+    expect(roundTrip.y).toEqual([
+      "sin(x)",
+      { expr: "cos(x)", color: "#f43f5e", dashed: true, width: 3, opacity: 0.8, label: "余弦" },
+    ]);
+    expect(roundTrip.parametric).toEqual({
+      x: "cos(t)",
+      y: "sin(t)",
+      t: [0, "2*pi"],
+      color: "#0ea5e9",
+      dashed: true,
+      label: "圆",
+    });
+    expect(roundTrip.polar).toEqual([
+      "1 + cos(theta)",
+      { r: "sin(2*theta)", theta: [0, "pi"], color: "#10b981", width: 2.5, label: "花瓣" },
+    ]);
+    expect(roundTrip.polarGrid).toBe(true);
+    expect(roundTrip.implicit).toEqual([
+      "x^2 + y^2 = 4",
+      { expr: "y^2 - x^3 + x", iso: 0.5, resolution: 72, color: "#8b5cf6", dashed: true, label: "椭圆曲线" },
+    ]);
+    expect(roundTrip.fill).toEqual({
+      y1: 0,
+      y2: 1,
+      domain: [0, "pi"],
+      color: "#f59e0b",
+      opacity: 0.25,
+      where: "y1>=y2",
+    });
+    expect(roundTrip.riemann).toEqual({
+      expr: "sin(x)",
+      domain: [0, "pi"],
+      n: "N",
+      method: "trapezoid",
+      color: "#0d9488",
+      opacity: 0.3,
+    });
+    expect(roundTrip.vectorField).toEqual({
+      dx: "y",
+      dy: "-sin(x) - c * y",
+      density: 16,
+      scale: 1.2,
+      colorByMagnitude: true,
+      streamlines: true,
+      seeds: [[0, 1], [1.5708, 0]],
+    });
+  });
+
+  it("allows theta as a user param when not conflicting with polar angle binding", () => {
+    const fnWithTheta = parsePlot2D("y: sin(x + theta)", parseYamlStub({
+      y: "sin(x + theta)",
+      params: { theta: [0, 6.28, 1] },
+    }));
+    expect(fnWithTheta.paramNames).toEqual(["theta"]);
+
+    const polarWithThetaParam = parsePlot2D("polar: ...", parseYamlStub({
+      polar: "1 + cos(t + theta)",
+      params: { theta: [0, 6.28, 0.5] },
+    }));
+    expect(polarWithThetaParam.curves[0]).toMatchObject({ type: "polar", angleVarCount: 1 });
+  });
 });

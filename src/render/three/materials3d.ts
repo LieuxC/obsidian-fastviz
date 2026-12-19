@@ -2,7 +2,7 @@ import type { Diagnostics } from "../../core/runtime/diagnostics";
 import type { Plot3DFinish, ThemeInfo } from "../../core/types";
 import type { PlotStylePreset } from "../styles";
 
-type ThreeNamespace = typeof import("three");
+import type { Material, Texture, ThreeNamespace, Vector3 } from "./threeSubset";
 
 export interface SurfaceMaterialParams {
   finish: Plot3DFinish;
@@ -17,7 +17,7 @@ export interface SurfaceMaterialParams {
 }
 
 export interface ManagedMaterial {
-  material: import("three").Material;
+  material: Material;
   dispose: (diagnostics?: Diagnostics) => void;
 }
 
@@ -489,7 +489,7 @@ void main() {
 export function colorToSrgbVec3(
   THREE: ThreeNamespace,
   input: string | number,
-): import("three").Vector3 {
+): Vector3 {
   const color = new THREE.Color(input);
   const rgb = { r: 0, g: 0, b: 0 };
   color.getRGB(rgb, THREE.SRGBColorSpace);
@@ -501,7 +501,7 @@ function createClayMatcapTexture(
   _doc: Document,
   isDark: boolean,
   diagnostics?: Diagnostics,
-): import("three").Texture {
+): Texture {
   const size = 256;
   const canvas = createEl("canvas");
   canvas.width = size;
@@ -608,7 +608,7 @@ export function createSurfaceMaterial(
     };
   }
 
-  let matcapTexture: import("three").Texture | null = null;
+  let matcapTexture: Texture | null = null;
   let fragmentShader = STANDARD_CONTOUR_FRAGMENT;
   const uniforms: Record<string, { value: unknown }> = {
     uOpacity: { value: opacity },

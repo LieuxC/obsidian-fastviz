@@ -3,7 +3,7 @@ import type { BoxTransform } from "../../core/math";
 import type { Colormap, Curve3DData, Range, SurfaceData, Vector3DData } from "../../core/types";
 import { sampleColormap } from "../colormap";
 
-type ThreeNamespace = typeof import("three");
+import type { BufferGeometry, ThreeNamespace } from "./threeSubset";
 
 function boxAxisScales(box: BoxTransform): [number, number, number] {
   const o = new Float32Array(3);
@@ -112,7 +112,7 @@ function fillGeometryArrays(
 
 function writeGeometry(
   THREE: ThreeNamespace,
-  geometry: import("three").BufferGeometry,
+  geometry: BufferGeometry,
   surface: SurfaceData,
   box: BoxTransform,
   zRange: Range,
@@ -165,7 +165,7 @@ export function buildSurfaceGeometry(
   colormap: Colormap,
   diagnostics?: Diagnostics,
   solidRgb?: [number, number, number] | null,
-): import("three").BufferGeometry {
+): BufferGeometry {
   const geometry = new THREE.BufferGeometry();
   try {
     writeGeometry(THREE, geometry, surface, box, zRange, colormap, solidRgb);
@@ -182,14 +182,14 @@ export function buildSurfaceGeometry(
 
 export function updateSurfaceGeometry(
   THREE: ThreeNamespace,
-  geometry: import("three").BufferGeometry,
+  geometry: BufferGeometry,
   surface: SurfaceData,
   box: BoxTransform,
   zRange: Range,
   colormap: Colormap,
   diagnostics?: Diagnostics,
   solidRgb?: [number, number, number] | null,
-): import("three").BufferGeometry {
+): BufferGeometry {
   const position = geometry.getAttribute("position");
   if (position === undefined || position.count !== surface.valid.length) {
     disposeSurfaceGeometry(geometry, diagnostics);
@@ -210,7 +210,7 @@ export function buildFloorProjectionGeometry(
   colormap: Colormap,
   diagnostics?: Diagnostics,
   solidRgb?: [number, number, number] | null,
-): import("three").BufferGeometry {
+): BufferGeometry {
   const geometry = new THREE.BufferGeometry();
   try {
     writeGeometry(THREE, geometry, surface, box, zRange, colormap, solidRgb, FLOOR_PROJECTION_Z);
@@ -227,14 +227,14 @@ export function buildFloorProjectionGeometry(
 
 export function updateFloorProjectionGeometry(
   THREE: ThreeNamespace,
-  geometry: import("three").BufferGeometry,
+  geometry: BufferGeometry,
   surface: SurfaceData,
   box: BoxTransform,
   zRange: Range,
   colormap: Colormap,
   diagnostics?: Diagnostics,
   solidRgb?: [number, number, number] | null,
-): import("three").BufferGeometry {
+): BufferGeometry {
   const position = geometry.getAttribute("position");
   if (position === undefined || position.count !== surface.valid.length) {
     disposeSurfaceGeometry(geometry, diagnostics);
@@ -312,7 +312,7 @@ function createLineBufferGeometry(
   THREE: ThreeNamespace,
   coords: number[],
   diagnostics?: Diagnostics,
-): import("three").BufferGeometry {
+): BufferGeometry {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(coords), 3));
   geometry.computeBoundingSphere();
@@ -333,7 +333,7 @@ export function buildSurfaceGridGeometry(
   box: BoxTransform,
   wireframe: boolean,
   diagnostics?: Diagnostics,
-): import("three").BufferGeometry {
+): BufferGeometry {
   if (surface.kind === "mesh") {
     if (!wireframe || surface.indices === undefined || surface.indices.length < 3) {
       return createLineBufferGeometry(THREE, [], diagnostics);
@@ -401,7 +401,7 @@ export function buildSurfaceBorderGeometry(
   surface: SurfaceData,
   box: BoxTransform,
   diagnostics?: Diagnostics,
-): import("three").BufferGeometry {
+): BufferGeometry {
   if (surface.kind === "mesh") {
     return createLineBufferGeometry(THREE, [], diagnostics);
   }
@@ -442,7 +442,7 @@ export function buildCurve3DGeometry(
   box: BoxTransform,
   dashed: boolean,
   diagnostics?: Diagnostics,
-): import("three").BufferGeometry {
+): BufferGeometry {
   const count = curve.valid.length;
   const normalized = new Float32Array(count * 3);
   for (let i = 0; i < count; i += 1) {
@@ -531,8 +531,8 @@ export interface Vector3DMetrics {
 }
 
 export interface Vector3DGeometryResult extends Vector3DMetrics {
-  shaftGeometry: import("three").BufferGeometry;
-  headGeometry: import("three").BufferGeometry;
+  shaftGeometry: BufferGeometry;
+  headGeometry: BufferGeometry;
 }
 
 export function computeVector3DMetrics(
@@ -584,7 +584,7 @@ export function buildVector3DShaftGeometry(
   metrics: Vector3DMetrics,
   dashed: boolean,
   diagnostics?: Diagnostics,
-): import("three").BufferGeometry {
+): BufferGeometry {
   const coords: number[] = [];
   if (metrics.valid && metrics.boxLength > VECTOR3D_CONE_HEIGHT) {
     const shaftLen = metrics.boxLength - VECTOR3D_CONE_HEIGHT;
@@ -632,7 +632,7 @@ export function buildVector3DGeometry(
 ): Vector3DGeometryResult {
   const metrics = computeVector3DMetrics(vector, box);
   const shaftGeometry = buildVector3DShaftGeometry(THREE, metrics, dashed, diagnostics);
-  let headGeometry: import("three").BufferGeometry;
+  let headGeometry: BufferGeometry;
   try {
     headGeometry = new THREE.ConeGeometry(VECTOR3D_CONE_RADIUS, VECTOR3D_CONE_HEIGHT, 12);
     if (diagnostics !== undefined) {
@@ -650,7 +650,7 @@ export function buildVector3DGeometry(
   };
 }
 
-export function disposeSurfaceGeometry(geometry: import("three").BufferGeometry, diagnostics?: Diagnostics): void {
+export function disposeSurfaceGeometry(geometry: BufferGeometry, diagnostics?: Diagnostics): void {
   try {
     geometry.dispose();
   } finally {

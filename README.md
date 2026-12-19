@@ -2,71 +2,81 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-Interactive 2D/3D mathematical plots, sandboxed HTML demos, and engineering pipeline schedules directly inside Obsidian desktop notes — **static-by-default, on-demand WebGL, zero `eval`**.
+Interactive 2D/3D mathematical plots, Venn & Euler diagrams, trees & CS data structures, finite state automata, interactive bitfields & struct memory alignment, matrices & 2D linear transformations, sandboxed HTML micro-components, and pipeline schedules directly inside Obsidian desktop and mobile notes — **static-by-default, on-demand WebGL, zero `eval`, one-click PNG copy, PDF export ready**.
 
 ![FastViz 3D Surface Finishes Preview](docs/assets/preview-3d-finishes.png)
 
 ## Why FastViz?
 
-Technical notes often get stuck between two bad choices: static screenshots you cannot rotate or tweak, or live Three.js canvases and raw iframes that quickly exhaust Chromium's WebGL context limit (8–16 contexts) and drain battery on long notes.
+Technical notes often get stuck between static screenshots you cannot explore and live Three.js canvases or iframes that exhaust Chromium's WebGL context limit (8–16 contexts) and drain battery on long notes.
 
-FastViz solves this with a strict lifecycle:
-- **Static-by-default, activate on demand**: 3D charts render via a lightweight Canvas 2D fallback until scrolled into view or clicked, then seamlessly lease a WebGL context from a bounded pool.
-- **Idle & off-screen eviction**: When a 3D chart goes idle or scrolls off-screen, FastViz captures a crisp snapshot and releases the WebGL context. HTML sandboxes pause `requestAnimationFrame` off-screen and unload after a configurable delay.
-- **Safe math engine**: All expressions are compiled by a custom lexer, Pratt parser, AST validator, and stack bytecode VM — never `eval` or `new Function`.
-- **Print & PDF export ready**: 2D SVG plots, 3D static previews, pipeline views, and embedded `fastviz-html` blocks all render cleanly when exporting notes to PDF.
+FastViz enforces a strict, lightweight lifecycle:
+- **Static-by-default, activate on demand**: 3D charts render via a Canvas 2D fallback until scrolled into view or clicked, then lease a WebGL context from a bounded pool and release it with a crisp snapshot when idle or off-screen.
+- **Zero `eval` math engine**: Expressions compile via a custom lexer, Pratt parser, AST validator, and stack bytecode VM.
+- **Command Palette Gallery**: Press `Cmd/Ctrl + P` and run **FastViz: Insert visualization template...** to browse and insert 30 curated interactive templates.
+- **One-click PNG Copy & PDF Print**: Every chart and template toolbar includes **Copy PNG** (clipboard), **Export PNG** (vault attachment), live **Style** switching, and clean `@media print` styling for Obsidian PDF export.
 
-> Desktop only (`isDesktopOnly: true`).
+> **Full Desktop & Mobile (iOS / iPadOS / Android) support (`isDesktopOnly: false`)**: universal pan & zoom across all charts and templates, two-finger pinch-to-zoom, scroll-safe tap-to-interact touch guard, tap-to-inspect readouts, zero-latency static 3D orbit, and mobile WebGL/DPR memory protection.
 
 ---
 
 ## Code Blocks at a Glance
 
-| Code Block | Purpose | Rendering Engine |
-| --- | --- | --- |
-| `plot` | 2D explicit functions, parametric curves, vectors & markers | Adaptive sampler + SVG |
-| `plot3d` | 3D explicit, parametric & implicit surfaces, curves, points & vectors | Canvas 2D fallback + on-demand Three.js WebGL |
-| `fastviz-html` | Interactive HTML / Canvas / WebGL / D3 mini-experiments | `sandbox="allow-scripts"` iframe + CSP + `window.fastviz` SDK |
-| `fastviz` | Structured engineering templates (`pipeline-schedule`) | Isometric SVG topology + dual-layer Canvas timeline |
+FastViz registers 4 core block languages and 5 dedicated template aliases (every template can also be invoked inside `fastviz` via `@directive` or `template:`):
 
-Both `plot` and `plot3d` support **shorthand mode** (one formula per line, `#` / `%%` comments allowed) and **YAML configuration mode** (sliders, presets, readouts, styles, finishes, saved views).
+| Code Block | Purpose | Rendering & Interaction Highlights |
+| --- | --- | --- |
+| `plot` | 2D functions, parametric, polar & implicit curves, fills, Riemann sums, vector fields | Adaptive sampler + Marching Squares + RK4 streamlines + SVG |
+| `plot3d` | 3D explicit, parametric & implicit surfaces, space curves, points & vectors | Canvas 2D fallback + on-demand Three.js WebGL + 6 finishes |
+| `fv-venn` | 2–4 set Venn diagrams, area-proportional Euler (`@euler`), SQL JOIN presets | Exact atomic-region boolean evaluator + SVG clip/mask highlights |
+| `fv-tree` | 10 tree variants (Binary, BST, RB, AVL, Trie, Segment, B/B+Tree, Heap dual view) | Strict L/R offsets + subtree collapse + 4-order auto-traversal |
+| `fv-ds` | Arrays/windows, linked lists, stacks/queues, hash tables, graphs, DFA/ε-NFA (`@fsm`) | Deterministic Sugiyama/force layouts + live FSM string simulator |
+| `fv-mem` | 64-bit bitfields/IEEE 754 (`@bitfield`), struct alignment (`@struct`), stack/heap (`@memory`) | Click-to-flip bits + RFC packet headers + optimal reorder savings |
+| `fv-matrix` | Block matrices, attention heatmaps, `A × B = C` explorer, 2D linear transforms (`@transform`) | Hover row×col dot-product + animated grid morph + eigenvectors |
+| `fastviz-html` | Interactive HTML / Canvas / WebGL / D3 mini-experiments | `sandbox="allow-scripts"` iframe + CSP + `window.fastviz` SDK |
+| `fastviz` | Unified template host (`@euler`, `@rbtree`, `@fsm`, `@bitfield`, `@transform`, `pipeline-schedule`) | Shared toolbar, style switcher, PNG copy/export & view save |
 
 ---
 
-## 1. 3D Surfaces & Implicit Isosurfaces (`plot3d`)
+## 1. 2D Math, Calculus & Dynamical Systems (`plot`)
 
-FastViz ships with **5 color styles** (`fresh`, `ocean`, `sunset`, `academic`, `monochrome`) and **6 orthogonal 3D surface finishes** (`standard`, `glass`, `jelly`, `clay`, `editorial`, `holo`), plus toggleable anti-aliased **surface contours** (`contours: true`) and **floor contour projections** (`floorProjection: true`). All options can be live-previewed from the top-right **Appearance** popover and saved back to Markdown.
+![FastViz 2D Interactive Plot Preview](docs/assets/preview-2d-plot.png)
 
-| Finish | Name | Visual Character |
-| --- | --- | --- |
-| `standard` | Standard | Classic Phong shading with soft specular highlights |
-| `glass` | Liquid Glass | Real Three.js PBR transmission & refraction, RGB prism dispersion, HDR studio softbox reflections |
-| `jelly` | Translucent Jelly | Dual-layer PBR gel: blurred translucent core + backlit subsurface glow + crisp wet clearcoat |
-| `clay` | Sculpted Clay | Procedural studio MatCap matte porcelain & plaster finish |
-| `editorial` | Editorial | Gooch warm/cool tone shading with crisp ink silhouettes — ideal for papers & lectures |
-| `holo` | Hologram | Translucent glowing contour rings with Fresnel rim highlights |
-
-### Quick Example (YAML Mode)
+Supports **L1 shorthand** (one formula per line with piecewise `if` / `step` / `clamp`) and **L2 YAML** configuration:
+- **Curves**: `y`, `parametric`, `polar` (+ `polarGrid: true`), and `implicit` (`F(x, y) = c` via Marching Squares with saddle disambiguation). Each curve accepts `color`, `dashed`, `width`, `opacity`, and `label`.
+- **Integrals & Shading**: `fill` (`where: "all" | "y1>=y2" | "y1<=y2"`) and `riemann` (`left | right | midpoint | trapezoid`) with live `S_n`, Simpson reference `∫f(x)dx`, and `|error|` readouts.
+- **Vector Fields**: `vectorField` (`dx`, `dy`, `density`, `streamlines: true`, `seeds`) with interactive click-to-drop RK4 streamlines.
+- **Primitives & Controls**: `vectors`, `points`, `params` sliders + `presets`, and scalar `readout`.
 
 ````markdown
-```plot3d
-title: Translucent Jelly Wave
-style: sunset
-finish: jelly
-floorProjection: true
-z: 1.35 * exp(-0.35 * (x^2 + y^2)) + 0.32 * cos(1.6 * x) * cos(1.6 * y)
-x: [-2.6, 2.6]
-y: [-2.6, 2.6]
-height: 400
+```plot
+title: Interactive Riemann Sum ∫ sin(x) dx
+style: fresh
+x: [-0.4, 3.6]
+yRange: [-0.25, 1.35]
+y:
+  - { expr: sin(x), color: sky, width: 2.5, label: sin(x) }
+riemann:
+  expr: sin(x)
+  domain: [0, pi]
+  n: N
+  method: midpoint
+params:
+  N: { min: 4, max: 64, value: 12, step: 1 }
+height: 340
 ```
 ````
 
-Or plot 3D implicit isosurfaces $F(x, y, z) = c$ (marching cubes with smooth gradient normals), parametric surfaces, 3D curves, points, and vectors:
+---
+
+## 2. 3D Surfaces & Implicit Isosurfaces (`plot3d`)
+
+Combine **5 styles** (`fresh`, `ocean`, `sunset`, `academic`, `monochrome`), **6 physical finishes** (`standard`, `glass`, `jelly`, `clay`, `editorial`, `holo`), anti-aliased **contours**, and **floorProjection** with explicit `z`, `parametric`, and 3D `implicit` surfaces, plus 3D `curves`, `points`, and `vectors`.
 
 ````markdown
 ```plot3d
 title: Dual-Charge Equipotential Surface
-style: sunset
+style: ocean
 finish: editorial
 contours: true
 x: [-3.2, 3.2]
@@ -83,143 +93,136 @@ height: 400
 
 ---
 
-## 2. 2D Functions, Parametric Curves & Vectors (`plot`)
+## 3. Venn & Area-Proportional Euler Diagrams (`fv-venn` / `@euler`)
 
-![FastViz 2D Interactive Plot Preview](docs/assets/preview-2d-plot.png)
-
-Adaptive curvature subdivision automatically splits at asymptotes (`tan(x)`, `1/x`) and domain boundaries without drawing spurious vertical lines. Hover to snap to exact `(x, y)` coordinates, drag to pan, click to enable scroll zoom, and click `1:1` for equal aspect ratio.
+- **2–4 Set Venn**: Symmetric circles for 2–3 sets and 4 tilted ellipses covering all 16 regions for 4 sets.
+- **L1 Auto-Intersection**: Write `A: [1, 2, 3]` and `B: [2, 3, 4]` to compute all disjoint atomic regions automatically.
+- **Set Algebra & SQL JOIN Presets**: Live boolean expression input (`&`/`∩`, `|`/`∪`, `^`/`⊕`, `-`/`\`, `!`/`~`/`¬`/`'`), `universe` complement box, and `presets: sql-join`.
+- **Area-Proportional Euler (`@euler`)**: Numerically solves circle radii and pairwise distances (`< 1%` error), including strict subsets and disjoint sets.
 
 ````markdown
-```plot
-title: Lissajous Curve & Rotating Vector
-style: fresh
-x: [-pi, pi]
-yRange: [-1.55, 1.55]
-y:
-  - a * sin(k * x)
-parametric:
-  - x: 1.25 * sin(3 * t)
-    y: 1.15 * sin(2 * t)
-    t: [-pi, pi]
-vectors:
-  - dx: a * cos(theta)
-    dy: a * sin(theta)
-    color: rose
-    label: v
-points:
-  - x: a * cos(theta)
-    y: a * sin(theta)
-    color: sky
-    label: P
-params:
-  a: [0.3, 1.4, 1.05]
-  k: { min: 1, max: 6, value: 2, step: 0.1 }
-  theta: [0, 6.28, 0.85]
-  presets:
-    Harmonic: { a: 1.05, k: 2, theta: 0.85 }
-    Aligned: { a: 1.2, k: 4, theta: 1.57 }
-readout:
-  - { label: "|v|", expr: a, precision: 2 }
-  - { label: "P.x", expr: a * cos(theta), precision: 2 }
-  - { label: "P.y", expr: a * sin(theta), precision: 2 }
-height: 320
+```fv-venn
+title: SQL JOIN Semantics
+universe: { label: "U (All Rows)", size: 200 }
+sets:
+  - { id: A, label: "Orders (A)", size: 120 }
+  - { id: B, label: "Customers (B)", size: 90 }
+intersections:
+  "A & B": { size: 45, label: "Matched" }
+presets: sql-join
 ```
 ````
 
 ---
 
-## 3. Sandboxed Interactive HTML (`fastviz-html`)
+## 4. Trees & Advanced Tree Structures (`fv-tree`)
+
+Supports **10 tree variants** (`binary`, `bst`, `avl`, `rbtree`, `trie`, `segment`, `btree`, `bplustree`, `heap`, `generic`) via `@directive` or `kind:`:
+- **Shorthand inputs**: LeetCode level-order arrays (`[10:B, 5:R, 15:R, null, 7:B*]`), indented outlines (`edge: node`), or nested YAML `root`.
+- **Inline decorators**: `:R` / `:B` (Red-Black), `(bf=+1)` / `[-1]` (AVL balance factors), `*` (highlight / terminal).
+- **Rich interactions**: Strict binary left/right offsets, click-to-collapse subtrees, hover root-to-node ancestor path, 4-order auto-traversal playback (Pre/In/Post/Level), and `@heap` dual tree + array cross-highlighting.
+
+````markdown
+```fv-tree
+@heap
+[50, 30, 40, 10, 20, 35, 25]
+```
+````
+
+---
+
+## 5. CS Data Structures & Finite State Automata (`fv-ds` / `@fsm`)
+
+Covers **arrays** (1D/2D, sliding `window`, named `pointers`), **singly/doubly/circular linked lists** (`1 -> 2 -> 3`, `A <-> B`, `cycleTo`), **stacks/queues/deques**, **hash tables** (`chaining` & open-addressing `probing`), **graphs** (deterministic Sugiyama layered DAG & seeded Fruchterman-Reingold force layouts), and **DFA / ε-NFA automata (`@fsm`)**.
+
+- Universal `steps` player with Play/Pause, speed control, scrubbing, keyboard navigation, and off-screen auto-pause.
+- `@fsm` ships with a live test-string input box, tape chips, double-ring accept states, `eps`/`ε` closure simulation, and `ACCEPTED / REJECTED` badges.
+
+````markdown
+```fv-ds
+@fsm
+-> q0
+((q2))
+q0 -> q1: a
+q1 -> q1: b
+q1 -> q2: a
+input: "abba"
+```
+````
+
+---
+
+## 6. Systems Bitfields, IEEE 754 & Memory Alignment (`fv-mem`)
+
+- **Interactive Bitfields (`@bitfield`)**: Exact 64-bit `BigInt` bit manipulation with `ieee754-fp32` / `fp16` / `bf16` / `riscv-r` / `ipv4` / `tcp` presets; click any bit cell to flip 0/1 live, type floats, or jump to `-0`, `Subnormal`, `Infinity`, and `NaN`.
+- **Struct Byte Alignment (`@struct`)**: Paste C/Rust struct fields to inspect byte offsets, hatched padding waste, `x64`/`x86` & `pack(n)` toggles, and side-by-side **Optimal Reorder** byte savings.
+- **Stack & Heap Topology (`@memory`)**: Visualize stack frames (`rbp`/`rsp`) and curved Bezier pointers into heap allocations.
+
+````markdown
+```fv-mem
+@struct
+struct Packet {
+  char tag;
+  int id;
+  short flags;
+  double score;
+}
+```
+````
+
+---
+
+## 7. Matrices, Attention Heatmaps & 2D Linear Transforms (`fv-matrix` / `@transform`)
+
+- **Block Matrices & Heatmaps**: L1 whitespace matrices with `|` / `---` splits, custom brackets (`square`, `round`, `det`, `norm`), and `heatmap: true` with token `rowLabels`/`colLabels`.
+- **Interactive Matrix Algebra (`equation`)**: Auto-computes `C = A * B` (or `+`/`-`); hover any `C[i][j]` cell to highlight row `i` of `A`, column `j` of `B`, and expand the full dot-product formula.
+- **2D Linear Transformation Stage (`@transform`)**: Smoothly morphs the unit grid from $I$ to $M$ (or composed `factors`), showing the determinant parallelogram (warm red when $\det < 0$), transformed unit circle, eigenvector spans, and live `det / tr / rank / λ` readouts.
+
+````markdown
+```fv-matrix
+@transform
+title: Symmetric Stretch & Orthogonal Eigenvectors
+matrix: [[2, 1], [1, 2]]
+vectors: [{ x: 1, y: 0.4, label: v }]
+initialT: 1
+```
+````
+
+---
+
+## 8. Sandboxed HTML (`fastviz-html`) & Pipeline Schedules (`pipeline-schedule`)
 
 ![FastViz Sandboxed HTML Black Hole Preview](docs/assets/preview-sandbox-html.png)
 
-Embed inline HTML or reference `.html` files inside your vault with host-managed parameter sliders, presets, automatic theme syncing, 300 ms debounced disk hot-reload, and PDF export support.
-
-````markdown
-```fastviz-html
-src: visualizations/black-hole.html
-title: Relativistic Black Hole Accretion Disk
-height: 420
-network: none
-style: ocean
-ui: true
-params:
-  spin: [0, 0.99, 0.88]
-  inclination: [0.04, 0.65, 0.14]
-  doppler:
-    type: boolean
-    value: true
-  presets:
-    Gargantua: { spin: 0.92, inclination: 0.12, doppler: true }
-    Schwarzschild: { spin: 0, inclination: 0.28, doppler: true }
-```
-````
-
-### Security & Network Disclosure
-- Every sandbox runs in `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer">` (**without** `allow-same-origin`), and the injected SDK clears Electron/Node globals (`require`, `process`, `Buffer`, etc.) inside the frame.
-- **`network: none`**: Enforces `default-src 'none'` CSP — completely offline.
-- **`network: cdn`** (configurable default in Settings): Only permits HTTPS resources from these 8 whitelisted public CDN/font domains: `cdn.jsdelivr.net`, `unpkg.com`, `cdnjs.cloudflare.com`, `esm.sh`, `cdn.plot.ly`, `d3js.org`, `fonts.googleapis.com`, and `fonts.gstatic.com`. You can switch the default to **Block network (offline)** in **Settings → FastViz** for zero outbound requests by default.
-
----
-
-## 4. Pipeline Schedule Template (`fastviz`)
-
-![FastViz Pipeline Schedule Preview](docs/assets/preview-pipeline.png)
-
-Visualize distributed training schedules (such as GPipe / 1F1B) or multi-stage hardware execution traces from validated JSON files with synchronized isometric topology, swimlane timelines, playback controls, dependency arrows, and narrative stepping.
-
-````markdown
-```fastviz
-template: pipeline-schedule
-data: visualizations/pipeline-demo.json
-height: 540
-```
-````
+- **`fastviz-html`**: Embed inline HTML (starting with `<`) or external vault `.html` files (`src:`) with host sliders, presets, 300 ms debounced hot-reload, automatic theme sync, and strict `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer">` isolation (`network: none` or whitelisted `cdn`).
+- **`pipeline-schedule`**: Use `template: pipeline-schedule` inside `fastviz` for synchronized isometric topologies and dual-layer Canvas swimlane schedules.
 
 ---
 
 ## Math Expression Syntax
 
 - **Constants**: `pi`, `tau` ($2\pi$), `e`
-- **Operators**: `+`, `-`, `*`, `/`, `^` (right-associative, `-x^2 = -(x^2)`), implicit multiplication (`2x`, `2pi`, `3(x+1)`, `2 sin(x)`)
+- **Operators**: `+`, `-`, `*`, `/`, `^` (right-associative), implicit multiplication (`2x`, `2pi`, `3(x+1)`)
 - **Built-in functions**:
-  - Trig & hyperbolic: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`, `sinh`, `cosh`, `tanh`
-  - Exponential & roots: `exp`, `ln`, `log`, `log10`, `log2`, `sqrt`, `cbrt`, `pow(x, y)`, `hypot(x, y)`
-  - Rounding & clamping: `abs`, `sign`, `floor`, `ceil`, `round`, `trunc`, `mod(a, b)`, `min(...)`, `max(...)`, `clamp(x, lo, hi)`
-
-For the complete field-by-field reference of all 4 block types and `window.fastviz` SDK APIs, see the detailed documentation in [README.zh-CN.md](README.zh-CN.md).
+  - Trig & hyperbolic: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`
+  - Exponential & roots: `exp`, `ln`, `log`, `log10`, `log2`, `sqrt`, `cbrt`, `pow`, `hypot`
+  - Piecewise, rounding & helpers: `if(cond, a, b)`, `select(cond, a, b)`, `step(x)`, `clamp(x, lo, hi)`, `lerp(a, b, t)`, `fract(x)`, `sinc(x)`, `deg(rad)`, `rad(deg)`, `abs`, `sign`, `floor`, `ceil`, `round`, `trunc`, `mod`, `min`, `max`
 
 ---
 
-## Installation & Auto-Updates
+## Installation & Local Development
 
-### Option 1: Obsidian Community Plugins (Recommended once listed)
-1. Open **Settings → Community plugins → Browse**.
-2. Search for **FastViz**, click **Install**, then **Enable**.
-3. Update anytime via **Settings → Community plugins → Check for updates**.
-
-### Option 2: BRAT Auto-Updates (Available immediately)
-1. Install and enable the **BRAT** plugin from Community Plugins.
-2. Open BRAT settings → **Add Beta plugin** → enter `LieuxC/obsidian-fastviz`.
-3. Enable **FastViz** in Community Plugins. BRAT will automatically pull new GitHub Releases on startup.
-
-### Option 3: Manual Installation
-1. Download `main.js`, `manifest.json`, and `styles.css` from the latest [GitHub Release](https://github.com/LieuxC/obsidian-fastviz/releases/latest).
-2. Place them in `<Vault>/.obsidian/plugins/fastviz/` and enable **FastViz** in Obsidian Settings.
-
----
-
-## Local Development
-
-Requires Node.js >= 22 and npm.
+- **BRAT Auto-Updates**: Install **BRAT** from Community Plugins → **Add Beta plugin** → `LieuxC/obsidian-fastviz`.
+- **Manual / Local Build** (Node.js >= 22):
 
 ```sh
 npm install
-npm test          # Run Vitest unit & acceptance suite
+npm test          # Run Vitest unit & template mount suite
 npm run lint      # ESLint + architectural boundary checks
 npm run build     # Type-check and bundle production main.js
 ```
 
-Copy `main.js`, `manifest.json`, and `styles.css` into `<Vault>/.obsidian/plugins/fastviz/` to test locally in Obsidian. See [`docs/RELEASING.md`](docs/RELEASING.md) for the automated release workflow.
+Copy `main.js`, `manifest.json`, and `styles.css` into `<Vault>/.obsidian/plugins/fastviz/`. See [`docs/RELEASING.md`](docs/RELEASING.md) and [`docs/DECISIONS.md`](docs/DECISIONS.md) for release and architecture details.
 
 ## License
 

@@ -1,4 +1,4 @@
-import { MarkdownRenderChild, TFile, type App } from "obsidian";
+import { MarkdownRenderChild, type App } from "obsidian";
 import { FastVizError } from "../src/core/errors";
 import { hashString } from "../src/core/hash";
 import type { YamlParser } from "../src/core/config/plot3dConfig";
@@ -13,6 +13,7 @@ import { buildSrcdoc } from "../src/sandbox/buildSrcdoc";
 import { parseSandboxConfig, type SandboxConfig } from "../src/sandbox/sandboxConfig";
 import { SDK_SOURCE } from "../src/sandbox/sdkSource";
 import { SandboxView, type SandboxModel } from "../src/sandbox/sandboxView";
+import { readVaultTextFile, watchVaultFileModify } from "./vaultFiles";
 
 const MAX_HTML_BYTES = 2 * 1024 * 1024;
 const HOT_RELOAD_DEBOUNCE_MS = 300;
@@ -23,16 +24,6 @@ export interface SandboxChildOptions {
   app: App;
   parseYaml: YamlParser;
   services: Services;
-}
-
-function resolveHtmlFile(app: App, sourcePath: string, src: string): TFile | null {
-  const rootPath = src.replace(/^\.\//, "");
-  const noteDirectory = sourcePath.split("/").slice(0, -1).join("/");
-  const relativePath = noteDirectory.length === 0 ? rootPath : `${noteDirectory}/${rootPath}`;
-  const rootFile = app.vault.getAbstractFileByPath(rootPath);
-  if (rootFile instanceof TFile) return rootFile;
-  const relativeFile = app.vault.getAbstractFileByPath(relativePath);
-  return relativeFile instanceof TFile ? relativeFile : null;
 }
 
 function buildInitialParamValues(config: SandboxConfig): Record<string, number | boolean> {
@@ -54,7 +45,6 @@ export class SandboxChild extends MarkdownRenderChild {
   private disposed = false;
   private failed = false;
   private revision = 0;
-  private reloadTimer: number | null = null;
   private config: SandboxConfig | null = null;
   private model: SandboxModel | null = null;
   private view: SandboxView | null = null;
@@ -85,10 +75,6 @@ export class SandboxChild extends MarkdownRenderChild {
   override onunload(): void {
     this.disposed = true;
     this.revision += 1;
-    if (this.reloadTimer !== null) {
-      this.resources.clearTimeout(this.reloadTimer);
-      this.reloadTimer = null;
-    }
     this.resources.dispose();
     this.view?.dispose();
     this.view = null;
@@ -207,33 +193,17 @@ export class SandboxChild extends MarkdownRenderChild {
   }
 
   private watchHtmlFile(src: string): void {
-    const rootPath = src.replace(/^\.\//, "");
-    const noteDirectory = this.options.sourcePath.split("/").slice(0, -1).join("/");
-    const relativePath = noteDirectory.length === 0 ? rootPath : `${noteDirectory}/${rootPath}`;
-    const initialFile = resolveHtmlFile(this.options.app, this.options.sourcePath, src);
-    const ref = this.options.app.vault.on("modify", (modified) => {
-      if (this.disposed) return;
-      const currentFile = resolveHtmlFile(this.options.app, this.options.sourcePath, src);
-      const matches = (currentFile !== null && modified.path === currentFile.path)
-        || (initialFile !== null && modified.path === initialFile.path)
-        || modified.path === rootPath
-        || modified.path === relativePath;
-      if (!matches) return;
-      if (this.reloadTimer !== null) {
-        this.resources.clearTimeout(this.reloadTimer);
-      }
-      this.reloadTimer = this.resources.timeout(() => {
-        this.reloadTimer = null;
+    watchVaultFileModify({
+      app: this.options.app,
+      sourcePath: this.options.sourcePath,
+      targetPath: src,
+      resources: this.resources,
+      diagnostics: this.options.services.diagnostics,
+      debounceMs: HOT_RELOAD_DEBOUNCE_MS,
+      isDisposed: () => this.disposed,
+      onModify: () => {
         void this.reloadFromDisk();
-      }, HOT_RELOAD_DEBOUNCE_MS);
-    });
-    this.options.services.diagnostics.inc("listeners");
-    this.resources.add(() => {
-      try {
-        this.options.app.vault.offref(ref);
-      } finally {
-        this.options.services.diagnostics.dec("listeners");
-      }
+      },
     });
   }
 
@@ -295,9 +265,6 @@ export class SandboxChild extends MarkdownRenderChild {
   }
 
   private async readHtmlFile(src: string): Promise<string> {
-    const file = resolveHtmlFile(this.options.app, this.options.sourcePath, src);
-    if (file === null) throw new FastVizError("FILE_NOT_FOUND", `找不到 HTML 文件“${src}”。`);
-    if (file.stat.size > MAX_HTML_BYTES) throw new FastVizError("FILE_TOO_LARGE", "HTML 文件不能超过 2 MB。");
-    return this.options.app.vault.cachedRead(file);
+    return readVaultTextFile(this.options.app, this.options.sourcePath, src, MAX_HTML_BYTES, "HTML 文件");
   }
 }

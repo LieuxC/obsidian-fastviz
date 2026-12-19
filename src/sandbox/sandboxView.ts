@@ -2,6 +2,7 @@ import { ResourceBag } from "../core/runtime/resourceBag";
 import type { PlotStyle, SandboxParamPresetSpec, SandboxParamSpec, ThemeInfo } from "../core/types";
 import type { Services } from "../main";
 import { getSandboxStylePalette } from "../render/styles";
+import { applyCssProps } from "../render/svg/svgUtil";
 import { createSandboxParamControls, type SandboxParamControlsHandle } from "../render/ui/paramControls";
 
 export interface SandboxModel {
@@ -101,7 +102,7 @@ export class SandboxView {
     this.reloadButton = reloadButton;
 
     this.stage = this.root.createDiv({ cls: "fastviz-sandbox-stage" });
-    this.stage.style.height = `${model.height}px`;
+    applyCssProps(this.stage, { "--fv-stage-height": `${model.height}px`, height: `${model.height}px` });
     this.staticLayer = this.stage.createDiv({ cls: "fastviz-static" });
     this.badge = this.stage.createSpan({ cls: "fastviz-badge" });
     this.badge.hidden = true;
@@ -181,7 +182,10 @@ export class SandboxView {
   renderFrame(): void {
     if (this.pendingHeight === null || !this.options.autoHeight || this.state === "DISPOSED") return;
     this.options.model.height = clampHeight(this.pendingHeight);
-    this.stage.style.height = `${this.options.model.height}px`;
+    applyCssProps(this.stage, {
+      "--fv-stage-height": `${this.options.model.height}px`,
+      height: `${this.options.model.height}px`,
+    });
     this.pendingHeight = null;
   }
 
@@ -389,7 +393,7 @@ export class SandboxView {
       const clamped = clampHeight(message.height);
       if (this.options.printMode === true) {
         this.options.model.height = clamped;
-        this.stage.style.height = `${clamped}px`;
+        applyCssProps(this.stage, { "--fv-stage-height": `${clamped}px`, height: `${clamped}px` });
       } else {
         this.pendingHeight = clamped;
         this.options.services.scheduler.request(this);

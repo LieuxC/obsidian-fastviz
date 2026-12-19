@@ -1,4 +1,5 @@
 import type { ReadoutValue } from "../../core/types";
+import { applyCssProps } from "../svg/svgUtil";
 
 export interface PlotContainerElements {
   root: HTMLDivElement;
@@ -43,7 +44,7 @@ export function createPlotContainer(parent: HTMLElement, options: PlotContainerO
     attr: { "aria-label": options.ariaLabel },
   });
   stage.tabIndex = 0;
-  stage.style.height = `${options.height}px`;
+  applyCssProps(stage, { "--fv-stage-height": `${options.height}px` });
 
   const staticLayer = stage.createDiv({ cls: "fastviz-static" });
   const liveLayer = stage.createDiv({ cls: "fastviz-live" });
