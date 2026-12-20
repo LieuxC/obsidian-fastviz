@@ -38,7 +38,7 @@ Technical notes often force an awkward choice between static screenshots you can
 
 - **Static-by-Default & Bounded WebGL Pool**: 3D scenes open with a fast Canvas 2D preview and lease a Three.js WebGL context from a bounded pool only while active; when scrolled off-screen or idle, FastViz captures a crisp snapshot and releases the GPU context automatically.
 - **Full Desktop & Mobile Gestures (`isDesktopOnly: false`)**: Universal pan & zoom across every chart and template, two-finger pinch-to-zoom, a scroll-safe touch guard on iOS/Android (tap once to interact, tap outside to release vertical note scrolling), zero-latency static 3D orbit, and mobile WebGL/DPR memory limits.
-- **Zero-`eval` Bytecode Math VM & Worker Sampling**: Every expression compiles through a custom lexer, Pratt parser, AST validator, and stack bytecode VM, with background Web Worker sampling keeping UI frames smooth.
+- **Zero-`eval` AST Evaluator & 3D Worker Sampling**: Every expression compiles through a custom lexer, Pratt parser, AST validator, constant folder, and closure evaluator (no `eval` or `new Function`), with optional background Web Worker sampling for `plot3d` surfaces and 3D primitives.
 - **One-Click Copy PNG, Vault Export & Clean PDF Print**: Every toolbar provides **Copy** (system clipboard PNG), **Export** (high-DPI vault attachment), live **Style** switching across 5 palettes, and clean `@media print` styling for Obsidian PDF export.
 
 ---
@@ -57,7 +57,7 @@ Write one formula per line for instant plots, or add YAML fields and sliders whe
 ```plot
 sin(x)
 0.5 * cos(2 * x)
-if(x, sin(x) / x, 1)
+sinc(x)
 ```
 ````
 
@@ -145,12 +145,12 @@ height: 340
 | `polar` | `string \| object \| Array` | Polar curve `r = f(theta)` (or `t`), object accepts `r`, `theta: [min, max]`, and curve style options. |
 | `polarGrid` | `boolean` | Enable concentric radial circles and angle rays (`false` by default). |
 | `implicit` | `string \| object \| Array` | 2D implicit contour `F(x, y) = c` (or `{ expr, iso?, resolution?, color?, dashed?, width?, opacity?, label? }`). |
-| `fill` | `object \| object[]` | Shaded region `{ y1, y2?, domain?: [a, b], where?: "all" \| "y1>=y2" \| "y1<=y2", color?, opacity? }`. |
+| `fill` | `object \| object[]` | Shaded region `{ y1, y2?, domain?: [a, b], where?: "all" \| "y1>=y2" \| "y1<=y2", color?, opacity? }`. Use `{ curve: 0 }` to explicitly reference an explicit `y` curve by 0-based index (parametric/polar/implicit curves are excluded), or a quoted string like `y2: "0"` for an explicit constant bound (legacy bare integers keep old index semantics with a non-blocking hint). |
 | `riemann` | `object` | Definite integral `{ expr, domain: [a, b], n: number \| paramName, method?: "left" \| "right" \| "midpoint" \| "trapezoid", color?, opacity? }`. |
 | `vectorField` | `object` | 2D ODE field `{ dx, dy, density?, scale?, color?, colorByMagnitude?, streamlines?, seeds?: [[x, y], ...] }`. |
 | `vectors` / `points` | `object \| object[]` | Up to 32 geometric arrows `{ x, y, dx, dy, color?, width?, dashed?, label? }` and 32 markers `{ x, y, color?, size?, label? }`. |
 | `x` / `yRange` | `[min, max]` | Viewport domain/range (supports constant expressions such as `"-2*pi"`). |
-| `params` / `presets` | `object / Array` | Up to 6 sliders (`[min, max, value]` or `{ min, max, value, step }`) and 12 parameter presets. |
+| `params` (`params.presets`) | `object` | Up to 6 sliders (`[min, max, value]` or `{ min, max, value, step }`) and up to 12 presets nested under `params.presets`. |
 | `readout` | `object[]` | Up to 8 computed readouts `{ label, expr, precision? }`. |
 | `style` / `height` / `title` | `string / number` | Palette (`fresh`, `ocean`, `sunset`, `academic`, `monochrome`), stage height (`200`–`1200`), card title. |
 
@@ -199,9 +199,9 @@ height: 400
 | `style` / `colormap` | `string` | `fresh \| ocean \| sunset \| academic \| monochrome`; colormaps: `fresh \| ocean \| sunset \| viridis \| coolwarm \| plasma \| ink`. |
 | `finish` | `string` | `standard \| glass \| jelly \| clay \| editorial \| holo`. |
 | `contours` / `floorProjection` / `wireframe` | `boolean` | Toggle surface contour lines, base-plane contour projection, and wireframe mesh. |
-| `resolution` / `opacity` | `number` | Grid resolution (`16`–`120`) and global surface opacity (`0.1`–`1`). |
+| `resolution` / `opacity` | `number` | Global 3D grid resolution (`10`–`200`, default `80`; per-surface explicit/parametric `2`–`200`, implicit `8`–`48`) and surface opacity (`0.05`–`1`). |
 | `view` | `object` | Initial camera `{ yaw, pitch, distance }` (updated automatically by toolbar **Save**). |
-| `params` / `presets` / `readout` | `object / Array` | Interactive parameter sliders, presets, and scalar readouts. |
+| `params` (`params.presets`) / `readout` | `object / Array` | Up to 6 interactive parameter sliders, up to 12 presets under `params.presets`, and scalar readouts. |
 
 </details>
 
@@ -365,7 +365,7 @@ struct Packet {
 
 | Mode | Key YAML Fields |
 | --- | --- |
-| `@bitfield` | `preset`, `bits`, `bitsPerRow`, `bitOrder: "msb" \| "lsb"`, `fields: [{ name, bits, color?, description? }]`, `value` (hex/int/bin), `floatValue`, `ieee754: "fp32" \| "fp16" \| "bf16"`, `interactive: boolean`. |
+| `@bitfield` | `preset`, `bits`, `bitsPerRow`, `bitOrder: "msb" \| "lsb"`, `fields: [{ name, bits, color?, description? }]`, `value` (safe integer or quoted hex/int/bin string — quote values exceeding `±(2^53 - 1)`, e.g. `value: "0xffffffffffffffff"`), `floatValue`, `ieee754: "fp32" \| "fp16" \| "bf16"`, `interactive: boolean`. |
 | `@struct` | `struct` / `fields: [{ name, type, size?, align?, color?, note? }]`, `arch: "x64" \| "x86"`, `pack: "auto" \| 1 \| 2 \| 4 \| 8`, `bytesPerRow`, `compareOptimal: boolean`. |
 | `@memory` | `regions: [{ id, title, kind: "stack" \| "heap" \| "static" \| "code", slots: [{ id, label, value, address?, tag?, ref?, color? }] }]`, `pointers: [{ from, to, label?, color? }]`. |
 
@@ -411,8 +411,8 @@ height: 340
 
 ![Sandboxed HTML Black Hole Accretion Disk Showcase](docs/assets/preview-sandbox-html.png)
 
-- **Inline or Vault-Backed HTML**: Start directly with `<` for inline micro-components, or point `src:` to a `.html` file in your vault with 300 ms debounced live hot-reload.
-- **Strict Iframe & CSP Isolation**: Always executes inside `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer">` (never `allow-same-origin`) with strict CSP (`network: none` by default, or whitelisted `cdn`).
+- **Inline or Vault-Backed HTML**: Start directly with `<` for inline micro-components, or point `src:` to a `.html` file in your vault (for example `demos/wave-lab.html`, created inside your vault) with 300 ms debounced live hot-reload.
+- **Strict Iframe & CSP Isolation**: Always executes inside `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer">` (never `allow-same-origin`) with strict CSP. New installs default to `network: none` (offline); existing saved preferences (`none` or `cdn`) are preserved on upgrade, inline HTML blocks inherit the plugin default, and file-backed blocks may override per block with `network: none` or `network: cdn`.
 - **Host Controls & Theme Sync**: Expose native Obsidian sliders, boolean toggles, and presets via YAML `params`, inject JSON `props`, and stay synced with light/dark theme switches through the injected `window.fastviz` SDK.
 
 ````markdown
@@ -423,8 +423,8 @@ height: 360
 network: none
 ui: true
 params:
-  freq: [1, 8, 3, 0.5]
-  damping: true
+  freq: {min: 1, max: 8, value: 3, step: 0.5}
+  damping: {type: boolean, value: true}
 ```
 ````
 
@@ -433,11 +433,11 @@ params:
 
 | Field | Type | Description |
 | --- | --- | --- |
-| *(inline)* | HTML string | Any block starting with `<` renders directly as inline HTML inside the sandboxed iframe. |
-| `src` | `string` | Vault-relative `.html` file path (auto hot-reloads on edit with 300 ms debounce). |
+| *(inline)* | HTML string | Any block starting with `<` renders directly as inline HTML inside the sandboxed iframe (inherits plugin default `sandboxDefaultNetwork`). |
+| `src` | `string` | Vault-relative `.html` file path (must exist in your vault; auto hot-reloads on edit with 300 ms debounce). |
 | `height` | `number` | Fixed iframe height in pixels (`120`–`2400`), or call `window.fastviz.setHeight(px)` from inside the page. |
-| `network` | `"none" \| "cdn"` | CSP network policy (`none` blocks all external fetches; `cdn` allows curated JS/CSS CDNs). |
-| `params` / `presets` | `object` | Host numeric sliders (`[min, max, value, step?]`) and boolean toggles (`true`/`false`), forwarded via `window.fastviz.onParams(cb)`. |
+| `network` | `"none" \| "cdn"` | Per-block CSP network override (`none` blocks all external fetches; `cdn` allows curated JS/CSS CDNs). New installs default to `none`; existing saved settings are preserved, and invalid values fail validation. |
+| `params` / `presets` | `object` | Host numeric sliders (`[min, max, value]` or `{min, max, value?, step?}`) and boolean toggles (`{type: boolean, value?: true\|false}`), forwarded via `window.fastviz.onParams(cb)`. |
 | `props` | `object` | Static JSON-serializable payload (≤ 64 KB) readable via `window.fastviz.props`. |
 | `style` / `ui` / `title` | `string / boolean` | Color palette variables, optional built-in micro-UI stylesheet (`ui: true`), and card title. |
 
@@ -478,16 +478,20 @@ height: 540
 
 ## Math Expression Syntax Reference
 
-All `plot` and `plot3d` expressions are compiled to stack bytecode with zero `eval` / `new Function`:
+All `plot` and `plot3d` expressions are compiled through a custom lexer, Pratt parser, AST validator, constant folder, and closure evaluator with zero `eval` / `new Function` (`plot3d` sampling also runs in a background Web Worker when available):
 
 | Category | Supported Syntax & Built-Ins |
 | --- | --- |
-| **Constants** | `pi`, `tau` ($2\pi$), `e` |
-| **Operators** | `+`, `-`, `*`, `/`, `^` (right-associative), implicit multiplication (`2x`, `2pi`, `3(x + 1)`) |
+| **Constants** | `pi` (also typographic `π`), `tau` ($2\pi$), `e` |
+| **Operators** | `+`, `-` (also typographic `−`), `*` (also `×`), `/`, `^` (right-associative: `2^3^2 = 512`, `-2^2 = -4`), comparisons `<`, `<=`, `>`, `>=`, `==`, `!=` (lower precedence than arithmetic, yield `1` / `0`, non-finite yields `NaN`, no chaining), implicit multiplication (`2x`, `2pi`, `2π`, `3(x + 1)`, and declared variable/param before parens like `x(x + 1)`) |
 | **Trig & Hyperbolic** | `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh` |
 | **Exponential & Roots** | `exp`, `ln`, `log`, `log10`, `log2`, `sqrt`, `cbrt`, `pow`, `hypot` |
-| **Piecewise & Clamping** | `if(cond, a, b)`, `select(cond, a, b)`, `step(x)`, `clamp(x, lo, hi)`, `lerp(a, b, t)` |
-| **Rounding & Helpers** | `abs`, `sign`, `floor`, `ceil`, `round`, `trunc`, `fract`, `mod`, `min`, `max`, `sinc`, `deg`, `rad` |
+| **Piecewise & Clamping** | `if(cond, a, b)` & `select(cond, a, b)` (returns `a` when `cond > 0`, else `b`), `step(x)`, `clamp(x, lo, hi)`, `lerp(a, b, t)` |
+| **Rounding & Helpers** | `abs`, `sign`, `floor`, `ceil`, `round`, `trunc`, `fract`, `mod`, `min`, `max`, `sinc` (`sin(x)/x` with removable singularity `sinc(0) = 1`), `deg`, `rad` |
+
+> **Syntax notes & counterexamples**:
+> - `if(cond, a, b)` tests `cond > 0`, **not** `cond != 0`: `if(x, sin(x)/x, 1)` evaluates to `1` for all `x <= 0` (e.g., at `x = -2` it yields `1`, whereas `sinc(-2) ≈ 0.45465`). Use `sinc(x)` for the removable singularity $\sin(x)/x$.
+> - Unknown function calls (e.g., `sni(x)`) are rejected with `EXPR_UNKNOWN_FUNCTION`; top-level `=` is only for implicit equations (`F(x, y) = c`), not arbitrary assignments.
 
 ---
 

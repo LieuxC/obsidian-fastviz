@@ -196,16 +196,37 @@ export class Plot3DController {
     }
   }
 
-  setStyleOverride(style: PlotStyle | null): void {
+  setStyleOverride(style: PlotStyle | null, options?: { resetToDefault?: boolean }): void {
     if (this.state === "DISPOSED") return;
-    this.options.model.styleOverride = style;
+    const specStyle = this.options.model.compiled.spec.style ?? null;
+    if (style === null) {
+      this.options.model.styleOverride = null;
+      this.options.model.styleReset = options?.resetToDefault === true;
+    } else {
+      this.options.model.styleReset = false;
+      this.options.model.styleOverride = specStyle !== null && style === specStyle ? null : style;
+    }
     clearLiveSnapshot(this.options.model);
     this.refreshAppearance();
   }
 
-  setFinishOverride(finish: Plot3DFinish | null): void {
+  setFinishOverride(finish: Plot3DFinish | null, options?: { resetToDefault?: boolean }): void {
     if (this.state === "DISPOSED") return;
-    this.options.model.finishOverride = finish;
+    const specFinish = this.options.model.compiled.spec.finish ?? null;
+    if (finish === null) {
+      this.options.model.finishOverride = null;
+      this.options.model.finishReset = options?.resetToDefault === true;
+    } else {
+      this.options.model.finishReset = false;
+      this.options.model.finishOverride = specFinish !== null && finish === specFinish ? null : finish;
+    }
+    clearLiveSnapshot(this.options.model);
+    this.refreshAppearance();
+  }
+
+  setColormapReset(reset: boolean): void {
+    if (this.state === "DISPOSED") return;
+    this.options.model.colormapReset = reset;
     clearLiveSnapshot(this.options.model);
     this.refreshAppearance();
   }

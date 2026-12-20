@@ -175,9 +175,37 @@ export type Curve2D =
 
 export type FillCondition2D = "all" | "y1>=y2" | "y1<=y2";
 
+export interface FillCurveRef2D {
+  curve: number;
+}
+
+export type FillBoundInput2D = string | number | FillCurveRef2D;
+
+export type FillBoundSource2D =
+  | "default-zero"
+  | "string-expression"
+  | "number-constant"
+  | "legacy-number-ref"
+  | "legacy-zero-fallback"
+  | "explicit-curve-ref";
+
+export type ResolvedFillBound2D =
+  | { kind: "constant"; value: number; expr: string; source: FillBoundSource2D }
+  | { kind: "expression"; expr: string; source: FillBoundSource2D }
+  | { kind: "reference"; curveIndex: number; expr: string; source: FillBoundSource2D };
+
+export interface Plot2DWarning {
+  code: "FILL_BOUND_AMBIGUOUS";
+  field: string;
+  value: number;
+  interpretedAs: "reference" | "constant";
+  curveIndex?: number;
+  curveExpr?: string;
+}
+
 export interface Fill2DSpec {
-  y1: string | number;
-  y2?: string | number;
+  y1: FillBoundInput2D;
+  y2?: FillBoundInput2D;
   domain?: [string | number, string | number];
   color?: string;
   opacity?: number;

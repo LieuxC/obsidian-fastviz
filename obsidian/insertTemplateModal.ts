@@ -635,7 +635,10 @@ export const FASTVIZ_TEMPLATE_GALLERY: readonly FastVizTemplateSnippet[] = [
     language: "fastviz-html",
     category: { zh: "HTML 沙箱", en: "HTML Sandbox" },
     title: { zh: "交互式 Canvas / HTML 谐波微组件", en: "Interactive Canvas / HTML Harmonic Micro-Component" },
-    description: { zh: "隔离沙箱 + Canvas 波形 + 深浅主题自动联动模板（无需外部文件）", en: "Self-contained sandboxed Canvas demo with automatic light/dark theme sync" },
+    description: {
+      zh: "默认离线隔离沙箱 + Canvas 波形 + 深浅主题自动联动模板（无需外部文件或网络）",
+      en: "Offline-by-default sandboxed Canvas demo with automatic light/dark theme sync (no external files or network)",
+    },
     keywords: ["html", "canvas", "sandbox", "interactive", "沙箱", "微组件"],
     body: [
       "<div style=\"font-family:var(--fv-font,sans-serif);color:var(--fv-text);padding:12px;\">",

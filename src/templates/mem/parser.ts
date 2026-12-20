@@ -5,7 +5,7 @@ import {
   BITFIELD_PRESETS,
   encodeIeee754,
   maskForBits,
-  parseBigIntValue,
+  parseBitfieldValueStrict,
 } from "./bitfield";
 import { parseStructFieldLine, resolvePrimitiveType } from "./memoryLayout";
 import {
@@ -477,12 +477,8 @@ function parseBitfieldSpec(ctx: TemplateLoadContext): BitfieldSpec {
       if (typeof rawFloat === "number" || typeof rawFloat === "string") {
         initialValue = encodeIeee754(fmt, rawFloat);
       }
-    } else if (yaml.value !== undefined && yaml.value !== null) {
-      const parsedVal = parseBigIntValue(yaml.value, totalBits);
-      if (parsedVal === null) {
-        throw new FastVizError("CONFIG_INVALID", `无法解析初始位值 “${formatUnknownValue(yaml.value)}”。`);
-      }
-      initialValue = parsedVal;
+    } else if (yaml.value !== undefined) {
+      initialValue = parseBitfieldValueStrict(yaml.value, totalBits, "value");
     }
   }
   initialValue = initialValue & maskForBits(totalBits);

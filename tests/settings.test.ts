@@ -86,6 +86,19 @@ describe("settings", () => {
     expect(normalizeSettings({ defaultPlot3DFinish: "nonexistent" }).defaultPlot3DFinish).toBe("standard");
   });
 
+  it("defaults sandboxDefaultNetwork to none on fresh/missing/invalid settings while preserving persisted none and legacy cdn", () => {
+    expect(DEFAULT_SETTINGS.sandboxDefaultNetwork).toBe("none");
+    expect(normalizeSettings(null).sandboxDefaultNetwork).toBe("none");
+    expect(normalizeSettings(undefined).sandboxDefaultNetwork).toBe("none");
+    expect(normalizeSettings({}).sandboxDefaultNetwork).toBe("none");
+    expect(normalizeSettings({ defaultPlotStyle: "ocean" }).sandboxDefaultNetwork).toBe("none");
+    expect(normalizeSettings({ sandboxDefaultNetwork: "invalid" }).sandboxDefaultNetwork).toBe("none");
+    expect(normalizeSettings({ sandboxDefaultNetwork: "all" }).sandboxDefaultNetwork).toBe("none");
+    expect(normalizeSettings({ sandboxDefaultNetwork: true }).sandboxDefaultNetwork).toBe("none");
+    expect(normalizeSettings({ sandboxDefaultNetwork: "none" }).sandboxDefaultNetwork).toBe("none");
+    expect(normalizeSettings({ sandboxDefaultNetwork: "cdn" }).sandboxDefaultNetwork).toBe("cdn");
+  });
+
   it("exposes declarative 1.13.0 definitions, converts seconds to ms, and resets cleanly", async () => {
     const saved: Partial<FastVizSettings>[] = [];
     const host: SettingsHost = {

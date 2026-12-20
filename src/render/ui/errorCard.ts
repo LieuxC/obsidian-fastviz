@@ -29,8 +29,13 @@ export function renderErrorCard(parent: HTMLElement, error: FastVizError, source
 
   const line = error.detail?.line;
   const column = error.detail?.column;
-  if (line !== undefined || column !== undefined) {
-    card.createDiv({ cls: "fastviz-error-location", text: strings.location(line, column) });
+  const field = error.detail?.field;
+  if (line !== undefined || column !== undefined || field !== undefined) {
+    const loc = line !== undefined || column !== undefined ? strings.location(line, column) : "";
+    const text = field !== undefined && loc.length > 0
+      ? `${field} (${loc})`
+      : (field ?? loc);
+    card.createDiv({ cls: "fastviz-error-location", text });
   }
 
   if (error.detail?.hint) {

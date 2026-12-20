@@ -46,6 +46,8 @@ export interface UiStrings {
     readonly hint2dDefault: string;
     readonly hint3dDefault: string;
     readonly hintZoomEnabled: string;
+    fillBoundAmbiguousRef(field: string, value: number, curveExpr: string): string;
+    fillBoundAmbiguousConstant(field: string, value: number): string;
     readonly gizmoAria: string;
     gizmoAxisAria(label: string): string;
     readonly isoView: string;
@@ -98,6 +100,37 @@ export interface UiStrings {
   readonly commands: {
     readonly showDiagnostics: string;
     readonly insertVisualization: string;
+  };
+  readonly pipelineDiagnostics: {
+    bannerPrefix(issueCount: number): string;
+    readonly incompleteData: string;
+    cycleIssue(cycleIds: readonly string[], paths: readonly string[]): string;
+    timingIssue(
+      eventId: string,
+      dependencyId: string,
+      predecessorEnd: string,
+      successorStart: string,
+      overlapAmount: string,
+      unit: string,
+      path: string,
+    ): string;
+  };
+  readonly savePreview: {
+    readonly title: string;
+    readonly subtitleL1: string;
+    readonly subtitleComplex: string;
+    readonly impactComments: string;
+    readonly impactFormatting: string;
+    readonly impactFields: string;
+    readonly originalLabel: string;
+    readonly candidateLabel: string;
+    readonly confirmBtn: string;
+    readonly cancelBtn: string;
+    readonly copyBtn: string;
+    readonly copiedNotice: string;
+    readonly copyFailedNotice: string;
+    readonly noPreviewNotice: string;
+    readonly semanticInvalidNotice: string;
   };
 }
 
@@ -171,6 +204,10 @@ const ZH_STRINGS: UiStrings = {
     hint2dDefault: "悬停查看坐标 · 拖拽平移 · 点击后滚轮缩放",
     hint3dDefault: "拖拽旋转 · 点击轴标切换视角",
     hintZoomEnabled: "滚轮缩放已启用 · 双击重置",
+    fillBoundAmbiguousRef: (field, value, curveExpr) =>
+      `提示：${field}: ${value} 按旧语义引用第 ${value} 条曲线（${curveExpr}）；若需常量请写 "${value}"`,
+    fillBoundAmbiguousConstant: (field, value) =>
+      `提示：${field}: ${value} 当前按常量 ${value}（零轴）处理；建议写 "${value}" 以消除歧义`,
     gizmoAria: "3D 坐标轴方向指示器（点击轴端点对齐视角）",
     gizmoAxisAria: (label) => `对齐 ${label} 轴视角`,
     isoView: "等轴测视角",
@@ -228,6 +265,30 @@ const ZH_STRINGS: UiStrings = {
   commands: {
     showDiagnostics: "显示诊断信息",
     insertVisualization: "插入可视化模板…",
+  },
+  pipelineDiagnostics: {
+    bannerPrefix: (count) => `⚠ 调度存在 ${count} 项冲突（保留原始教学数据）：`,
+    incompleteData: "⚠ 流水线调度数据不完备，未判定为有效调度。",
+    cycleIssue: (cycleIds, paths) => `依赖闭环 ${cycleIds.join(" -> ")}（${paths.join("、")}）`,
+    timingIssue: (eventId, depId, predEnd, succStart, overlap, unit, path) =>
+      `${eventId} 于 ${succStart} ${unit} 启动，早于前置 ${depId} 结束 ${predEnd} ${unit}（冲突 ${overlap} ${unit}，${path}）`,
+  },
+  savePreview: {
+    title: "确认代码块转换与保存",
+    subtitleL1: "原代码块使用简写语法，写回视图需要转换为标准 YAML 格式。",
+    subtitleComplex: "原代码块包含注释、锚点、多行标量或复杂结构，无法安全局部编辑。",
+    impactComments: "注释变化：以下原注释不会保留在候选配置中",
+    impactFormatting: "排版变化：空行、缩进或字段顺序将按标准 YAML 重新整理",
+    impactFields: "涉及字段",
+    originalLabel: "原代码块内容",
+    candidateLabel: "候选配置（可手动选择复制）",
+    confirmBtn: "确认写回",
+    cancelBtn: "取消",
+    copyBtn: "复制候选",
+    copiedNotice: "已复制候选配置到剪贴板",
+    copyFailedNotice: "自动复制失败，请在下方文本框中手动选择并复制",
+    noPreviewNotice: "当前环境无法打开转换预览弹窗，未自动写回。",
+    semanticInvalidNotice: "候选配置未通过语义复验，无法确认写回。",
   },
 };
 
@@ -301,6 +362,10 @@ const EN_STRINGS: UiStrings = {
     hint2dDefault: "Hover for coordinates · Drag to pan · Click then scroll to zoom",
     hint3dDefault: "Drag to orbit · Click axis labels to snap view",
     hintZoomEnabled: "Scroll zoom enabled · Double-click to reset",
+    fillBoundAmbiguousRef: (field, value, curveExpr) =>
+      `Note: ${field}: ${value} uses legacy curve #${value} (${curveExpr}); write "${value}" for a constant`,
+    fillBoundAmbiguousConstant: (field, value) =>
+      `Note: ${field}: ${value} is treated as constant ${value}; write "${value}" to be explicit`,
     gizmoAria: "3D orientation gizmo (click an axis to align view)",
     gizmoAxisAria: (label) => `Align view to ${label} axis`,
     isoView: "Isometric view",
@@ -358,6 +423,30 @@ const EN_STRINGS: UiStrings = {
   commands: {
     showDiagnostics: "Show diagnostics",
     insertVisualization: "Insert visualization template...",
+  },
+  pipelineDiagnostics: {
+    bannerPrefix: (count) => `⚠ Schedule has ${count} conflict(s) (original teaching data preserved): `,
+    incompleteData: "⚠ Pipeline schedule data is incomplete and cannot be marked valid.",
+    cycleIssue: (cycleIds, paths) => `Dependency cycle ${cycleIds.join(" -> ")} (${paths.join(", ")})`,
+    timingIssue: (eventId, depId, predEnd, succStart, overlap, unit, path) =>
+      `${eventId} starts at ${succStart} ${unit} before ${depId} ends at ${predEnd} ${unit} (early by ${overlap} ${unit}, ${path})`,
+  },
+  savePreview: {
+    title: "Confirm code block conversion & save",
+    subtitleL1: "This block uses shorthand syntax; saving converts it to YAML.",
+    subtitleComplex: "This block contains comments, anchors, multiline scalars, or complex YAML that cannot be patched in place.",
+    impactComments: "Comments: these comments will not be preserved in the candidate",
+    impactFormatting: "Formatting: blank lines, indentation, or key order will be reformatted as YAML",
+    impactFields: "Changed fields",
+    originalLabel: "Original block",
+    candidateLabel: "Candidate configuration (selectable)",
+    confirmBtn: "Confirm & Save",
+    cancelBtn: "Cancel",
+    copyBtn: "Copy candidate",
+    copiedNotice: "Copied candidate to clipboard",
+    copyFailedNotice: "Clipboard copy failed; select and copy the candidate text below",
+    noPreviewNotice: "Conversion preview unavailable; block was not saved automatically.",
+    semanticInvalidNotice: "Candidate failed semantic validation and cannot be confirmed.",
   },
 };
 

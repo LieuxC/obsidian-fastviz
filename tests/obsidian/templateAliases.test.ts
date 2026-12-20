@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import { createRealYamlHelpers } from "../../fixtures/s0/yamlHelper";
+import { FastVizError } from "../../src/core/errors";
 import { replacePlotBlock } from "../../src/core/config/replacePlot3DBlock";
+import { renderErrorCard } from "../../src/render/ui/errorCard";
 import {
   extractDirective,
   loadTemplateFromContext,
@@ -403,5 +406,77 @@ describe("unified template host, @directives, fv-* aliases, templateFrame & step
       expect(env.diagnostics.snapshot().listeners, tc.name).toBe(0);
       expect(env.diagnostics.snapshot().timers, tc.name).toBe(0);
     }
+  });
+
+  it("S2.1a: normalizes synonym aliases and reports conflicts between @directive and template field", async () => {
+    const { parseYaml } = await createRealYamlHelpers();
+
+    // Synonym aliases should normalize without error
+    const hashAlias = parseTemplateSource("@hash\ntemplate: hash-table\nsize: 4\nbuckets: [[1]]", parseYaml);
+    expect(hashAlias.templateId).toBe("ds");
+    expect(hashAlias.directive).toBe("hash");
+
+    const listAlias = parseTemplateSource("@list\ntemplate: linked-list\nvalues: [1, 2]", parseYaml);
+    expect(listAlias.templateId).toBe("ds");
+
+    const parentAlias = parseTemplateSource("@graph\ntemplate: ds\nedges: [[A, B, foo]]", parseYaml);
+    expect(parentAlias.templateId).toBe("ds");
+    expect(parentAlias.directive).toBe("graph");
+
+    const pipelineAlias = parseTemplateSource("@pipeline\ntemplate: pipeline-schedule\ndata: demo.json", parseYaml);
+    expect(pipelineAlias.templateId).toBe("pipeline-schedule");
+
+    // Different top-level templates must throw mentioning both sources
+    expect(() => parseTemplateSource("@graph\ntemplate: venn\nA: [1, 2]", parseYaml))
+      .toThrow(/@graph.*template:\s*venn/);
+
+    // Different ds subtypes must throw mentioning both sources
+    expect(() => parseTemplateSource("@graph\ntemplate: fsm\nstates: [q0]", parseYaml))
+      .toThrow(/@graph.*template:\s*fsm/);
+  });
+
+  it("S2.1b: maps template YAML errors after comments, blanks, @directive, and CRLF to exact original line", async () => {
+    const { parseYaml } = await createRealYamlHelpers();
+
+    const brokenGraphYaml = [
+      "",
+      "# leading comment",
+      "%% obsidian note",
+      "@graph",
+      "",
+      "edges: [",
+    ].join("\r\n");
+
+    let caught: FastVizError | null = null;
+    try {
+      parseTemplateSource(brokenGraphYaml, parseYaml, "ds");
+    } catch (e) {
+      caught = e as FastVizError;
+    }
+    expect(caught).toBeInstanceOf(FastVizError);
+    expect(caught?.code).toBe("CONFIG_INVALID");
+    expect(caught?.detail?.line).toBe(6);
+    expect(caught?.detail?.column).toBeUndefined();
+
+    const { host } = createMockDom();
+    renderErrorCard(host, caught!, brokenGraphYaml);
+    const mockHost = host as unknown as MockElement;
+    const loc = mockHost.findAll((el) => el.classList.contains("fastviz-error-location"))[0];
+    expect(loc?.textContent).toContain("6");
+    const pre = mockHost.findAll((el) => el.tagName === "pre")[0];
+    expect(pre?.textContent).toBe(brokenGraphYaml);
+
+    // Valid shorthand preceded by comments and CRLF still parses cleanly
+    const validAfterComments = [
+      "# header",
+      "",
+      "@graph",
+      "A -> B: foo",
+      "B -> C: bar",
+    ].join("\r\n");
+    const parsedValid = parseTemplateSource(validAfterComments, parseYaml, "ds");
+    expect(parsedValid.templateId).toBe("ds");
+    expect(parsedValid.directive).toBe("graph");
+    expect(parsedValid.parsedYaml).toBeNull();
   });
 });

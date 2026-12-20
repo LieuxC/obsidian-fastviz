@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { TemplateIO, TemplateLoadContext } from "../../src/templates/index";
+import { createRealYamlHelpers } from "../../fixtures/s0/yamlHelper";
+import { FastVizError } from "../../src/core/errors";
+import { parseTemplateSource, type TemplateIO, type TemplateLoadContext } from "../../src/templates/index";
 import {
   buildBitfieldRowSegments,
   computeOptimalStructLayout,
@@ -382,5 +384,130 @@ describe("fv-mem struct byte alignment, optimal reorder, and stack/heap pointers
     expect(staticLayer.querySelector("svg")).toBe(initialSvg);
     expect(slotEl!.querySelector("rect")?.getAttribute("data-highlighted")).toBe("true");
     instance.dispose();
+  });
+
+  it("S2.4: enforces safe integers for numbers, exact BigInt strings for 64-bit values, and rejects precision-lost/decimal inputs", async () => {
+    const { parseYaml } = await createRealYamlHelpers();
+
+    // Direct parseBigIntValue: 2^53-1 allowed; 2^53, -2^53, 1.5, NaN rejected
+    expect(parseBigIntValue(Number.MAX_SAFE_INTEGER, 64)).toBe(9007199254740991n);
+    expect(parseBigIntValue(Number.MIN_SAFE_INTEGER, 64)).toBe((-9007199254740991n) & ((1n << 64n) - 1n));
+    expect(parseBigIntValue(9007199254740992, 64)).toBeNull();
+    expect(parseBigIntValue(-9007199254740992, 64)).toBeNull();
+    expect(parseBigIntValue(1.5, 64)).toBeNull();
+    expect(parseBigIntValue(Number.NaN, 64)).toBeNull();
+    expect(parseBigIntValue("0xffffffffffffffff", 64)).toBe(18446744073709551615n);
+    expect(parseBigIntValue("0b1111_0000", 8)).toBe(0xf0n);
+
+    // 1. Real js-yaml: quoted 64-bit all-ones yields exact 18446744073709551615n across row layouts
+    const quotedSrc = [
+      "@bitfield",
+      "bits: 64",
+      "bitsPerRow: 32",
+      "value: \"0xffffffffffffffff\"",
+      "fields:",
+      "  - { name: hi, bits: 32 }",
+      "  - { name: lo, bits: 32 }",
+    ].join("\n");
+    const parsedQuoted = parseTemplateSource(quotedSrc, parseYaml, "mem");
+    const specQuoted = parseMemSpec(makeCtx({
+      rawSource: parsedQuoted.rawSource,
+      bodySource: parsedQuoted.bodySource,
+      directive: parsedQuoted.directive,
+      parsedYaml: parsedQuoted.parsedYaml,
+    })) as BitfieldSpec;
+    expect(specQuoted.initialValue).toBe(18446744073709551615n);
+    expect(specQuoted.initialValue.toString(10)).toBe("18446744073709551615");
+    expect(formatHex(specQuoted.initialValue, 64)).toBe("0xFFFFFFFFFFFFFFFF");
+    expect(toSignedTwosComplement(specQuoted.initialValue, 64)).toBe(-1n);
+
+    // Verify multi-row (bitsPerRow: 32 vs 16) maps all 64 bits to 1
+    const segs32 = buildBitfieldRowSegments(specQuoted);
+    const allBitIndices32 = segs32.flatMap((s) => s.bitIndices);
+    expect(allBitIndices32).toHaveLength(64);
+    expect(allBitIndices32.every((b) => getBit(specQuoted.initialValue, b) === 1)).toBe(true);
+    const segs16 = buildBitfieldRowSegments({ ...specQuoted, bitsPerRow: 16 });
+    const allBitIndices16 = segs16.flatMap((s) => s.bitIndices);
+    expect(allBitIndices16).toEqual(allBitIndices32);
+
+    // 2. Real js-yaml: unquoted 0xffffffffffffffff (parsed as unsafe float 2^64) MUST be rejected with field path & quote hint
+    const unquotedSrc = [
+      "@bitfield",
+      "bits: 64",
+      "value: 0xffffffffffffffff",
+      "fields:",
+      "  - { name: hi, bits: 32 }",
+      "  - { name: lo, bits: 32 }",
+    ].join("\n");
+    const parsedUnquoted = parseTemplateSource(unquotedSrc, parseYaml, "mem");
+    let unquotedErr: FastVizError | null = null;
+    try {
+      parseMemSpec(makeCtx({
+        rawSource: parsedUnquoted.rawSource,
+        bodySource: parsedUnquoted.bodySource,
+        directive: parsedUnquoted.directive,
+        parsedYaml: parsedUnquoted.parsedYaml,
+      }));
+    } catch (e) {
+      unquotedErr = e as FastVizError;
+    }
+    expect(unquotedErr).toBeInstanceOf(FastVizError);
+    expect(unquotedErr?.code).toBe("CONFIG_INVALID");
+    expect(unquotedErr?.detail?.field).toBe("value");
+    expect(unquotedErr?.message).toMatch(/引号|0xffffffffffffffff/);
+
+    // 3. Mock/direct parsedYaml: 2^53-1 passes; 2^53, 1.5, invalid string, null fail at field "value"
+    const baseFields = [{ name: "all", bits: 64 }];
+    const okMaxSafe = parseMemSpec(makeCtx({
+      directive: "bitfield",
+      parsedYaml: { bits: 64, fields: baseFields, value: Number.MAX_SAFE_INTEGER },
+    })) as BitfieldSpec;
+    expect(okMaxSafe.initialValue).toBe(9007199254740991n);
+
+    for (const badVal of [9007199254740992, 1.5, "1.5", "0x", "invalid", "", null]) {
+      let err: FastVizError | null = null;
+      try {
+        parseMemSpec(makeCtx({
+          directive: "bitfield",
+          parsedYaml: { bits: 64, fields: baseFields, value: badVal },
+        }));
+      } catch (e) {
+        err = e as FastVizError;
+      }
+      expect(err, `value=${String(badVal)}`).toBeInstanceOf(FastVizError);
+      expect(err?.detail?.field, `value=${String(badVal)}`).toBe("value");
+    }
+
+    // 4. Highest bit, -1, and 0 map consistently to two's complement & mask rules
+    const hiBit = parseMemSpec(makeCtx({
+      directive: "bitfield",
+      parsedYaml: { bits: 64, fields: baseFields, value: "0x8000_0000_0000_0000" },
+    })) as BitfieldSpec;
+    expect(getBit(hiBit.initialValue, 63)).toBe(1);
+    expect(toSignedTwosComplement(hiBit.initialValue, 64)).toBe(-(1n << 63n));
+
+    const negOneNum = parseMemSpec(makeCtx({
+      directive: "bitfield",
+      parsedYaml: { bits: 64, fields: baseFields, value: -1 },
+    })) as BitfieldSpec;
+    const negOneStr = parseMemSpec(makeCtx({
+      directive: "bitfield",
+      parsedYaml: { bits: 64, fields: baseFields, value: "-1" },
+    })) as BitfieldSpec;
+    expect(negOneNum.initialValue).toBe(18446744073709551615n);
+    expect(negOneStr.initialValue).toBe(18446744073709551615n);
+
+    const zeroSpec = parseMemSpec(makeCtx({
+      directive: "bitfield",
+      parsedYaml: { bits: 64, fields: baseFields, value: "0" },
+    })) as BitfieldSpec;
+    expect(zeroSpec.initialValue).toBe(0n);
+
+    // 5. IEEE 754 floatValue path stays completely separate and accepts 1.5
+    const fp32 = parseMemSpec(makeCtx({
+      directive: "bitfield",
+      parsedYaml: { preset: "ieee754-fp32", floatValue: 1.5 },
+    })) as BitfieldSpec;
+    expect(decodeIeee754("fp32", fp32.initialValue).numericValue).toBeCloseTo(1.5, 6);
   });
 });

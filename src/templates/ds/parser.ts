@@ -1,3 +1,4 @@
+import { isYamlMappingKeyLine } from "../../core/config/detect";
 import { FastVizError } from "../../core/errors";
 import { PLOT_STYLES, type PlotStyle } from "../../core/types";
 import type { TemplateLoadContext } from "../index";
@@ -318,6 +319,165 @@ function parseHashEntry(raw: unknown): HashEntrySpec {
   return { key: text };
 }
 
+export type GraphBodyKind = "shorthand" | "yaml" | "mixed" | "unknown";
+
+const GRAPH_INLINE_META_RE = /^(input|title|layout|directed)\s*:\s*(.*)$/i;
+const GRAPH_BLOCK_SCALAR_END_RE = /:\s*[|>][+-]?\d*\s*(?:#.*)?$/;
+const GRAPH_FSM_START_RE = /^->\s*[^:\n]+$/;
+const GRAPH_FSM_ACCEPT_RE = /^\(\([^()]+\)\)$/;
+const GRAPH_DIRECTED_EDGE_RE = /^([^:\n]+?)\s*->\s*([^:\n]+?)(?:\s*:\s*(.*))?$/;
+const GRAPH_UNDIRECTED_EDGE_RE = /^([^:\n]+?)\s*--\s*([^:\n]+?)(?:\s*:\s*(.*))?$/;
+
+function countLeadingIndent(line: string): number {
+  let n = 0;
+  while (n < line.length && (line[n] === " " || line[n] === "\t")) {
+    n += line[n] === "\t" ? 2 : 1;
+  }
+  return n;
+}
+
+function isGraphOrFsmEdgeOrStateLine(trimmed: string): boolean {
+  if (trimmed.startsWith("- ") || trimmed.startsWith("[") || trimmed.startsWith("{")) {
+    return false;
+  }
+  if (/<->|<=>|⇄/.test(trimmed)) return false;
+  if (GRAPH_FSM_START_RE.test(trimmed)) return true;
+  if (GRAPH_FSM_ACCEPT_RE.test(trimmed)) return true;
+
+  const dirArrows = trimmed.match(/->/g);
+  if (dirArrows !== null && dirArrows.length === 1 && GRAPH_DIRECTED_EDGE_RE.test(trimmed)) {
+    const m = GRAPH_DIRECTED_EDGE_RE.exec(trimmed);
+    if (m !== null && m[1] !== undefined && m[2] !== undefined) {
+      const from = m[1].trim();
+      const to = m[2].trim();
+      if (from.length > 0 && to.length > 0 && !from.startsWith("- ")) {
+        return true;
+      }
+    }
+  }
+
+  const undirArrows = trimmed.match(/--/g);
+  if (undirArrows !== null && undirArrows.length === 1 && GRAPH_UNDIRECTED_EDGE_RE.test(trimmed)) {
+    const m = GRAPH_UNDIRECTED_EDGE_RE.exec(trimmed);
+    if (m !== null && m[1] !== undefined && m[2] !== undefined) {
+      const from = m[1].trim();
+      const to = m[2].trim();
+      if (from.length > 0 && to.length > 0 && !from.startsWith("- ")) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+function isIsolatedGraphNodeLine(trimmed: string): boolean {
+  if (trimmed.length === 0) return false;
+  if (trimmed.startsWith("- ") || trimmed.startsWith("[") || trimmed.startsWith("]")
+    || trimmed.startsWith("{") || trimmed.startsWith("}")) {
+    return false;
+  }
+  if (trimmed.includes(":")) return false;
+  return true;
+}
+
+/**
+ * Classifies a graph/FSM body before YAML parsing so labeled shorthand lines like
+ * `A -> B: foo` are routed to `parseGraphOrFsmText` instead of being misread as YAML maps,
+ * while explicit YAML blocks (e.g. `edges: [...]`) stay on the YAML path and mixed inputs
+ * are rejected explicitly.
+ */
+export function classifyGraphOrFsmBody(body: string): GraphBodyKind {
+  const rawLines = body.replace(/\r\n?/g, "\n").split("\n");
+  let edgeOrFsmCount = 0;
+  let inlineMetaCount = 0;
+  let strictYamlKeyCount = 0;
+  let yamlStructureCount = 0;
+  let unknownLineCount = 0;
+
+  let blockScalarIndent: number | null = null;
+  let activeYamlKeyIndent: number | null = null;
+
+  for (const rawLine of rawLines) {
+    const trimmed = rawLine.trim();
+    if (trimmed.length === 0) continue;
+
+    const indent = countLeadingIndent(rawLine);
+
+    if (blockScalarIndent !== null) {
+      if (indent > blockScalarIndent) {
+        yamlStructureCount += 1;
+        continue;
+      }
+      blockScalarIndent = null;
+    }
+
+    if (trimmed.startsWith("#") || trimmed.startsWith("//") || trimmed.startsWith("%%")) {
+      continue;
+    }
+
+    if (activeYamlKeyIndent !== null && indent > activeYamlKeyIndent) {
+      yamlStructureCount += 1;
+      continue;
+    }
+
+    if (trimmed.startsWith("- ") || trimmed === "-" || trimmed.startsWith("]") || trimmed.startsWith("}")) {
+      yamlStructureCount += 1;
+      continue;
+    }
+
+    if (isGraphOrFsmEdgeOrStateLine(trimmed)) {
+      edgeOrFsmCount += 1;
+      activeYamlKeyIndent = null;
+      continue;
+    }
+
+    const metaMatch = GRAPH_INLINE_META_RE.exec(trimmed);
+    if (metaMatch !== null && metaMatch[2] !== undefined) {
+      if (GRAPH_BLOCK_SCALAR_END_RE.test(trimmed)) {
+        blockScalarIndent = indent;
+        strictYamlKeyCount += 1;
+        activeYamlKeyIndent = indent;
+      } else if (metaMatch[2].trim().length === 0) {
+        strictYamlKeyCount += 1;
+        activeYamlKeyIndent = indent;
+      } else {
+        inlineMetaCount += 1;
+        activeYamlKeyIndent = indent;
+      }
+      continue;
+    }
+
+    if (isYamlMappingKeyLine(rawLine)) {
+      strictYamlKeyCount += 1;
+      activeYamlKeyIndent = indent;
+      if (GRAPH_BLOCK_SCALAR_END_RE.test(trimmed)) {
+        blockScalarIndent = indent;
+      }
+      continue;
+    }
+
+    if (isIsolatedGraphNodeLine(trimmed)) {
+      activeYamlKeyIndent = null;
+      continue;
+    }
+
+    unknownLineCount += 1;
+    activeYamlKeyIndent = null;
+  }
+
+  if (edgeOrFsmCount > 0 && (strictYamlKeyCount > 0 || yamlStructureCount > 0)) {
+    return "mixed";
+  }
+  if (edgeOrFsmCount > 0 && strictYamlKeyCount === 0 && yamlStructureCount === 0 && unknownLineCount === 0) {
+    return "shorthand";
+  }
+  if (strictYamlKeyCount > 0 || (inlineMetaCount > 0 && edgeOrFsmCount === 0) || yamlStructureCount > 0) {
+    return "yaml";
+  }
+  return "unknown";
+}
+
 function parseGraphOrFsmText(
   body: string,
   isFsm: boolean,
@@ -569,6 +729,13 @@ export function parseDsSpec(ctx: TemplateLoadContext): DsSpec {
   const yaml = ctx.parsedYaml;
 
   if (yaml !== null) {
+    const edgeLikeYamlKeys = Object.keys(yaml).filter((k) => /->|--/.test(k));
+    if (edgeLikeYamlKeys.length > 0) {
+      throw new FastVizError(
+        "CONFIG_INVALID",
+        `检测到 YAML 字段与图边简写混写（${edgeLikeYamlKeys[0]}）。请统一改用纯简写（如 \`A -> B: foo\`）或完整 YAML（如 \`edges: [[A, B, foo]]\`）。`,
+      );
+    }
     const explicitType = normalizeDsType(asOptionalString(yaml.type ?? yaml.kind));
     const type: DsType = explicitType ?? directiveType ?? detectTypeFromYaml(yaml);
     const title = asOptionalString(yaml.title) ?? null;
@@ -689,16 +856,47 @@ export function parseDsSpec(ctx: TemplateLoadContext): DsSpec {
     }
 
     if (type === "hash-table") {
+      const MAX_HASH_BUCKETS = 32;
+      const MIN_HASH_BUCKETS = 2;
       const mode: "chaining" | "probing" = asOptionalString(yaml.mode)?.toLowerCase() === "probing"
         ? "probing"
         : "chaining";
-      let size = typeof yaml.size === "number" && Number.isFinite(yaml.size)
-        ? Math.max(2, Math.min(32, Math.trunc(yaml.size)))
-        : 0;
+
+      let explicitSize: number | null = null;
+      if (yaml.size !== undefined) {
+        if (typeof yaml.size !== "number" || !Number.isSafeInteger(yaml.size)) {
+          throw new FastVizError("CONFIG_INVALID", "哈希表 size 必须是安全整数。", { field: "size" });
+        }
+        if (yaml.size < MIN_HASH_BUCKETS || yaml.size > MAX_HASH_BUCKETS) {
+          throw new FastVizError(
+            "CONFIG_LIMIT",
+            `哈希表 size 必须在 ${MIN_HASH_BUCKETS} 到 ${MAX_HASH_BUCKETS} 之间（收到 ${yaml.size}）。`,
+            { field: "size" },
+          );
+        }
+        explicitSize = yaml.size;
+      }
+
+      let size: number;
       const buckets: HashEntrySpec[][] = [];
 
       if (isUnknownArray(yaml.buckets)) {
-        size = Math.max(size, yaml.buckets.length);
+        const arrLen = yaml.buckets.length;
+        if (arrLen > MAX_HASH_BUCKETS) {
+          throw new FastVizError(
+            "CONFIG_LIMIT",
+            `哈希表 buckets 长度（${arrLen}）超过最大桶上限 ${MAX_HASH_BUCKETS}。`,
+            { field: "buckets" },
+          );
+        }
+        if (explicitSize !== null && arrLen > explicitSize) {
+          throw new FastVizError(
+            "CONFIG_INVALID",
+            `哈希表 buckets 长度（${arrLen}）超出显式指定的 size（${explicitSize}）。`,
+            { field: "buckets" },
+          );
+        }
+        size = explicitSize ?? arrLen;
         for (let i = 0; i < size; i += 1) {
           const rawBucket = yaml.buckets[i];
           if (Array.isArray(rawBucket)) {
@@ -710,23 +908,66 @@ export function parseDsSpec(ctx: TemplateLoadContext): DsSpec {
           }
         }
       } else if (isPlainRecord(yaml.buckets)) {
-        const numericKeys = Object.keys(yaml.buckets)
-          .map((k) => Number(k))
-          .filter((n) => Number.isFinite(n));
-        size = Math.max(size, numericKeys.length > 0 ? Math.max(...numericKeys) + 1 : 5);
+        const validatedEntries: Array<{ idx: number; rawValue: unknown }> = [];
+        const seenKeys = new Map<number, string>();
+        let maxKey = -1;
+
+        for (const [rawKey, rawValue] of Object.entries(yaml.buckets)) {
+          const trimmedKey = rawKey.trim();
+          if (!/^\d+$/.test(trimmedKey)) {
+            throw new FastVizError(
+              "CONFIG_INVALID",
+              `哈希桶键 “${rawKey}” 非法：必须是非负整数字面量（不允许负数、小数或非数字键）。`,
+              { field: `buckets[${rawKey}]` },
+            );
+          }
+          const idx = Number(trimmedKey);
+          if (!Number.isSafeInteger(idx) || idx < 0) {
+            throw new FastVizError(
+              "CONFIG_INVALID",
+              `哈希桶键 “${rawKey}” 超出安全整数范围。`,
+              { field: `buckets[${rawKey}]` },
+            );
+          }
+          const prevKey = seenKeys.get(idx);
+          if (prevKey !== undefined) {
+            throw new FastVizError(
+              "CONFIG_INVALID",
+              `哈希桶键冲突：规范化后桶索引 ${idx} 重复（“${prevKey}” 与 “${rawKey}”）。`,
+              { field: `buckets[${rawKey}]` },
+            );
+          }
+          if (explicitSize !== null && idx >= explicitSize) {
+            throw new FastVizError(
+              "CONFIG_INVALID",
+              `哈希桶键 ${idx} 超出显式指定的 size（${explicitSize}，合法范围 0..${explicitSize - 1}）。`,
+              { field: `buckets[${rawKey}]` },
+            );
+          }
+          if (idx >= MAX_HASH_BUCKETS) {
+            throw new FastVizError(
+              "CONFIG_LIMIT",
+              `哈希桶键 ${idx} 超出最大桶上限 ${MAX_HASH_BUCKETS}（合法范围 0..${MAX_HASH_BUCKETS - 1}）。`,
+              { field: `buckets[${rawKey}]` },
+            );
+          }
+          seenKeys.set(idx, rawKey);
+          if (idx > maxKey) maxKey = idx;
+          validatedEntries.push({ idx, rawValue });
+        }
+
+        size = explicitSize ?? (validatedEntries.length > 0 ? maxKey + 1 : 5);
         for (let i = 0; i < size; i += 1) buckets.push([]);
-        for (const [k, v] of Object.entries(yaml.buckets)) {
-          const idx = Math.trunc(Number(k));
-          if (!Number.isFinite(idx) || idx < 0 || idx >= size) continue;
-          if (Array.isArray(v)) {
-            buckets[idx] = v.map(parseHashEntry);
-          } else if (v !== null && v !== undefined) {
-            buckets[idx] = [parseHashEntry(v)];
+        for (const { idx, rawValue } of validatedEntries) {
+          if (Array.isArray(rawValue)) {
+            buckets[idx] = rawValue.map(parseHashEntry);
+          } else if (rawValue !== null && rawValue !== undefined) {
+            buckets[idx] = [parseHashEntry(rawValue)];
           }
         }
       } else if (Array.isArray(yaml.entries) || Array.isArray(yaml.items)) {
         const rawEntries = (Array.isArray(yaml.entries) ? yaml.entries : yaml.items) as unknown[];
-        size = size > 0 ? size : Math.max(5, Math.min(13, rawEntries.length + 2));
+        size = explicitSize ?? Math.max(5, Math.min(13, rawEntries.length + 2));
         for (let i = 0; i < size; i += 1) buckets.push([]);
         for (const rawEntry of rawEntries) {
           const entry = parseHashEntry(rawEntry);

@@ -7,7 +7,7 @@
 [![Desktop & Mobile](https://img.shields.io/badge/platform-Desktop%20%26%20Mobile-10b981)](#30-秒快速上手)
 [![License: MIT](https://img.shields.io/badge/license-MIT-475569)](LICENSE)
 
-在 Obsidian 桌面端与移动端笔记里直接构建交互式 2D/3D 数学绘图、维恩/欧拉图、树与高级数据结构、有限状态机、底层位域与内存对齐、矩阵与 2D 线性变换、隔离 HTML 微实验沙箱和流水线调度图。面向长文档与移动端深度优化：**默认静态渲染、WebGL 上下文池按需激活、零 `eval` 字节码引擎、一键复制 PNG、原生支持 PDF 导出**。
+在 Obsidian 桌面端与移动端笔记里直接构建交互式 2D/3D 数学绘图、维恩/欧拉图、树与高级数据结构、有限状态机、底层位域与内存对齐、矩阵与 2D 线性变换、隔离 HTML 微实验沙箱和流水线调度图。面向长文档与移动端深度优化：**默认静态渲染、WebGL 上下文池按需激活、零 `eval` 表达式求值引擎、一键复制 PNG、原生支持 PDF 导出**。
 
 ![FastViz 功能全景预览](docs/assets/preview-hero-overview.png)
 
@@ -38,7 +38,7 @@
 
 - **默认静态与有界 WebGL 池**：3D 图表初始以轻量 Canvas 2D 呈现，仅在交互或按需激活时从有界上下文池租借 Three.js WebGL；滚出视口或空闲超时后自动截帧并归还 GPU 上下文。
 - **全面桌面端与移动端手势（`isDesktopOnly: false`）**：全图表与模板统一平移缩放、双指捏合缩放、iOS/Android 防误触滚动护栏（轻点激活交互，点击外部即恢复笔记竖向滚动）、3D 静态预览零延迟拖拽旋转，以及移动端 WebGL/DPR 内存保护。
-- **零 `eval` 字节码数学 VM 与 Worker 采样**：所有公式均经自研词法器、Pratt 语法分析器、AST 安全校验器编译为栈式字节码求值，并配合后台 Web Worker 采样保持界面流畅。
+- **零 `eval` 表达式编译与 3D Worker 采样**：所有公式均经自研词法器、Pratt 语法分析器、AST 安全校验器、常量折叠与闭包求值器执行（零 `eval` / `new Function`），`plot3d` 曲面与三维图元支持后台 Web Worker 采样以保持界面流畅。
 - **一键复制 PNG、Vault 导出与干净 PDF 打印**：所有图表与模板顶栏均内置 **「复制」**（直接写入剪贴板 PNG）、**「导出」**（高清保存至 Vault 附件目录）、5 套实时 **「外观 ▾」** 配色切换及无工具栏干扰的 `@media print` 打印样式。
 
 ---
@@ -57,7 +57,7 @@
 ```plot
 sin(x)
 0.5 * cos(2 * x)
-if(x, sin(x) / x, 1)
+sinc(x)
 ```
 ````
 
@@ -145,12 +145,12 @@ height: 340
 | `polar` | `string \| object \| Array` | 极坐标曲线 `r = f(theta)`（亦可用 `t`），对象支持 `r`、`theta: [min, max]` 及曲线样式。 |
 | `polarGrid` | `boolean` | 开启极坐标同心圆与射线背景网格（默认 `false`）。 |
 | `implicit` | `string \| object \| Array` | 2D 隐式曲线 `F(x, y) = c`（或 `{ expr, iso?, resolution?, color?, dashed?, width?, opacity?, label? }`）。 |
-| `fill` | `object \| object[]` | 区间阴影填充 `{ y1, y2?, domain?: [a, b], where?: "all" \| "y1>=y2" \| "y1<=y2", color?, opacity? }`。 |
+| `fill` | `object \| object[]` | 区间阴影填充 `{ y1, y2?, domain?: [a, b], where?: "all" \| "y1>=y2" \| "y1<=y2", color?, opacity? }`。显式引用第 `i` 条 `y` 函数请写 `{ curve: 0 }`（仅计显式 `y` 函数，不含参数/极坐标/隐式曲线）；常量边界请写引号字符串（如 `y2: "0"`）；旧版裸整数保留原语义并给出非阻断提示。 |
 | `riemann` | `object` | 黎曼和 `{ expr, domain: [a, b], n: number \| paramName, method?: "left" \| "right" \| "midpoint" \| "trapezoid", color?, opacity? }`。 |
 | `vectorField` | `object` | 2D 向量场 `{ dx, dy, density?, scale?, color?, colorByMagnitude?, streamlines?, seeds?: [[x, y], ...] }`。 |
 | `vectors` / `points` | `object \| object[]` | 最多 32 个向量箭头 `{ x, y, dx, dy, color?, width?, dashed?, label? }` 与 32 个标记点 `{ x, y, color?, size?, label? }`。 |
 | `x` / `yRange` | `[min, max]` | 坐标范围，支持 `"-2*pi"` 等常量表达式。 |
-| `params` / `presets` | `object / Array` | 最多 6 个参数滑块（`[min, max, value]` 或 `{ min, max, value, step }`）与 12 个快捷预设。 |
+| `params`（`params.presets`） | `object` | 最多 6 个参数滑块（`[min, max, value]` 或 `{ min, max, value, step }`），快捷预设嵌套在 `params.presets` 下（最多 12 个）。 |
 | `readout` | `object[]` | 最多 8 个实时标量读数 `{ label, expr, precision? }`。 |
 | `style` / `height` / `title` | `string / number` | 5 套配色（`fresh`, `ocean`, `sunset`, `academic`, `monochrome`）、高度（`200`–`1200`）与标题。 |
 
@@ -199,9 +199,9 @@ height: 400
 | `style` / `colormap` | `string` | 配色：`fresh \| ocean \| sunset \| academic \| monochrome`；色带：`fresh \| ocean \| sunset \| viridis \| coolwarm \| plasma \| ink`。 |
 | `finish` | `string` | 表面质感：`standard \| glass \| jelly \| clay \| editorial \| holo`。 |
 | `contours` / `floorProjection` / `wireframe` | `boolean` | 曲面等高线、底面等高线投影与线框叠加开关。 |
-| `resolution` / `opacity` | `number` | 网格采样分辨率（`16`–`120`）与全局透明度（`0.1`–`1`）。 |
+| `resolution` / `opacity` | `number` | 全局 3D 网格分辨率（`10`–`200`，默认 `80`；单个显式/参数面 `2`–`200`，3D 隐式面 `8`–`48`）与表面透明度（`0.05`–`1`）。 |
 | `view` | `object` | 初始相机视角 `{ yaw, pitch, distance }`（点击顶栏「保存」可自动写回）。 |
-| `params` / `presets` / `readout` | `object / Array` | 交互参数滑块、预设按钮与标量读数栏。 |
+| `params`（`params.presets`） / `readout` | `object / Array` | 最多 6 个交互参数滑块、嵌套于 `params.presets` 的最多 12 个预设按钮与标量读数栏。 |
 
 </details>
 
@@ -365,7 +365,7 @@ struct Packet {
 
 | 模式 | 核心 YAML 字段 |
 | --- | --- |
-| `@bitfield` | `preset`、`bits`、`bitsPerRow`、`bitOrder: "msb" \| "lsb"`、`fields: [{ name, bits, color?, description? }]`、`value`（十六进制/整数/二进制）、`floatValue`、`ieee754: "fp32" \| "fp16" \| "bf16"`、`interactive: boolean`。 |
+| `@bitfield` | `preset`、`bits`、`bitsPerRow`、`bitOrder: "msb" \| "lsb"`、`fields: [{ name, bits, color?, description? }]`、`value`（安全整数或带引号的十六进制/十进制/二进制字符串；超过 `±(2^53 - 1)` 的 64 位值须加引号，如 `value: "0xffffffffffffffff"`）、`floatValue`、`ieee754: "fp32" \| "fp16" \| "bf16"`、`interactive: boolean`。 |
 | `@struct` | `struct` / `fields: [{ name, type, size?, align?, color?, note? }]`、`arch: "x64" \| "x86"`、`pack: "auto" \| 1 \| 2 \| 4 \| 8`、`bytesPerRow`、`compareOptimal: boolean`。 |
 | `@memory` | `regions: [{ id, title, kind: "stack" \| "heap" \| "static" \| "code", slots: [{ id, label, value, address?, tag?, ref?, color? }] }]`、`pointers: [{ from, to, label?, color? }]`。 |
 
@@ -411,8 +411,8 @@ height: 340
 
 ![隔离 HTML 沙箱黑洞吸积盘预览](docs/assets/preview-sandbox-html.png)
 
-- **内联编写或引用 Vault 文件**：以 `<` 开头即可直接内联 HTML/Canvas/WebGL 代码，或通过 `src:` 引用 Vault 内 `.html` 文件，享受 300 ms 防抖热重载。
-- **严格 Iframe 与 CSP 隔离**：强制运行于 `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer">`（绝不开启 `allow-same-origin`），默认 `network: none` 断网策略，按需允许 `cdn` 白名单。
+- **内联编写或引用 Vault 文件**：以 `<` 开头即可直接内联 HTML/Canvas/WebGL 代码，或通过 `src:` 引用 Vault 内自行创建的 `.html` 文件（示例中的 `demos/wave-lab.html` 需由用户在库内自行准备），享受 300 ms 防抖热重载。
+- **严格 Iframe 与 CSP 隔离**：强制运行于 `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer">`（绝不开启 `allow-same-origin`）。全新安装默认 `network: none`（完全离线）；老用户已保存的合法设置（`none` 或 `cdn`）在升级后保持不变；内联 HTML 继承默认设置，文件型代码块可用 `network: none` 或 `network: cdn` 按块覆盖。
 - **宿主滑块与深浅主题联动**：通过 YAML `params` 自动生成原生滑块/布尔开关与预设按钮，传入 JSON `props`，并通过注入的 `window.fastviz` SDK 实时响应深浅主题切换。
 
 ````markdown
@@ -423,8 +423,8 @@ height: 360
 network: none
 ui: true
 params:
-  freq: [1, 8, 3, 0.5]
-  damping: true
+  freq: {min: 1, max: 8, value: 3, step: 0.5}
+  damping: {type: boolean, value: true}
 ```
 ````
 
@@ -433,11 +433,11 @@ params:
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| *(内联 HTML)* | HTML 字符串 | 以 `<` 开头的代码块将直接作为隔离沙箱页面渲染。 |
-| `src` | `string` | Vault 相对路径 `.html` 文件（编辑保存后 300 ms 防抖自动热更新）。 |
+| *(内联 HTML)* | HTML 字符串 | 以 `<` 开头的代码块将直接作为隔离沙箱页面渲染（继承插件默认网络设置 `sandboxDefaultNetwork`）。 |
+| `src` | `string` | Vault 相对路径 `.html` 文件（文件须存在于当前 Vault；编辑保存后 300 ms 防抖自动热更新）。 |
 | `height` | `number` | 固定 iframe 高度（`120`–`2400` px），或在页面内调用 `window.fastviz.setHeight(px)` 动态调整。 |
-| `network` | `"none" \| "cdn"` | CSP 网络策略（`none` 禁止全部外链请求；`cdn` 允许常用前端 CDN 白名单）。 |
-| `params` / `presets` | `object` | 宿主数值滑块（`[min, max, value, step?]`）与布尔开关（`true`/`false`），经由 `window.fastviz.onParams(cb)` 下发。 |
+| `network` | `"none" \| "cdn"` | 单块 CSP 网络覆盖策略（`none` 禁止全部外链请求；`cdn` 允许常用前端 CDN 白名单）。新装默认 `none`，已有合法偏好保留，非法值直接报错。 |
+| `params` / `presets` | `object` | 宿主数值滑块（`[min, max, value]` 或 `{min, max, value?, step?}`）与布尔开关（`{type: boolean, value?: true\|false}`），经由 `window.fastviz.onParams(cb)` 下发。 |
 | `props` | `object` | 静态 JSON 数据载荷（≤ 64 KB），页面通过 `window.fastviz.props` 读取。 |
 | `style` / `ui` / `title` | `string / boolean` | 配色 CSS 变量、`ui: true` 内置轻量控件样式表与标题。 |
 
@@ -478,16 +478,20 @@ height: 540
 
 ## 数学表达式语法参考
 
-所有 `plot` 与 `plot3d` 公式均编译为安全栈式字节码执行，绝不使用 `eval` 或 `new Function`：
+所有 `plot` 与 `plot3d` 公式均经自研词法器、Pratt 解析器、AST 校验器、常量折叠与闭包求值器执行，绝不使用 `eval` 或 `new Function`（其中 `plot3d` 曲面与三维图元在支持环境下还可通过后台 Web Worker 采样）：
 
 | 分类 | 支持语法与内置函数 |
 | --- | --- |
-| **数学常量** | `pi`、`tau`（$2\pi$）、`e` |
-| **运算符** | `+`、`-`、`*`、`/`、`^`（右结合），支持隐式乘法（`2x`、`2pi`、`3(x + 1)`） |
+| **数学常量** | `pi`（兼容排版字符 `π`）、`tau`（$2\pi$）、`e` |
+| **运算符** | `+`、`-`（兼容排版负号 `−`）、`*`（兼容乘号 `×`）、`/`、`^`（右结合：`2^3^2 = 512`，`-2^2 = -4`）、比较运算符 `<`、`<=`、`>`、`>=`、`==`、`!=`（优先级低于算术，返回 `1` / `0`，非有限输入返回 `NaN`，禁止链式比较），支持隐式乘法（`2x`、`2pi`、`2π`、`3(x + 1)` 及已声明变量/参数接括号如 `x(x + 1)`） |
 | **三角与双曲** | `sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`atan2`、`sinh`、`cosh`、`tanh` |
 | **指数与根式** | `exp`、`ln`、`log`、`log10`、`log2`、`sqrt`、`cbrt`、`pow`、`hypot` |
-| **分段与限幅** | `if(cond, a, b)`、`select(cond, a, b)`、`step(x)`、`clamp(x, lo, hi)`、`lerp(a, b, t)` |
-| **取整与辅助** | `abs`、`sign`、`floor`、`ceil`、`round`、`trunc`、`fract`、`mod`、`min`、`max`、`sinc`、`deg`、`rad` |
+| **分段与限幅** | `if(cond, a, b)`、`select(cond, a, b)`（仅 `cond > 0` 取 `a`，否则取 `b`）、`step(x)`、`clamp(x, lo, hi)`、`lerp(a, b, t)` |
+| **取整与辅助** | `abs`、`sign`、`floor`、`ceil`、`round`、`trunc`、`fract`、`mod`、`min`、`max`、`sinc`（可去奇点 `sinc(0) = 1`，非零处为 `sin(x)/x`）、`deg`、`rad` |
+
+> **语法边界与反例说明**：
+> - `if(cond, a, b)` 按 `cond > 0` 判真，而非 `cond != 0`：反例 `if(x, sin(x)/x, 1)` 在所有 `x <= 0` 处均返回 `1`（如 `x = -2` 时为 `1`，而 `sinc(-2) ≈ 0.45465`）。展示 $\sin(x)/x$ 的可去奇点请使用 `sinc(x)`。
+> - 未注册的函数名（如拼错的 `sni(x)`）会报 `EXPR_UNKNOWN_FUNCTION`；顶层等号 `=` 仅用于隐式方程 `F(x, y) = c`，不支持任意赋值语句。
 
 ---
 

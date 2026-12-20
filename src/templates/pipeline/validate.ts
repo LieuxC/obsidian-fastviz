@@ -1,12 +1,27 @@
 import { FastVizError } from "../../core/errors";
-import type { NarrativeStep, PipelineData, PipelineEvent } from "./schema";
+import type {
+  NarrativeStep,
+  PipelineCycleDiagnostic,
+  PipelineData,
+  PipelineEvent,
+  PipelineScheduleDiagnostics,
+  PipelineScheduleIssue,
+  PipelineTimingViolation,
+} from "./schema";
 
 const MAX_JSON_BYTES = 5 * 1024 * 1024;
 const EVENT_ID = /^[\w.-]{1,64}$/;
 const COLOR = /^#[0-9a-fA-F]{6}$/;
 
 type ValidationFailure = { ok: false; path: string; message: string };
-type ValidationResult = { ok: true; data: PipelineData } | ValidationFailure;
+type ValidationResult =
+  | {
+    ok: true;
+    data: PipelineData;
+    scheduleValid: boolean;
+    diagnostics: PipelineScheduleDiagnostics;
+  }
+  | ValidationFailure;
 
 function isUnknownArray(value: unknown): value is readonly unknown[] {
   return Array.isArray(value);
@@ -175,6 +190,197 @@ function validateNarrative(value: unknown, path: string): ValidationFailure | Na
   return steps;
 }
 
+const TIMING_EPSILON_FACTOR = 64;
+
+function timingTolerance(startA: number, durationA: number, endA: number, startB: number): number {
+  const scale = Math.max(
+    1,
+    Math.abs(startA),
+    Math.abs(durationA),
+    Math.abs(endA),
+    Math.abs(startB),
+  );
+  return TIMING_EPSILON_FACTOR * Number.EPSILON * scale;
+}
+
+function formatDiagnosticNumber(value: number): string {
+  if (!Number.isFinite(value)) return String(value);
+  return Number(value.toPrecision(12)).toString();
+}
+
+export function diagnosePipelineSchedule(
+  events: readonly PipelineEvent[],
+  timeUnit: PipelineData["schedule"]["timeUnit"],
+): PipelineScheduleDiagnostics {
+  const n = events.length;
+  let complete = n > 0;
+  const indexById = new Map<string, number>();
+  for (let i = 0; i < n; i += 1) {
+    const ev = events[i];
+    if (
+      !Number.isFinite(ev.start)
+      || !Number.isFinite(ev.duration)
+      || !Number.isFinite(ev.start + ev.duration)
+      || ev.duration <= 0
+    ) {
+      complete = false;
+    }
+    if (indexById.has(ev.id)) {
+      complete = false;
+    } else {
+      indexById.set(ev.id, i);
+    }
+  }
+
+  // Build deduplicated dependency adjacency (predecessor -> successor) and in-degrees
+  const successors: number[][] = Array.from({ length: n }, () => []);
+  const predecessors: Array<Array<{ depIdx: number; depPos: number }>> = Array.from({ length: n }, () => []);
+  const inDegree = new Int32Array(n);
+
+  for (let i = 0; i < n; i += 1) {
+    const deps = events[i].dependsOn;
+    if (deps === undefined || deps.length === 0) continue;
+    const seenDeps = new Set<number>();
+    for (let depPos = 0; depPos < deps.length; depPos += 1) {
+      const depId = deps[depPos];
+      const depIdx = depId !== undefined ? indexById.get(depId) : undefined;
+      if (depIdx === undefined) {
+        complete = false;
+        continue;
+      }
+      if (seenDeps.has(depIdx)) continue;
+      seenDeps.add(depIdx);
+      successors[depIdx].push(i);
+      predecessors[i].push({ depIdx, depPos });
+      inDegree[i] += 1;
+    }
+  }
+
+  // Iterative Kahn topological sweep (index-based queue, O(V + E), no recursion)
+  const queue: number[] = [];
+  for (let i = 0; i < n; i += 1) {
+    if (inDegree[i] === 0) queue.push(i);
+  }
+
+  let processed = 0;
+  for (let head = 0; head < queue.length; head += 1) {
+    const u = queue[head];
+    processed += 1;
+    const nextList = successors[u];
+    for (let j = 0; j < nextList.length; j += 1) {
+      const v = nextList[j];
+      inDegree[v] -= 1;
+      if (inDegree[v] === 0) queue.push(v);
+    }
+  }
+
+  const cycles: PipelineCycleDiagnostic[] = [];
+  if (processed < n) {
+    const remaining = new Uint8Array(n);
+    let firstRemaining = -1;
+    for (let i = 0; i < n; i += 1) {
+      if (inDegree[i] > 0) {
+        remaining[i] = 1;
+        if (firstRemaining === -1) firstRemaining = i;
+      }
+    }
+
+    if (firstRemaining !== -1) {
+      // Every remaining node has at least one predecessor inside `remaining`.
+      // Walking backward strictly inside `remaining` guarantees finding an exact cycle
+      // and excluding any downstream successors that only depend on the cycle.
+      const visitedPos = new Map<number, number>();
+      const walkNodes: number[] = [];
+      const walkDepPos: number[] = [];
+      let curr = firstRemaining;
+
+      while (!visitedPos.has(curr)) {
+        visitedPos.set(curr, walkNodes.length);
+        walkNodes.push(curr);
+        const preds = predecessors[curr];
+        let nextPredIdx = -1;
+        let nextDepPos = 0;
+        for (let k = 0; k < preds.length; k += 1) {
+          if (remaining[preds[k].depIdx] === 1) {
+            nextPredIdx = preds[k].depIdx;
+            nextDepPos = preds[k].depPos;
+            break;
+          }
+        }
+        if (nextPredIdx === -1) break;
+        walkDepPos.push(nextDepPos);
+        curr = nextPredIdx;
+      }
+
+      const startIdx = visitedPos.get(curr);
+      if (startIdx !== undefined) {
+        const revNodes = walkNodes.slice(startIdx);
+        const revDepPositions = walkDepPos.slice(startIdx);
+        const cycleNodeIndices = [...revNodes].reverse();
+        const cycleIds = cycleNodeIndices.map((idx) => events[idx].id);
+        cycleIds.push(cycleIds[0]);
+
+        const paths: string[] = [];
+        for (let k = revNodes.length - 1; k >= 0; k -= 1) {
+          const evIdx = revNodes[k];
+          const depPos = revDepPositions[k];
+          paths.push(`schedule.events[${evIdx}].dependsOn[${depPos}]`);
+        }
+
+        cycles.push({
+          kind: "dependency-cycle",
+          cycleIds,
+          paths,
+          message: `检测到依赖闭环：${cycleIds.join(" -> ")}（字段：${paths.join("、")}）。`,
+        });
+      }
+    }
+  }
+
+  // Timing constraints: for every dependency edge pred -> succ, require pred.start + pred.duration <= succ.start + eps
+  const timingViolations: PipelineTimingViolation[] = [];
+  for (let i = 0; i < n; i += 1) {
+    const ev = events[i];
+    if (!Number.isFinite(ev.start)) continue;
+    const preds = predecessors[i];
+    for (let k = 0; k < preds.length; k += 1) {
+      const { depIdx, depPos } = preds[k];
+      const pred = events[depIdx];
+      const predEnd = pred.start + pred.duration;
+      if (!Number.isFinite(pred.start) || !Number.isFinite(pred.duration) || !Number.isFinite(predEnd)) {
+        continue;
+      }
+      const overlap = predEnd - ev.start;
+      const eps = timingTolerance(pred.start, pred.duration, predEnd, ev.start);
+      if (overlap > eps) {
+        const path = `schedule.events[${i}].dependsOn[${depPos}]`;
+        timingViolations.push({
+          kind: "timing-violation",
+          eventId: ev.id,
+          dependencyId: pred.id,
+          path,
+          timeUnit,
+          predecessorEnd: predEnd,
+          successorStart: ev.start,
+          overlapAmount: overlap,
+          message: `事件 “${ev.id}” 开始时间 ${formatDiagnosticNumber(ev.start)} ${timeUnit} 早于前置 “${pred.id}” 结束时间 ${formatDiagnosticNumber(predEnd)} ${timeUnit}（提前 ${formatDiagnosticNumber(overlap)} ${timeUnit}，字段：${path}）。`,
+        });
+      }
+    }
+  }
+
+  const issues: PipelineScheduleIssue[] = [...cycles, ...timingViolations];
+  const hasCycle = cycles.length > 0;
+  return {
+    scheduleValid: complete && issues.length === 0,
+    complete,
+    hasCycle,
+    cycles,
+    timingViolations,
+    issues,
+  };
+}
+
 export function validatePipelineData(input: unknown): ValidationResult {
   if (!isRecord(input)) return fail("", "流水线数据必须是对象。");
   const unknown = unknownKey(input, ["schemaVersion", "template", "title", "topology", "schedule", "narrative"], "");
@@ -285,25 +491,31 @@ export function validatePipelineData(input: unknown): ValidationResult {
     narrative = [...result].sort((left, right) => left.at - right.at);
   }
 
+  const diagnostics = diagnosePipelineSchedule(events, timeUnit);
+  const data: PipelineData = {
+    schemaVersion: 1,
+    template: "pipeline-schedule",
+    ...(title === undefined ? {} : { title }),
+    topology: {
+      stages,
+      devicesPerStage,
+      ...(layout === undefined ? {} : { layout }),
+      ...(stageLabels === undefined ? {} : { stageLabels }),
+    },
+    schedule: {
+      timeUnit,
+      events,
+      ...(kinds === undefined ? {} : { kinds }),
+    },
+    ...(narrative === undefined ? {} : { narrative }),
+    diagnostics,
+  };
+
   return {
     ok: true,
-    data: {
-      schemaVersion: 1,
-      template: "pipeline-schedule",
-      ...(title === undefined ? {} : { title }),
-      topology: {
-        stages,
-        devicesPerStage,
-        ...(layout === undefined ? {} : { layout }),
-        ...(stageLabels === undefined ? {} : { stageLabels }),
-      },
-      schedule: {
-        timeUnit,
-        events,
-        ...(kinds === undefined ? {} : { kinds }),
-      },
-      ...(narrative === undefined ? {} : { narrative }),
-    },
+    data,
+    scheduleValid: diagnostics.scheduleValid,
+    diagnostics,
   };
 }
 

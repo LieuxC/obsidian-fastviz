@@ -137,6 +137,17 @@ describe("sandbox srcdoc & SDK", () => {
 
     expect(csp).not.toContain('"');
     expect(csp).toContain("connect-src 'none'");
+    expect(csp).not.toContain("https://");
+    expect(csp).not.toContain("cdn.jsdelivr.net");
+    expect(csp).not.toContain("unpkg.com");
+
+    const cdnCsp = buildCsp("cdn");
+    expect(cdnCsp).toContain("https://cdn.jsdelivr.net");
+    expect(cdnCsp).toContain("connect-src https://cdn.jsdelivr.net");
+
+    const offlineSrcdoc = buildSrcdoc("<body>offline</body>", { network: "none", sdk: SDK_SOURCE });
+    expect(offlineSrcdoc).toContain("connect-src 'none'");
+    expect(offlineSrcdoc).not.toContain("https://cdn.jsdelivr.net");
   });
 
   it("prepends standards mode, CSP, and SDK before the original HTML", () => {

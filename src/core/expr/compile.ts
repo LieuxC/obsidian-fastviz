@@ -1,16 +1,22 @@
 import { FastVizError } from "../errors";
-import type { Node } from "./ast";
+import type { BinaryOp, Node } from "./ast";
 import { CONSTANTS, FUNCTIONS } from "./functions";
 
 export type Evaluator = (vars: Float64Array) => number;
 
-function evalBinary(op: "+" | "-" | "*" | "/" | "^", left: number, right: number): number {
+function evalBinary(op: BinaryOp, left: number, right: number): number {
   switch (op) {
     case "+": return left + right;
     case "-": return left - right;
     case "*": return left * right;
     case "/": return left / right;
     case "^": return Math.pow(left, right);
+    case "<": return Number.isFinite(left) && Number.isFinite(right) ? (left < right ? 1 : 0) : Number.NaN;
+    case "<=": return Number.isFinite(left) && Number.isFinite(right) ? (left <= right ? 1 : 0) : Number.NaN;
+    case ">": return Number.isFinite(left) && Number.isFinite(right) ? (left > right ? 1 : 0) : Number.NaN;
+    case ">=": return Number.isFinite(left) && Number.isFinite(right) ? (left >= right ? 1 : 0) : Number.NaN;
+    case "==": return Number.isFinite(left) && Number.isFinite(right) ? (left === right ? 1 : 0) : Number.NaN;
+    case "!=": return Number.isFinite(left) && Number.isFinite(right) ? (left !== right ? 1 : 0) : Number.NaN;
   }
 }
 
@@ -108,6 +114,42 @@ export function compile(ast: Node, variables: string[]): Evaluator {
             return (values) => left(values) / right(values);
           case "^":
             return (values) => Math.pow(left(values), right(values));
+          case "<":
+            return (values) => {
+              const l = left(values);
+              const r = right(values);
+              return Number.isFinite(l) && Number.isFinite(r) ? (l < r ? 1 : 0) : Number.NaN;
+            };
+          case "<=":
+            return (values) => {
+              const l = left(values);
+              const r = right(values);
+              return Number.isFinite(l) && Number.isFinite(r) ? (l <= r ? 1 : 0) : Number.NaN;
+            };
+          case ">":
+            return (values) => {
+              const l = left(values);
+              const r = right(values);
+              return Number.isFinite(l) && Number.isFinite(r) ? (l > r ? 1 : 0) : Number.NaN;
+            };
+          case ">=":
+            return (values) => {
+              const l = left(values);
+              const r = right(values);
+              return Number.isFinite(l) && Number.isFinite(r) ? (l >= r ? 1 : 0) : Number.NaN;
+            };
+          case "==":
+            return (values) => {
+              const l = left(values);
+              const r = right(values);
+              return Number.isFinite(l) && Number.isFinite(r) ? (l === r ? 1 : 0) : Number.NaN;
+            };
+          case "!=":
+            return (values) => {
+              const l = left(values);
+              const r = right(values);
+              return Number.isFinite(l) && Number.isFinite(r) ? (l !== r ? 1 : 0) : Number.NaN;
+            };
           default:
             throw new FastVizError("INTERNAL", "未知运算符");
         }

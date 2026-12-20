@@ -172,7 +172,16 @@ export class Plot2DView implements Renderable {
       if (options.readoutBar !== undefined) {
         updateReadoutBar(options.readoutBar, buildPlot2DReadouts(options.model));
       }
-      this.hud.showHint(getUiStrings().hud.hint2dDefault);
+      const firstWarning = options.model.compiled.warnings?.[0];
+      if (firstWarning !== undefined) {
+        const hudStrings = getUiStrings().hud;
+        const msg = firstWarning.interpretedAs === "reference"
+          ? hudStrings.fillBoundAmbiguousRef(firstWarning.field, firstWarning.value, firstWarning.curveExpr ?? "")
+          : hudStrings.fillBoundAmbiguousConstant(firstWarning.field, firstWarning.value);
+        this.hud.showHint(msg);
+      } else {
+        this.hud.showHint(getUiStrings().hud.hint2dDefault);
+      }
 
       const ResizeObserverType = doc.defaultView?.ResizeObserver;
       if (ResizeObserverType !== undefined) {
@@ -247,9 +256,16 @@ export class Plot2DView implements Renderable {
     this.requestRender("params");
   }
 
-  setStyleOverride(style: PlotStyle | null): void {
+  setStyleOverride(style: PlotStyle | null, options?: { resetToDefault?: boolean }): void {
     if (this.disposed) return;
-    this.options.model.styleOverride = style;
+    const specStyle = this.options.model.compiled.spec.style ?? null;
+    if (style === null) {
+      this.options.model.styleOverride = null;
+      this.options.model.styleReset = options?.resetToDefault === true;
+    } else {
+      this.options.model.styleReset = false;
+      this.options.model.styleOverride = specStyle !== null && style === specStyle ? null : style;
+    }
     this.syncStyleDataset();
     this.hud.rebuildLegend();
     this.requestRender("none");

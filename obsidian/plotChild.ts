@@ -1,8 +1,10 @@
-import { MarkdownRenderChild, stringifyYaml, type App, type MarkdownSectionInformation } from "obsidian";
+import { MarkdownRenderChild, Notice, stringifyYaml, type App, type MarkdownSectionInformation } from "obsidian";
 import { FastVizError } from "../src/core/errors";
 import { hashString } from "../src/core/hash";
+import { getUiStrings } from "../src/core/i18n";
 import type { YamlParser } from "../src/core/config/plot3dConfig";
 import { parsePlot3D } from "../src/core/config/plot3dConfig";
+import { validatePlot3DCandidate, type Plot3DAllowedChanges } from "../src/core/config/validateCandidate";
 import {
   clearLiveSnapshot,
   computeStablePlot3DZRange,
@@ -24,8 +26,9 @@ import { createParamControls } from "../src/render/ui/paramControls";
 import { isPrintContext } from "../src/render/ui/printContext";
 import { createToolbar } from "../src/render/ui/toolbar";
 import { plot3dToYamlObject } from "../src/core/config/serialize";
+import { planPlot3DSave } from "../src/core/config/yamlPatch";
 import { copyStaticPngWithFallback, exportStaticPngToVault } from "./exportService";
-import { saveViewToBlock } from "./saveView";
+import { saveViewToBlock, saveViewWithPreview } from "./saveView";
 import { ResourceBag } from "../src/core/runtime/resourceBag";
 import { normalizeSource } from "./instanceCache";
 import { Plot3DController } from "../src/render/three/plot3dView";
@@ -39,6 +42,90 @@ export interface PlotChildOptions {
   getSectionInfo: () => MarkdownSectionInformation | null;
   parseYaml: YamlParser;
   services: Services;
+}
+
+export function buildPlot3DSaveOverrides(model: Plot3DModel): NonNullable<Parameters<typeof plot3dToYamlObject>[1]> {
+  const paramValues: Record<string, number> = Object.create(null) as Record<string, number>;
+  model.compiled.spec.params.forEach((param, index) => {
+    Object.defineProperty(paramValues, param.name, {
+      value: model.paramValues[index] ?? param.value,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  });
+  const overrides: NonNullable<Parameters<typeof plot3dToYamlObject>[1]> = {
+    view: model.view,
+    paramValues,
+    wireframe: model.wireframe,
+    contours: model.contours,
+    floorProjection: model.floorProjection,
+  };
+  if (model.styleReset === true) {
+    overrides.style = null;
+  } else if (model.styleOverride !== null) {
+    overrides.style = model.styleOverride;
+  }
+  if (model.finishReset === true) {
+    overrides.finish = null;
+  } else if (model.finishOverride !== null) {
+    overrides.finish = model.finishOverride;
+  }
+  if (model.colormapReset === true) {
+    overrides.colormap = null;
+  }
+  return overrides;
+}
+
+export function buildPlot3DAllowedChanges(model: Plot3DModel): Plot3DAllowedChanges {
+  const spec = model.compiled.spec;
+  const allowed: Plot3DAllowedChanges = {};
+
+  if (
+    model.view.yaw !== spec.view.yaw
+    || model.view.pitch !== spec.view.pitch
+    || model.view.distance !== spec.view.distance
+  ) {
+    allowed.view = { ...model.view };
+  }
+
+  const changedParams: Record<string, number> = Object.create(null) as Record<string, number>;
+  let hasChangedParam = false;
+  spec.params.forEach((param, index) => {
+    const current = model.paramValues[index] ?? param.value;
+    if (current !== param.value) {
+      hasChangedParam = true;
+      Object.defineProperty(changedParams, param.name, {
+        value: current,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+  if (hasChangedParam) allowed.paramValues = changedParams;
+
+  if (model.wireframe !== spec.wireframe) allowed.wireframe = model.wireframe;
+  if (model.contours !== (spec.contours === true)) allowed.contours = model.contours;
+  if (model.floorProjection !== (spec.floorProjection === true)) allowed.floorProjection = model.floorProjection;
+
+  if (model.styleReset === true) {
+    allowed.style = null;
+  } else if (model.styleOverride !== null) {
+    allowed.style = model.styleOverride;
+  }
+
+  if (model.finishReset === true) {
+    allowed.finish = null;
+  } else if (model.finishOverride !== null) {
+    allowed.finish = model.finishOverride;
+  }
+
+  if (model.colormapReset === true) {
+    allowed.colormap = null;
+  }
+
+  return allowed;
 }
 
 export class PlotChild extends MarkdownRenderChild {
@@ -100,9 +187,11 @@ export class PlotChild extends MarkdownRenderChild {
           if (this.controller !== null) {
             this.controller.setStyleOverride(style);
           } else {
-            model.styleOverride = style;
+            const specStyle = model.compiled.spec.style ?? null;
+            model.styleReset = false;
+            model.styleOverride = specStyle !== null && style === specStyle ? null : style;
             clearLiveSnapshot(model);
-            elements.root.dataset.plotStyle = style;
+            elements.root.dataset.plotStyle = resolvePlot3DStyle(model, defaultStyle());
             this.drawStatic(this.options.services.theme.current);
           }
         },
@@ -110,9 +199,11 @@ export class PlotChild extends MarkdownRenderChild {
           if (this.controller !== null) {
             this.controller.setFinishOverride(finish);
           } else {
-            model.finishOverride = finish;
+            const specFinish = model.compiled.spec.finish ?? null;
+            model.finishReset = false;
+            model.finishOverride = specFinish !== null && finish === specFinish ? null : finish;
             clearLiveSnapshot(model);
-            elements.root.dataset.plotFinish = finish;
+            elements.root.dataset.plotFinish = resolvePlot3DFinish(model, defaultFinish());
             this.drawStatic(this.options.services.theme.current);
           }
         },
@@ -380,7 +471,10 @@ export class PlotChild extends MarkdownRenderChild {
       view: { ...spec.view },
       wireframe: spec.wireframe,
       styleOverride: null,
+      styleReset: false,
       finishOverride: null,
+      finishReset: false,
+      colormapReset: false,
       contours: spec.contours === true,
       floorProjection: spec.floorProjection === true,
       hiddenSurfaces: new Set<number>(),
@@ -428,31 +522,57 @@ export class PlotChild extends MarkdownRenderChild {
   private async saveView(): Promise<void> {
     const model = this.model;
     if (model === null) return;
-    const paramValues: Record<string, number> = Object.create(null) as Record<string, number>;
-    model.compiled.spec.params.forEach((param, index) => {
-      Object.defineProperty(paramValues, param.name, {
-        value: model.paramValues[index] ?? param.value,
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      });
-    });
-    const newBody = stringifyYaml(plot3dToYamlObject(model.compiled.spec, {
-      view: model.view,
-      paramValues,
-      wireframe: model.wireframe,
-      style: model.styleOverride ?? model.compiled.spec.style ?? null,
-      finish: model.finishOverride ?? model.compiled.spec.finish ?? null,
-      contours: model.contours,
-      floorProjection: model.floorProjection,
-    })).trimEnd();
+    const overrides = buildPlot3DSaveOverrides(model);
+    const allowedChanges = buildPlot3DAllowedChanges(model);
+    let fullCandidate: string;
+    try {
+      fullCandidate = stringifyYaml(plot3dToYamlObject(model.compiled.spec, overrides)).trimEnd();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      new Notice(getUiStrings().notices.saveFailed(message));
+      return;
+    }
+    const plan = planPlot3DSave(this.options.source, allowedChanges, fullCandidate, this.options.parseYaml);
+    if (plan.mode === "invalid") {
+      new Notice(getUiStrings().notices.saveFailed(plan.validation?.summary ?? "候选配置复验失败"));
+      return;
+    }
+    if (plan.mode === "needs-preview") {
+      await saveViewWithPreview(
+        this.options.app,
+        this.options.sourcePath,
+        this.options.getSectionInfo,
+        this.options.source,
+        plan.candidateBody,
+        "plot3d",
+        {
+          reasonText: plan.reasonText,
+          isL1ToL2: plan.reason === "l1-to-l2",
+          validateCandidate: (candidate) => validatePlot3DCandidate(
+            this.options.source,
+            candidate,
+            this.options.parseYaml,
+            allowedChanges,
+          ),
+        },
+      );
+      return;
+    }
     await saveViewToBlock(
       this.options.app,
       this.options.sourcePath,
       this.options.getSectionInfo,
       this.options.source,
-      newBody,
+      plan.candidateBody,
       "plot3d",
+      {
+        validateCandidate: (candidate) => validatePlot3DCandidate(
+          this.options.source,
+          candidate,
+          this.options.parseYaml,
+          allowedChanges,
+        ),
+      },
     );
   }
 

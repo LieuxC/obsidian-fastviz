@@ -547,6 +547,12 @@ function parseIndentedOutline(
   if (isBinaryTreeKind(inferredKind)) {
     const convertBinary = (n: TreeNodeData): void => {
       const kids = n.children ?? [];
+      if (kids.length > 2) {
+        throw new FastVizError(
+          "CONFIG_INVALID",
+          `二叉树节点 “${n.label}” 最多只能有 2 个子节点，检测到第 3 个子节点 “${kids[2]?.label ?? ""}”；如需多叉树请使用 @tree + kind: nary。`,
+        );
+      }
       if (kids.length > 0) {
         n.left = kids[0] ?? null;
         n.right = kids[1] ?? null;
@@ -636,6 +642,12 @@ function parseYamlNode(
       node.left = isNullToken(raw.left) ? null : parseYamlNode(raw.left, nextId, kind);
       node.right = isNullToken(raw.right) ? null : parseYamlNode(raw.right, nextId, kind);
     } else if (isUnknownArray(raw.children)) {
+      if (raw.children.length > 2) {
+        throw new FastVizError(
+          "CONFIG_INVALID",
+          `二叉树节点 “${node.id}” 的 children 最多包含 2 项（左/右子节点），实际为 ${raw.children.length} 项；如需多叉树请使用 kind: nary。`,
+        );
+      }
       const leftRaw = raw.children[0];
       const rightRaw = raw.children[1];
       node.left = isNullToken(leftRaw) ? null : parseYamlNode(leftRaw, nextId, kind);
@@ -658,25 +670,106 @@ function parseYamlNode(
   return node;
 }
 
+interface ParsedTreeEdge {
+  edgeIndex: number;
+  fromId: string;
+  toId: string;
+  side?: "left" | "right";
+  edgeLabel?: string;
+}
+
+const TREE_EDGE_LINE_RE = /^([^:\n]+?)\s*->\s*([^:\n]+?)(?:\s*:\s*(.*))?$/;
+
+function parseTreeEdgeString(
+  raw: string,
+  edgeIndex: number,
+): ParsedTreeEdge | null {
+  const m = TREE_EDGE_LINE_RE.exec(raw.trim());
+  if (m === null || m[1] === undefined || m[2] === undefined) return null;
+  const fromId = m[1].trim();
+  const toId = m[2].trim();
+  if (fromId.length === 0 || toId.length === 0) return null;
+  let side: "left" | "right" | undefined;
+  let edgeLabel: string | undefined;
+  const rawSuffix = m[3]?.trim();
+  if (rawSuffix !== undefined && rawSuffix.length > 0) {
+    const lowered = rawSuffix.toLowerCase();
+    if (lowered === "left" || lowered === "l") {
+      side = "left";
+    } else if (lowered === "right" || lowered === "r") {
+      side = "right";
+    } else {
+      edgeLabel = rawSuffix;
+    }
+  }
+  return { edgeIndex, fromId, toId, side, edgeLabel };
+}
+
+function traceParentCycle(
+  startId: string,
+  parentOf: ReadonlyMap<string, { parentId: string; edgeIndex: number }>,
+): string[] {
+  const seenIndex = new Map<string, number>();
+  const chain: string[] = [];
+  let curr: string | undefined = startId;
+  while (curr !== undefined) {
+    const idx = seenIndex.get(curr);
+    if (idx !== undefined) {
+      // Reverse because we walked child -> parent; cycle in parent -> child order
+      const loop = chain.slice(idx).reverse();
+      loop.push(loop[0]);
+      return loop;
+    }
+    seenIndex.set(curr, chain.length);
+    chain.push(curr);
+    curr = parentOf.get(curr)?.parentId;
+  }
+  return [startId];
+}
+
+function assertUniqueRootIds(root: TreeNodeData): void {
+  const seen = new Set<string>();
+  const stack: TreeNodeData[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (node === undefined) continue;
+    if (seen.has(node.id)) {
+      throw new FastVizError("CONFIG_INVALID", `树节点 ID “${node.id}” 重复。`, { field: "root" });
+    }
+    seen.add(node.id);
+    if (node.left !== undefined && node.left !== null) stack.push(node.left);
+    if (node.right !== undefined && node.right !== null) stack.push(node.right);
+    if (node.children !== undefined) {
+      for (const child of node.children) stack.push(child);
+    }
+  }
+}
+
 function buildFromNodesAndEdges(
   rawNodes: readonly unknown[],
   rawEdges: readonly unknown[],
   kind: TreeKind,
+  options: { allowImplicitNodes?: boolean } = {},
 ): TreeNodeData {
+  const allowImplicitNodes = options.allowImplicitNodes === true || rawNodes.length === 0;
   let seq = 0;
   const nextId = (): string => `n${seq++}`;
   const nodeMap = new Map<string, TreeNodeData>();
   const order: TreeNodeData[] = [];
 
-  for (const rawNode of rawNodes) {
+  // 1. Validate & collect declared nodes first (reject duplicate IDs before building)
+  for (let i = 0; i < rawNodes.length; i += 1) {
+    const rawNode = rawNodes[i];
+    if (isNullToken(rawNode)) {
+      throw new FastVizError("CONFIG_INVALID", `树节点 nodes[${i}] 不能为空。`, { field: `nodes[${i}]` });
+    }
+    let node: TreeNodeData;
     if (isPlainRecord(rawNode)) {
-      const node = parseYamlNode(rawNode, nextId, kind);
-      nodeMap.set(node.id, node);
-      order.push(node);
-    } else if (!isNullToken(rawNode)) {
+      node = parseYamlNode(rawNode, nextId, kind);
+    } else {
       const parsed = parseNodeToken(String(rawNode), kind);
       const id = parsed.label;
-      const node: TreeNodeData = {
+      node = {
         id,
         label: parsed.label,
         keys: parsed.keys,
@@ -685,52 +778,268 @@ function buildFromNodesAndEdges(
         range: parsed.range,
         lazy: parsed.lazy,
         highlighted: parsed.highlighted,
+        ...(isBinaryTreeKind(kind) ? { left: null, right: null } : {}),
       };
-      nodeMap.set(id, node);
-      order.push(node);
     }
+    if (nodeMap.has(node.id)) {
+      throw new FastVizError(
+        "CONFIG_INVALID",
+        `树节点 ID “${node.id}” 重复（nodes[${i}]）；相同标签的节点请使用不同的 id。`,
+        { field: `nodes[${i}]` },
+      );
+    }
+    if (isBinaryTreeKind(kind)) {
+      if (node.left === undefined) node.left = null;
+      if (node.right === undefined) node.right = null;
+    }
+    nodeMap.set(node.id, node);
+    order.push(node);
   }
 
-  const hasParent = new Set<string>();
-  const ensureNode = (id: string): TreeNodeData => {
+  const ensureImplicitNode = (id: string): TreeNodeData => {
     const existing = nodeMap.get(id);
     if (existing !== undefined) return existing;
-    const created: TreeNodeData = { id, label: id };
+    const parsed = parseNodeToken(id, kind);
+    const created: TreeNodeData = {
+      id,
+      label: parsed.label,
+      keys: parsed.keys,
+      color: parsed.color,
+      badge: parsed.badge,
+      range: parsed.range,
+      lazy: parsed.lazy,
+      highlighted: parsed.highlighted,
+      ...(isBinaryTreeKind(kind) ? { left: null, right: null } : {}),
+    };
     nodeMap.set(id, created);
     order.push(created);
     return created;
   };
 
-  for (const rawEdge of rawEdges) {
-    let fromId: string | undefined;
-    let toId: string | undefined;
-    let side: "left" | "right" | undefined;
-    let edgeLabel: string | undefined;
+  // 2. Parse and validate every edge before mutating tree pointers
+  const parsedEdges: ParsedTreeEdge[] = [];
+  for (let i = 0; i < rawEdges.length; i += 1) {
+    const rawEdge = rawEdges[i];
+    let parsedEdge: ParsedTreeEdge | null = null;
 
-    if (Array.isArray(rawEdge) && rawEdge.length >= 2) {
-      fromId = asOptionalString(rawEdge[0]);
-      toId = asOptionalString(rawEdge[1]);
-      if (rawEdge[2] !== undefined) edgeLabel = asOptionalString(rawEdge[2]);
+    if (typeof rawEdge === "string") {
+      parsedEdge = parseTreeEdgeString(rawEdge, i);
+    } else if (Array.isArray(rawEdge) && rawEdge.length >= 2) {
+      const fromId = asOptionalString(rawEdge[0]);
+      const toId = asOptionalString(rawEdge[1]);
+      let edgeLabel: string | undefined;
+      let side: "left" | "right" | undefined;
+      if (rawEdge[2] !== undefined) {
+        const third = asOptionalString(rawEdge[2]);
+        if (third === "left" || third === "right") {
+          side = third;
+        } else {
+          edgeLabel = third;
+        }
+      }
+      if (rawEdge[3] !== undefined) {
+        const fourth = asOptionalString(rawEdge[3]);
+        if (fourth === "left" || fourth === "right") {
+          side = fourth;
+        } else if (fourth !== undefined) {
+          throw new FastVizError("CONFIG_INVALID", `edges[${i}] 的槽位 side 只支持 left 或 right（收到“${fourth}”）。`, {
+            field: `edges[${i}]`,
+          });
+        }
+      }
+      if (fromId !== undefined && toId !== undefined) {
+        parsedEdge = { edgeIndex: i, fromId, toId, side, edgeLabel };
+      }
     } else if (isPlainRecord(rawEdge)) {
-      fromId = asOptionalString(rawEdge.from ?? rawEdge.parent ?? rawEdge.source);
-      toId = asOptionalString(rawEdge.to ?? rawEdge.child ?? rawEdge.target);
-      const rawSide = asOptionalString(rawEdge.side);
-      if (rawSide === "left" || rawSide === "right") side = rawSide;
-      edgeLabel = asOptionalString(rawEdge.label);
+      const fromId = asOptionalString(rawEdge.from ?? rawEdge.parent ?? rawEdge.source);
+      const toId = asOptionalString(rawEdge.to ?? rawEdge.child ?? rawEdge.target);
+      let side: "left" | "right" | undefined;
+      if (rawEdge.side !== undefined) {
+        const rawSide = asOptionalString(rawEdge.side)?.toLowerCase();
+        if (rawSide === "left" || rawSide === "right") {
+          side = rawSide;
+        } else {
+          throw new FastVizError("CONFIG_INVALID", `edges[${i}].side 只支持 left 或 right。`, {
+            field: `edges[${i}].side`,
+          });
+        }
+      }
+      const edgeLabel = asOptionalString(rawEdge.label);
+      if (fromId !== undefined && toId !== undefined) {
+        parsedEdge = { edgeIndex: i, fromId, toId, side, edgeLabel };
+      }
     }
 
-    if (fromId === undefined || toId === undefined) continue;
-    const parent = ensureNode(fromId);
-    const child = ensureNode(toId);
-    if (edgeLabel !== undefined) child.edgeLabel = edgeLabel;
-    hasParent.add(child.id);
+    if (parsedEdge === null) {
+      throw new FastVizError("CONFIG_INVALID", `树边 edges[${i}] 缺少有效的起点和终点节点。`, {
+        field: `edges[${i}]`,
+      });
+    }
+
+    if (!allowImplicitNodes) {
+      if (!nodeMap.has(parsedEdge.fromId)) {
+        throw new FastVizError(
+          "CONFIG_INVALID",
+          `树边 edges[${i}] 引用了未声明的父节点 “${parsedEdge.fromId}”。`,
+          { field: `edges[${i}]` },
+        );
+      }
+      if (!nodeMap.has(parsedEdge.toId)) {
+        throw new FastVizError(
+          "CONFIG_INVALID",
+          `树边 edges[${i}] 引用了未声明的子节点 “${parsedEdge.toId}”。`,
+          { field: `edges[${i}]` },
+        );
+      }
+    } else {
+      ensureImplicitNode(parsedEdge.fromId);
+      ensureImplicitNode(parsedEdge.toId);
+    }
+
+    if (parsedEdge.fromId === parsedEdge.toId) {
+      throw new FastVizError(
+        "CONFIG_INVALID",
+        `树不允许自环边：${parsedEdge.fromId} -> ${parsedEdge.toId}（edges[${i}]）。`,
+        { field: `edges[${i}]` },
+      );
+    }
+
+    parsedEdges.push(parsedEdge);
+  }
+
+  if (order.length === 0) {
+    throw new FastVizError("CONFIG_INVALID", "树 nodes 列表为空。");
+  }
+
+  // 3. Check single-parent constraint and binary slot / max-children conflicts
+  const parentOf = new Map<string, { parentId: string; edgeIndex: number }>();
+  const binarySlots = new Map<
+    string,
+    { left?: { to: string; edgeIndex: number }; right?: { to: string; edgeIndex: number } }
+  >();
+  const childrenAdj = new Map<string, string[]>();
+  const resolvedAssignments: Array<{ edge: ParsedTreeEdge; slot?: "left" | "right" }> = [];
+
+  for (const edge of parsedEdges) {
+    const existingParent = parentOf.get(edge.toId);
+    if (existingParent !== undefined) {
+      throw new FastVizError(
+        "CONFIG_INVALID",
+        `节点 “${edge.toId}” 不能有多个父节点：已有 ${existingParent.parentId} -> ${edge.toId}（edges[${existingParent.edgeIndex}]），与 ${edge.fromId} -> ${edge.toId}（edges[${edge.edgeIndex}]）冲突。`,
+        { field: `edges[${edge.edgeIndex}]` },
+      );
+    }
+    parentOf.set(edge.toId, { parentId: edge.fromId, edgeIndex: edge.edgeIndex });
 
     if (isBinaryTreeKind(kind)) {
-      if (side === "left") {
-        parent.left = child;
-      } else if (side === "right") {
-        parent.right = child;
-      } else if (parent.left === undefined || parent.left === null) {
+      let slots = binarySlots.get(edge.fromId);
+      if (slots === undefined) {
+        slots = {};
+        binarySlots.set(edge.fromId, slots);
+      }
+      let chosenSlot: "left" | "right";
+      if (edge.side === "left") {
+        if (slots.left !== undefined) {
+          throw new FastVizError(
+            "CONFIG_INVALID",
+            `二叉树节点 “${edge.fromId}” 的左子节点槽位冲突：已有 ${slots.left.to}（edges[${slots.left.edgeIndex}]），与 ${edge.toId}（edges[${edge.edgeIndex}]）冲突。`,
+            { field: `edges[${edge.edgeIndex}]` },
+          );
+        }
+        chosenSlot = "left";
+      } else if (edge.side === "right") {
+        if (slots.right !== undefined) {
+          throw new FastVizError(
+            "CONFIG_INVALID",
+            `二叉树节点 “${edge.fromId}” 的右子节点槽位冲突：已有 ${slots.right.to}（edges[${slots.right.edgeIndex}]），与 ${edge.toId}（edges[${edge.edgeIndex}]）冲突。`,
+            { field: `edges[${edge.edgeIndex}]` },
+          );
+        }
+        chosenSlot = "right";
+      } else if (slots.left === undefined) {
+        chosenSlot = "left";
+      } else if (slots.right === undefined) {
+        chosenSlot = "right";
+      } else {
+        throw new FastVizError(
+          "CONFIG_INVALID",
+          `二叉树节点 “${edge.fromId}” 已有两个子节点（${slots.left.to}、${slots.right.to}），第 3 条边 ${edge.fromId} -> ${edge.toId}（edges[${edge.edgeIndex}]）冲突；如需多叉树请使用 kind: nary。`,
+          { field: `edges[${edge.edgeIndex}]` },
+        );
+      }
+      slots[chosenSlot] = { to: edge.toId, edgeIndex: edge.edgeIndex };
+      resolvedAssignments.push({ edge, slot: chosenSlot });
+    } else {
+      resolvedAssignments.push({ edge });
+    }
+
+    const list = childrenAdj.get(edge.fromId) ?? [];
+    list.push(edge.toId);
+    childrenAdj.set(edge.fromId, list);
+  }
+
+  // 4. Validate root uniqueness, acyclicity, and full connectivity BEFORE building tree pointers
+  const roots = order.filter((n) => !parentOf.has(n.id));
+  if (roots.length === 0) {
+    const cyclePath = traceParentCycle(order[0].id, parentOf);
+    throw new FastVizError(
+      "CONFIG_INVALID",
+      `树存在环且无根节点：${cyclePath.join(" -> ")}。`,
+      { field: "edges" },
+    );
+  }
+  if (roots.length > 1) {
+    const isolated = roots.filter((r) => (childrenAdj.get(r.id)?.length ?? 0) === 0);
+    const rootList = roots.map((r) => r.id).join("、");
+    const detailMsg = isolated.length > 0
+      ? `存在孤立节点或多余根节点（${isolated.map((n) => n.id).join("、")}），全部零入度节点：${rootList}`
+      : `存在多个独立根节点（${rootList}）`;
+    throw new FastVizError(
+      "CONFIG_INVALID",
+      `树必须连通且仅有唯一根节点：${detailMsg}。`,
+      { field: "nodes" },
+    );
+  }
+
+  const root = roots[0];
+  const visited = new Set<string>();
+  const bfsQueue: string[] = [root.id];
+  visited.add(root.id);
+  for (let head = 0; head < bfsQueue.length; head += 1) {
+    const currId = bfsQueue[head];
+    const nextIds = childrenAdj.get(currId) ?? [];
+    for (const childId of nextIds) {
+      if (visited.has(childId)) {
+        const cyclePath = traceParentCycle(childId, parentOf);
+        throw new FastVizError(
+          "CONFIG_INVALID",
+          `树中检测到环：${cyclePath.join(" -> ")}。`,
+          { field: "edges" },
+        );
+      }
+      visited.add(childId);
+      bfsQueue.push(childId);
+    }
+  }
+
+  if (visited.size !== order.length) {
+    const unreached = order.filter((n) => !visited.has(n.id));
+    const cyclePath = traceParentCycle(unreached[0].id, parentOf);
+    throw new FastVizError(
+      "CONFIG_INVALID",
+      `树不连通且存在不可达子环：${cyclePath.join(" -> ")}（未连接节点：${unreached.map((n) => n.id).join("、")}）。`,
+      { field: "edges" },
+    );
+  }
+
+  // 5. All structural invariants verified -> assemble tree nodes cleanly
+  for (const { edge, slot } of resolvedAssignments) {
+    const parent = nodeMap.get(edge.fromId);
+    const child = nodeMap.get(edge.toId);
+    if (parent === undefined || child === undefined) continue;
+    if (edge.edgeLabel !== undefined) child.edgeLabel = edge.edgeLabel;
+    if (isBinaryTreeKind(kind)) {
+      if (slot === "left") {
         parent.left = child;
       } else {
         parent.right = child;
@@ -741,10 +1050,6 @@ function buildFromNodesAndEdges(
     }
   }
 
-  if (order.length === 0) {
-    throw new FastVizError("CONFIG_INVALID", "树 nodes 列表为空。");
-  }
-  const root = order.find((n) => !hasParent.has(n.id)) ?? order[0];
   return root;
 }
 
@@ -850,11 +1155,15 @@ export function parseTreeSpec(ctx: TemplateLoadContext): TreeSpec {
 
     if (yaml.root !== undefined) {
       root = parseYamlNode(yaml.root, nextId, kind);
+      assertUniqueRootIds(root);
       if (kind === "heap") {
         heapItems = collectHeapItemsFromBinary(root);
       }
-    } else if (Array.isArray(yaml.nodes) && Array.isArray(yaml.edges)) {
-      root = buildFromNodesAndEdges(yaml.nodes, yaml.edges, kind);
+    } else if (Array.isArray(yaml.edges)) {
+      const rawNodes = Array.isArray(yaml.nodes) ? yaml.nodes : [];
+      root = buildFromNodesAndEdges(rawNodes, yaml.edges, kind, {
+        allowImplicitNodes: !Array.isArray(yaml.nodes),
+      });
       if (kind === "heap") {
         heapItems = collectHeapItemsFromBinary(root);
       }
@@ -953,6 +1262,22 @@ function parseTreeText(
       kind = "rbtree";
     }
     return { root: built.root, kind, heapItems: built.heapItems };
+  }
+
+  // Edge-list shorthand lines: e.g. "A -> B\nA -> C" or "A -> B: left"
+  const rawNonEmptyLines = trimmed
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !l.startsWith("#") && !l.startsWith("//"));
+  if (rawNonEmptyLines.length > 0 && rawNonEmptyLines.every((l) => TREE_EDGE_LINE_RE.test(l))) {
+    let kind: TreeKind = directiveKind ?? "binary";
+    const root = buildFromNodesAndEdges([], rawNonEmptyLines, kind, { allowImplicitNodes: true });
+    if (directiveKind === null && hasAnyRbColor(root)) {
+      kind = "rbtree";
+    }
+    const heapItems = kind === "heap" ? collectHeapItemsFromBinary(root) : [];
+    return { root, kind, heapItems };
   }
 
   // Otherwise parse as indented outline

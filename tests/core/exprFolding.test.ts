@@ -103,4 +103,15 @@ describe("expression constant folding & piecewise/engineering math functions", (
     expect(() => compileExpression("lerp(1, 2, 3, 4)", [])).toThrow(/3 个/);
     expect(() => compileExpression("step()", [])).toThrow(/1 个/);
   });
+
+  it("S2.3e: folds constant comparison subtrees and if() branches with comparison conditions", () => {
+    const foldedCmp = foldConstants(parseAst("1 + 2 > 2 * 1"), []);
+    expect(foldedCmp).toEqual({ type: "num", value: 1 });
+
+    const foldedIf = foldConstants(parseAst("if(1 + 2 > 2 * 1, x^2, y)"), ["x", "y"]);
+    expect(foldedIf.type).toBe("binary");
+    if (foldedIf.type === "binary") {
+      expect(foldedIf.op).toBe("^");
+    }
+  });
 });

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { createRealYamlHelpers } from "../../fixtures/s0/yamlHelper";
+import { FastVizError } from "../../src/core/errors";
 import { setActiveLocale } from "../../src/core/i18n";
-import type { TemplateIO, TemplateLoadContext } from "../../src/templates";
+import { parseTemplateSource, type TemplateIO, type TemplateLoadContext } from "../../src/templates";
 import {
   generateTraversalSteps,
   layoutTree,
@@ -419,5 +421,144 @@ describe("fv-tree: parser, layout engine, auto-traversal & interactive view", ()
     expect(initialSvg.getAttribute("viewBox")).not.toBe(initialViewBox);
 
     instance.dispose();
+  });
+
+  it("S2.5a: validates binary 3rd child, n-ary 3 children, isolated nodes, cycles, multi-parent, duplicate IDs, right-only, and single node", async () => {
+    const { parseYaml } = await createRealYamlHelpers();
+
+    // 1. Binary A -> B, C, D rejects 3rd edge conflict (YAML nodes+edges & L1 edge shorthand)
+    expect(() => parseTreeSpec(makeCtx({
+      parsedYaml: {
+        kind: "binary",
+        nodes: ["A", "B", "C", "D"],
+        edges: [["A", "B"], ["A", "C"], ["A", "D"]],
+      },
+    }))).toThrow(/第 3 条边|edges\[2\]/);
+
+    const parsedShort = parseTemplateSource("@tree\nA -> B\nA -> C\nA -> D", parseYaml, "tree");
+    expect(() => parseTreeSpec(makeCtx({
+      rawSource: parsedShort.rawSource,
+      bodySource: parsedShort.bodySource,
+      directive: parsedShort.directive,
+      parsedYaml: parsedShort.parsedYaml,
+    }))).toThrow(/第 3 条边|edges\[2\]/);
+
+    // 2. N-ary tree preserves all 3 children B, C, D
+    const narySpec = parseTreeSpec(makeCtx({
+      parsedYaml: {
+        kind: "nary",
+        nodes: ["A", "B", "C", "D"],
+        edges: [["A", "B"], ["A", "C"], ["A", "D"]],
+      },
+    }));
+    expect(narySpec.kind).toBe("nary");
+    expect(narySpec.root.id).toBe("A");
+    expect(narySpec.root.children?.map((c) => c.id)).toEqual(["B", "C", "D"]);
+
+    // 3. Declared isolated node C MUST NOT silently disappear
+    expect(() => parseTreeSpec(makeCtx({
+      parsedYaml: {
+        kind: "binary",
+        nodes: ["A", "B", "C"],
+        edges: [["A", "B"]],
+      },
+    }))).toThrow(/C/);
+
+    // 4. Self-loop, two parents, duplicate ID, undeclared ref, cycle, and binary left-slot conflict
+    expect(() => parseTreeSpec(makeCtx({
+      parsedYaml: { kind: "binary", nodes: ["A"], edges: [["A", "A"]] },
+    }))).toThrow(/自环/);
+
+    expect(() => parseTreeSpec(makeCtx({
+      parsedYaml: {
+        kind: "binary",
+        nodes: ["A", "B", "C"],
+        edges: [["A", "C"], ["B", "C"]],
+      },
+    }))).toThrow(/多个父节点/);
+
+    expect(() => parseTreeSpec(makeCtx({
+      parsedYaml: {
+        kind: "binary",
+        nodes: ["A", "A"],
+        edges: [],
+      },
+    }))).toThrow(/重复/);
+
+    expect(() => parseTreeSpec(makeCtx({
+      parsedYaml: {
+        kind: "binary",
+        nodes: ["A", "B"],
+        edges: [["A", "Z"]],
+      },
+    }))).toThrow(/未声明.*Z/);
+
+    expect(() => parseTreeSpec(makeCtx({
+      parsedYaml: {
+        kind: "binary",
+        nodes: ["A", "B"],
+        edges: [["A", "B"], ["B", "A"]],
+      },
+    }))).toThrow(/环/);
+
+    expect(() => parseTreeSpec(makeCtx({
+      parsedYaml: {
+        kind: "binary",
+        nodes: ["A", "B", "C"],
+        edges: [
+          { from: "A", to: "B", side: "left" },
+          { from: "A", to: "C", side: "left" },
+        ],
+      },
+    }))).toThrow(/左子节点槽位冲突/);
+
+    // 5. Right-child-only binary tree preserves left=null, right=B
+    const rightOnly = parseTreeSpec(makeCtx({
+      parsedYaml: {
+        kind: "binary",
+        nodes: ["A", "B"],
+        edges: [{ from: "A", to: "B", side: "right" }],
+      },
+    }));
+    expect(rightOnly.root.id).toBe("A");
+    expect(rightOnly.root.left).toBeNull();
+    expect(rightOnly.root.right?.id).toBe("B");
+
+    // 6. Valid single node & same label with distinct IDs & valid implicit shorthand edges
+    const single = parseTreeSpec(makeCtx({
+      parsedYaml: { kind: "binary", nodes: ["A"], edges: [] },
+    }));
+    expect(single.root.id).toBe("A");
+    expect(single.root.left).toBeNull();
+    expect(single.root.right).toBeNull();
+
+    const sameLabel = parseTreeSpec(makeCtx({
+      parsedYaml: {
+        kind: "binary",
+        nodes: [{ id: "n1", label: "5" }, { id: "n2", label: "5" }],
+        edges: [["n1", "n2"]],
+      },
+    }));
+    expect(sameLabel.root.id).toBe("n1");
+    expect(sameLabel.root.label).toBe("5");
+    expect(sameLabel.root.left?.id).toBe("n2");
+    expect(sameLabel.root.left?.label).toBe("5");
+
+    const okShort = parseTreeSpec(makeCtx({
+      directive: "tree",
+      bodySource: "A -> B\nA -> C",
+    }));
+    expect(okShort.root.id).toBe("A");
+    expect(okShort.root.left?.id).toBe("B");
+    expect(okShort.root.right?.id).toBe("C");
+
+    // Verify FastVizError code is CONFIG_INVALID for structural rejections
+    try {
+      parseTreeSpec(makeCtx({ parsedYaml: { kind: "binary", nodes: ["A", "B", "C"], edges: [["A", "B"]] } }));
+      throw new Error("Expected throw");
+    } catch (e) {
+      expect(e).toBeInstanceOf(FastVizError);
+      expect((e as FastVizError).code).toBe("CONFIG_INVALID");
+    }
   });
 });

@@ -6,6 +6,12 @@ export type TokenKind =
   | "STAR"
   | "SLASH"
   | "CARET"
+  | "LT"
+  | "LTE"
+  | "GT"
+  | "GTE"
+  | "EQ"
+  | "NEQ"
   | "LPAREN"
   | "RPAREN"
   | "COMMA"
@@ -15,5 +21,6 @@ export interface Token {
   kind: TokenKind;
   text: string;
   pos: number;
+  rawText?: string;
   value?: number;
 }

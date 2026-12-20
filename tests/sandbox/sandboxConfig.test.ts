@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FastVizError } from "../../src/core/errors";
 import { parseSandboxConfig } from "../../src/sandbox/sandboxConfig";
+import { createRealYamlHelpers } from "../../fixtures/s0/yamlHelper";
 
 const parseSimpleYaml = (source: string): unknown => {
   const trimmed = source.trim();
@@ -253,5 +254,67 @@ describe("parseSandboxConfig", () => {
       }),
       "none",
     )).toThrow("未声明的参数");
+  });
+
+  it("enforces S1.5a default offline network policy, legacy cdn preservation, block overrides, and strict invalid value rejection", () => {
+    // 1. Fresh/default ("none"): inline HTML and file block omitting network resolve to "none"
+    expect(parseSandboxConfig("<div>hello</div>", parseSimpleYaml).network).toBe("none");
+    expect(parseSandboxConfig("src: demos/app.html", parseSimpleYaml).network).toBe("none");
+    expect(parseSandboxConfig("src: demos/app.html", parseSimpleYaml, "none").network).toBe("none");
+
+    // 2. Default "none" with explicit legal block override "cdn"
+    expect(parseSandboxConfig("src: demos/app.html\nnetwork: cdn", parseSimpleYaml, "none").network).toBe("cdn");
+
+    // 3. Legacy persisted "cdn": inline HTML & omitting file block inherit "cdn", while explicit block "none" overrides to "none"
+    expect(parseSandboxConfig("<div>legacy</div>", parseSimpleYaml, "cdn").network).toBe("cdn");
+    expect(parseSandboxConfig("src: demos/app.html", parseSimpleYaml, "cdn").network).toBe("cdn");
+    expect(parseSandboxConfig("src: demos/app.html\nnetwork: none", parseSimpleYaml, "cdn").network).toBe("none");
+
+    // 4. Invalid defaultNetwork falls back defensively to "none" (never widens)
+    expect(
+      parseSandboxConfig("<div>safe</div>", parseSimpleYaml, "invalid" as unknown as "none").network,
+    ).toBe("none");
+
+    // 5. Invalid block-level network values throw CONFIG_INVALID naming network
+    for (const bad of ["all", "https://cdn.jsdelivr.net", "", true, 123]) {
+      expect(() => parseSandboxConfig("src: demos/app.html", () => ({ src: "demos/app.html", network: bad }), "none"))
+        .toThrowError(expect.objectContaining({ code: "CONFIG_INVALID", message: expect.stringContaining("network") }));
+    }
+  });
+
+  it("parses both README.md and README.zh-CN.md fastviz-html examples with real YAML and still rejects 4-item array & bare boolean params", async () => {
+    const { parseYaml } = await createRealYamlHelpers();
+    const fsSpec = "node:fs";
+    const pathSpec = "node:path";
+    const fsMod = (await import(fsSpec)) as { readFileSync(p: string, enc: string): string };
+    const pathMod = (await import(pathSpec)) as { resolve(...p: string[]): string };
+
+    for (const fileName of ["README.md", "README.zh-CN.md"]) {
+      const md = fsMod.readFileSync(pathMod.resolve(fileName), "utf8");
+      const matches = [...md.matchAll(/```fastviz-html\r?\n([\s\S]*?)```/g)];
+      expect(matches.length, `${fileName} should have a fastviz-html example`).toBeGreaterThanOrEqual(1);
+      const blockBody = matches[0][1];
+      const config = parseSandboxConfig(blockBody, parseYaml, "none");
+      expect(config.src).toBe("demos/wave-lab.html");
+      expect(config.network).toBe("none");
+      expect(config.ui).toBe(true);
+      expect(config.params).toEqual([
+        { type: "number", name: "freq", min: 1, max: 8, value: 3, step: 0.5 },
+        { type: "boolean", name: "damping", value: true },
+      ]);
+    }
+
+    // Confirm legacy broken 4-element array and bare boolean remain rejected (no unintended syntax expansion)
+    expect(() => parseSandboxConfig(
+      "src: demos/wave-lab.html\nparams:\n  freq: [1, 8, 3, 0.5]",
+      parseYaml,
+      "none",
+    )).toThrowError(expect.objectContaining({ code: "CONFIG_INVALID" }));
+
+    expect(() => parseSandboxConfig(
+      "src: demos/wave-lab.html\nparams:\n  damping: true",
+      parseYaml,
+      "none",
+    )).toThrowError(expect.objectContaining({ code: "CONFIG_INVALID" }));
   });
 });

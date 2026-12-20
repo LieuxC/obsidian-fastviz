@@ -6,18 +6,29 @@ import {
   type Curve2D,
   type Curve2DAppearance,
   type Fill2DSpec,
+  type FillBoundInput2D,
   type FillCondition2D,
+  type FillCurveRef2D,
   type Plot2DSpec,
+  type Plot2DWarning,
   type PlotStyle,
   type Point2DSpec,
   type Range,
+  type ResolvedFillBound2D,
   type Riemann2DSpec,
   type RiemannMethod,
   type Vector2DSpec,
   type VectorField2DSpec,
 } from "../types";
 import { parseColor } from "./color";
-import { detectForm, type SourceForm, type YamlParser } from "./detect";
+import {
+  detectSourceForm,
+  locateYamlExpression,
+  wrapYamlParseError,
+  type DetectedSourceForm,
+  type YamlParser,
+} from "./detect";
+import { parseImplicitEquation } from "./implicitEquation";
 import {
   exprString,
   invalid,
@@ -63,10 +74,13 @@ export interface CompiledPlot2D {
   fills: Array<{
     y1: CompiledExpression;
     y2: CompiledExpression;
+    y1Bound: ResolvedFillBound2D;
+    y2Bound: ResolvedFillBound2D;
     domain?: [CompiledExpression, CompiledExpression];
     where: FillCondition2D;
     refCurveIndex?: number;
   }>;
+  warnings?: Plot2DWarning[];
   riemann: {
     expr: CompiledExpression;
     domain: [CompiledExpression, CompiledExpression];
@@ -154,7 +168,7 @@ function parseCurveAppearance(item: Record<string, unknown>, prefix: string): Cu
   return appearance;
 }
 
-function parseFunctionInputs(form: SourceForm, yaml: Record<string, unknown> | undefined): FunctionInput[] {
+function parseFunctionInputs(form: DetectedSourceForm, yaml: Record<string, unknown> | undefined): FunctionInput[] {
   if (form.form === "L1") {
     return form.lines.map((line) => ({
       y: line.replace(/^y\s*=\s*/i, "").trim(),
@@ -243,35 +257,7 @@ function parseImplicitEquation2D(rawExpr: string, iso: number | undefined, prefi
   displayExpr: string;
   iso: number | undefined;
 } {
-  const trimmed = rawExpr.trim();
-  if (trimmed.length === 0) invalid(`${prefix} 表达式不能为空。`);
-  if (/(==|!=|<=|>=)/.test(trimmed)) {
-    invalid(`${prefix} 不支持比较运算符，请写 F(x, y) 或 F(x, y) = c。`);
-  }
-  const eqIndex = trimmed.indexOf("=");
-  if (eqIndex !== -1) {
-    if (trimmed.indexOf("=", eqIndex + 1) !== -1) {
-      invalid(`${prefix} 只能包含一个等号。`);
-    }
-    if (iso !== undefined && iso !== 0) {
-      invalid(`${prefix} 已使用“=”等式写法，请勿同时指定非零 iso。`);
-    }
-    const lhs = trimmed.slice(0, eqIndex).trim();
-    const rhs = trimmed.slice(eqIndex + 1).trim();
-    if (lhs.length === 0 || rhs.length === 0) {
-      invalid(`${prefix} 等号两侧必须是非空表达式。`);
-    }
-    return {
-      compileExpr: `(${lhs}) - (${rhs})`,
-      displayExpr: trimmed,
-      iso: undefined,
-    };
-  }
-  return {
-    compileExpr: trimmed,
-    displayExpr: trimmed,
-    iso,
-  };
+  return parseImplicitEquation(rawExpr, iso, prefix);
 }
 
 function parseImplicit2D(value: unknown): ImplicitInput[] {
@@ -363,14 +349,40 @@ function parseFills2D(value: unknown): Fill2DSpec[] | undefined {
       throw new FastVizError("CONFIG_UNKNOWN_KEY", `${prefix} 包含未知键“${unknown}”。`);
     }
     if (entry.y1 === undefined) invalid(`${prefix} 必须包含 y1。`);
-    const parseBound = (raw: unknown, label: string): string | number => {
+    const parseBound = (raw: unknown, label: string): FillBoundInput2D => {
       if (typeof raw === "number") return numberValue(raw, label);
       if (typeof raw === "string") {
         const trimmed = raw.trim();
         if (trimmed.length === 0) invalid(`${label} 不能为空字符串。`);
         return trimmed;
       }
-      return invalid(`${label} 必须是表达式字符串或数字。`);
+      if (isRecord(raw)) {
+        const keys = Object.keys(raw);
+        const extraKey = keys.find((key) => key !== "curve");
+        if (extraKey !== undefined) {
+          throw new FastVizError(
+            "CONFIG_UNKNOWN_KEY",
+            `${label} 曲线引用对象包含未知键“${extraKey}”，仅允许 { curve: <非负整数> }。`,
+            { field: `${label}.${extraKey}` },
+          );
+        }
+        if (raw.curve === undefined) {
+          throw new FastVizError(
+            "CONFIG_INVALID",
+            `${label}.curve 缺失：曲线引用对象必须指定非负整数 curve 下标。`,
+            { field: `${label}.curve` },
+          );
+        }
+        if (typeof raw.curve !== "number" || !Number.isFinite(raw.curve) || !Number.isInteger(raw.curve) || raw.curve < 0) {
+          throw new FastVizError(
+            "CONFIG_INVALID",
+            `${label}.curve 必须是非负整数（显式 y 函数列表下标）。`,
+            { field: `${label}.curve` },
+          );
+        }
+        return { curve: raw.curve };
+      }
+      return invalid(`${label} 必须是表达式字符串、数字或 { curve: <非负整数> }。`);
     };
     const spec: Fill2DSpec = {
       y1: parseBound(entry.y1, `${prefix}.y1`),
@@ -575,18 +587,19 @@ function parsePoints2D(value: unknown): Point2DSpec[] | undefined {
   });
 }
 
-function parseYamlObject(text: string, parseYaml: YamlParser): Record<string, unknown> {
+function parseYamlObject(text: string, parseYaml: YamlParser, lineOffset = 0): Record<string, unknown> {
   let value: unknown;
   try {
     value = parseYaml(text);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new FastVizError("CONFIG_INVALID", `YAML 配置无法解析：${message}`);
+    throw wrapYamlParseError(error, text, lineOffset, "YAML 配置无法解析：");
   }
   if (!isRecord(value)) invalid("L2 配置必须是键值对象。");
   const unknown = Object.keys(value).find((key) => !(DEFAULT_KEYS as readonly string[]).includes(key));
   if (unknown !== undefined) {
-    throw new FastVizError("CONFIG_UNKNOWN_KEY", `未知配置键“${unknown}”。允许的键：${DEFAULT_KEYS.join(", ")}。`);
+    throw new FastVizError("CONFIG_UNKNOWN_KEY", `未知配置键“${unknown}”。允许的键：${DEFAULT_KEYS.join(", ")}。`, {
+      field: unknown,
+    });
   }
   return value;
 }
@@ -599,20 +612,169 @@ function parseStyle(value: unknown): PlotStyle | null {
   invalid(`style 只支持 ${PLOT_STYLES.join("、")}。`);
 }
 
-function compileWithContext(expression: string, variables: string[], label: string): CompiledExpression {
+function mapExpressionErrorDetail(
+  detail: FastVizError["detail"],
+  form: DetectedSourceForm,
+  fieldPath: string,
+  expression: string,
+  l1Index?: number,
+): FastVizError["detail"] {
+  const exprCol = detail?.column;
+  const hint = detail?.hint;
+
+  if (form.form === "L1" && l1Index !== undefined) {
+    const entry = form.entries[l1Index];
+    if (entry !== undefined) {
+      const prefixMatch = /^y\s*=\s*/i.exec(entry.text);
+      const prefixLen = prefixMatch !== null ? prefixMatch[0].length : 0;
+      const column = exprCol !== undefined ? entry.columnOffset + prefixLen + exprCol : undefined;
+      return {
+        line: entry.line,
+        ...(column !== undefined ? { column } : {}),
+        field: fieldPath,
+        ...(hint !== undefined ? { hint } : {}),
+      };
+    }
+  }
+
+  if (form.form === "L2") {
+    const loc = locateYamlExpression(form.rawText, fieldPath, expression);
+    if (loc.line !== undefined) {
+      const column = loc.columnOffset !== undefined && exprCol !== undefined
+        ? loc.columnOffset + exprCol
+        : undefined;
+      return {
+        line: loc.line,
+        ...(column !== undefined ? { column } : {}),
+        field: fieldPath,
+        ...(hint !== undefined ? { hint } : {}),
+      };
+    }
+  }
+
+  return {
+    ...(detail?.line !== undefined ? { line: detail.line } : {}),
+    ...(exprCol !== undefined ? { column: exprCol } : {}),
+    field: fieldPath,
+    ...(hint !== undefined ? { hint } : {}),
+  };
+}
+
+function compileWithContext(
+  expression: string,
+  variables: string[],
+  label: string,
+  form: DetectedSourceForm,
+  fieldPath: string,
+  l1Index?: number,
+  rawExpression?: string,
+): CompiledExpression {
   try {
     return compileExpression(expression, variables);
   } catch (error) {
     if (error instanceof FastVizError) {
-      throw new FastVizError(error.code, `${label}：${error.message}`, error.detail);
+      const mapped = mapExpressionErrorDetail(error.detail, form, fieldPath, rawExpression ?? expression, l1Index);
+      throw new FastVizError(error.code, `${label}：${error.message}`, mapped);
     }
     throw error;
   }
 }
 
+function isFillCurveRef(value: FillBoundInput2D | undefined): value is FillCurveRef2D {
+  return typeof value === "object" && value !== null && typeof value.curve === "number";
+}
+
+function resolveFillBound(
+  val: FillBoundInput2D | undefined,
+  isY2: boolean,
+  fillY1: FillBoundInput2D,
+  functionCurveExprs: readonly string[],
+  fieldPath: string,
+): { bound: ResolvedFillBound2D; warning?: Plot2DWarning } {
+  if (isFillCurveRef(val)) {
+    if (!Number.isInteger(val.curve) || val.curve < 0 || val.curve >= functionCurveExprs.length) {
+      throw new FastVizError(
+        "CONFIG_INVALID",
+        `${fieldPath}.curve = ${val.curve} 超出显式 y 函数列表范围（当前共有 ${functionCurveExprs.length} 条显式函数，参数/极坐标/隐式曲线不计入下标）。`,
+        { field: `${fieldPath}.curve` },
+      );
+    }
+    return {
+      bound: {
+        kind: "reference",
+        curveIndex: val.curve,
+        expr: functionCurveExprs[val.curve],
+        source: "explicit-curve-ref",
+      },
+    };
+  }
+  const legacyY1 = isFillCurveRef(fillY1) ? "" : fillY1;
+  return resolveLegacyFillBound(val, isY2, legacyY1, functionCurveExprs, fieldPath);
+}
+
+const NUMERIC_LITERAL_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+function resolveLegacyFillBound(
+  val: string | number | undefined,
+  isY2: boolean,
+  fillY1: string | number,
+  functionCurveExprs: readonly string[],
+  fieldPath: string,
+): { bound: ResolvedFillBound2D; warning?: Plot2DWarning } {
+  if (val === undefined) {
+    return {
+      bound: { kind: "constant", value: 0, expr: "0", source: "default-zero" },
+    };
+  }
+  if (typeof val === "number") {
+    if (Number.isInteger(val) && val >= 0 && val < functionCurveExprs.length) {
+      const targetExpr = functionCurveExprs[val];
+      if (isY2 && val === 0 && typeof fillY1 === "string" && functionCurveExprs[0] === fillY1.trim()) {
+        return {
+          bound: { kind: "constant", value: 0, expr: "0", source: "legacy-zero-fallback" },
+          warning: {
+            code: "FILL_BOUND_AMBIGUOUS",
+            field: fieldPath,
+            value: val,
+            interpretedAs: "constant",
+            curveIndex: 0,
+            curveExpr: targetExpr,
+          },
+        };
+      }
+      return {
+        bound: { kind: "reference", curveIndex: val, expr: targetExpr, source: "legacy-number-ref" },
+        warning: {
+          code: "FILL_BOUND_AMBIGUOUS",
+          field: fieldPath,
+          value: val,
+          interpretedAs: "reference",
+          curveIndex: val,
+          curveExpr: targetExpr,
+        },
+      };
+    }
+    return {
+      bound: { kind: "constant", value: val, expr: String(val), source: "number-constant" },
+    };
+  }
+  const trimmed = val.trim();
+  if (NUMERIC_LITERAL_RE.test(trimmed)) {
+    const parsedNum = Number(trimmed);
+    if (Number.isFinite(parsedNum)) {
+      return {
+        bound: { kind: "constant", value: parsedNum, expr: val, source: "string-expression" },
+      };
+    }
+  }
+  return {
+    bound: { kind: "expression", expr: val, source: "string-expression" },
+  };
+}
+
 export function parsePlot2D(source: string, parseYaml: YamlParser): CompiledPlot2D {
-  const form = detectForm(source);
-  const yaml = form.form === "L2" ? parseYamlObject(form.text, parseYaml) : undefined;
+  const form = detectSourceForm(source);
+  const yaml = form.form === "L2" ? parseYamlObject(form.text, parseYaml, form.lineOffset) : undefined;
   const rawRanges: Record<string, RawRange> = {};
   const { params, paramPresets } = parseNumericParamsAndPresets(yaml?.params, ["x", "y", "t"]);
 
@@ -744,33 +906,37 @@ export function parsePlot2D(source: string, parseYaml: YamlParser): CompiledPlot
   const compiledCurves: CompiledPlot2D["curves"] = curveSpecs.map((curve, index) => {
     const label = `第 ${index + 1} 条曲线`;
     if (curve.type === "function") {
+      const fieldPath = functions.length === 1 ? "y" : `y[${index}]`;
       return {
         type: "function",
-        y: compileWithContext(curve.y, ["x", ...paramNames], label),
+        y: compileWithContext(curve.y, ["x", ...paramNames], label, form, fieldPath, form.form === "L1" ? index : undefined),
       };
     }
     if (curve.type === "parametric") {
+      const pIdx = index - functions.length;
       const variables = ["t", ...paramNames];
       return {
         type: "parametric",
-        x: compileWithContext(curve.x, variables, label),
-        y: compileWithContext(curve.y, variables, label),
+        x: compileWithContext(curve.x, variables, label, form, `parametric[${pIdx}].x`),
+        y: compileWithContext(curve.y, variables, label, form, `parametric[${pIdx}].y`),
         t: curve.t,
       };
     }
     if (curve.type === "polar") {
+      const polIdx = index - functions.length - parametric.length;
       const variables = hasThetaParam ? ["t", ...paramNames] : ["theta", "t", ...paramNames];
       return {
         type: "polar",
-        r: compileWithContext(curve.r, variables, label),
+        r: compileWithContext(curve.r, variables, label, form, `polar[${polIdx}].r`),
         theta: curve.theta,
         angleVarCount: hasThetaParam ? 1 : 2,
       };
     }
+    const impIdx = index - functions.length - parametric.length - polars.length;
     const compileExpr = implicitCompileExprs.get(index) ?? curve.expr;
     return {
       type: "implicit",
-      expr: compileWithContext(compileExpr, ["x", "y", ...paramNames], label),
+      expr: compileWithContext(compileExpr, ["x", "y", ...paramNames], label, form, `implicit[${impIdx}]`, undefined, curve.expr),
       iso: curve.iso ?? 0,
       resolution: curve.resolution ?? LIMITS.defaultImplicitResolution2D,
     };
@@ -780,10 +946,10 @@ export function parsePlot2D(source: string, parseYaml: YamlParser): CompiledPlot
     const label = `第 ${index + 1} 个 2D 向量`;
     const variables = [...paramNames];
     return {
-      x: compileWithContext(vec.x, variables, label),
-      y: compileWithContext(vec.y, variables, label),
-      dx: compileWithContext(vec.dx, variables, label),
-      dy: compileWithContext(vec.dy, variables, label),
+      x: compileWithContext(vec.x, variables, label, form, `vectors[${index}].x`),
+      y: compileWithContext(vec.y, variables, label, form, `vectors[${index}].y`),
+      dx: compileWithContext(vec.dx, variables, label, form, `vectors[${index}].dx`),
+      dy: compileWithContext(vec.dy, variables, label, form, `vectors[${index}].dy`),
     };
   });
 
@@ -791,56 +957,46 @@ export function parsePlot2D(source: string, parseYaml: YamlParser): CompiledPlot
     const label = `第 ${index + 1} 个 2D 点`;
     const variables = [...paramNames];
     return {
-      x: compileWithContext(pt.x, variables, label),
-      y: compileWithContext(pt.y, variables, label),
+      x: compileWithContext(pt.x, variables, label, form, `points[${index}].x`),
+      y: compileWithContext(pt.y, variables, label, form, `points[${index}].y`),
     };
   });
 
   const functionCurveExprs = functions.map((fn) => fn.y);
+  const warnings: Plot2DWarning[] = [];
   const compiledFills: CompiledPlot2D["fills"] = (fillSpecs ?? []).map((fill, index) => {
     const label = `第 ${index + 1} 个填充区域`;
-    const resolveBound = (
-      val: string | number | undefined,
-      isY2: boolean,
-    ): { expr: string; refCurveIndex?: number } => {
-      if (val === undefined) return { expr: "0" };
-      if (typeof val === "number") {
-        if (Number.isInteger(val) && val >= 0 && val < functionCurveExprs.length) {
-          if (isY2 && val === 0 && typeof fill.y1 === "string" && functionCurveExprs[0] === fill.y1.trim()) {
-            return { expr: "0" };
-          }
-          return { expr: functionCurveExprs[val], refCurveIndex: val };
-        }
-        return { expr: String(val) };
-      }
-      return { expr: val };
-    };
-    const b1 = resolveBound(fill.y1, false);
-    const b2 = resolveBound(fill.y2, true);
+    const r1 = resolveFillBound(fill.y1, false, fill.y1, functionCurveExprs, `fill[${index}].y1`);
+    const r2 = resolveFillBound(fill.y2, true, fill.y1, functionCurveExprs, `fill[${index}].y2`);
+    if (r1.warning !== undefined) warnings.push(r1.warning);
+    if (r2.warning !== undefined) warnings.push(r2.warning);
     const compiledDomain: [CompiledExpression, CompiledExpression] | undefined = fill.domain !== undefined
       ? [
-        compileWithContext(String(fill.domain[0]), [...paramNames], `${label} domain[0]`),
-        compileWithContext(String(fill.domain[1]), [...paramNames], `${label} domain[1]`),
+        compileWithContext(String(fill.domain[0]), [...paramNames], `${label} domain[0]`, form, `fill[${index}].domain[0]`),
+        compileWithContext(String(fill.domain[1]), [...paramNames], `${label} domain[1]`, form, `fill[${index}].domain[1]`),
       ]
       : undefined;
+    const refCurveIndex = r1.bound.kind === "reference" ? r1.bound.curveIndex : undefined;
     return {
-      y1: compileWithContext(b1.expr, ["x", ...paramNames], `${label} y1`),
-      y2: compileWithContext(b2.expr, ["x", ...paramNames], `${label} y2`),
+      y1: compileWithContext(r1.bound.expr, ["x", ...paramNames], `${label} y1`, form, `fill[${index}].y1`),
+      y2: compileWithContext(r2.bound.expr, ["x", ...paramNames], `${label} y2`, form, `fill[${index}].y2`),
+      y1Bound: r1.bound,
+      y2Bound: r2.bound,
       ...(compiledDomain !== undefined ? { domain: compiledDomain } : {}),
       where: fill.where ?? "all",
-      ...(b1.refCurveIndex !== undefined ? { refCurveIndex: b1.refCurveIndex } : {}),
+      ...(refCurveIndex !== undefined ? { refCurveIndex } : {}),
     };
   });
 
   const compiledRiemann: CompiledPlot2D["riemann"] = riemannSpec !== undefined
     ? {
-      expr: compileWithContext(riemannSpec.expr, ["x", ...paramNames], "riemann.expr"),
+      expr: compileWithContext(riemannSpec.expr, ["x", ...paramNames], "riemann.expr", form, "riemann.expr"),
       domain: [
-        compileWithContext(String(riemannSpec.domain[0]), [...paramNames], "riemann.domain[0]"),
-        compileWithContext(String(riemannSpec.domain[1]), [...paramNames], "riemann.domain[1]"),
+        compileWithContext(String(riemannSpec.domain[0]), [...paramNames], "riemann.domain[0]", form, "riemann.domain[0]"),
+        compileWithContext(String(riemannSpec.domain[1]), [...paramNames], "riemann.domain[1]", form, "riemann.domain[1]"),
       ],
       nExpr: riemannSpec.n !== undefined
-        ? compileWithContext(String(riemannSpec.n), [...paramNames], "riemann.n")
+        ? compileWithContext(String(riemannSpec.n), [...paramNames], "riemann.n", form, "riemann.n")
         : null,
       method: riemannSpec.method ?? "left",
     }
@@ -848,8 +1004,8 @@ export function parsePlot2D(source: string, parseYaml: YamlParser): CompiledPlot
 
   const compiledVectorField: CompiledPlot2D["vectorField"] = vectorFieldSpec !== undefined
     ? {
-      dx: compileWithContext(vectorFieldSpec.dx, ["x", "y", ...paramNames], "vectorField.dx"),
-      dy: compileWithContext(vectorFieldSpec.dy, ["x", "y", ...paramNames], "vectorField.dy"),
+      dx: compileWithContext(vectorFieldSpec.dx, ["x", "y", ...paramNames], "vectorField.dx", form, "vectorField.dx"),
+      dy: compileWithContext(vectorFieldSpec.dy, ["x", "y", ...paramNames], "vectorField.dy", form, "vectorField.dy"),
       density: vectorFieldSpec.density ?? LIMITS.defaultVectorFieldDensity,
       scale: vectorFieldSpec.scale ?? 1,
       streamlines: vectorFieldSpec.streamlines ?? false,
@@ -859,7 +1015,7 @@ export function parsePlot2D(source: string, parseYaml: YamlParser): CompiledPlot
 
   const compiledReadout: CompiledPlot2D["readout"] = (readoutSpecs ?? []).map((item, index) => ({
     label: item.label,
-    expr: compileWithContext(item.expr, [...paramNames], `第 ${index + 1} 个读数项`),
+    expr: compileWithContext(item.expr, [...paramNames], `第 ${index + 1} 个读数项`, form, `readout[${index}].expr`),
     ...(item.precision !== undefined ? { precision: item.precision } : {}),
   }));
 
@@ -872,6 +1028,7 @@ export function parsePlot2D(source: string, parseYaml: YamlParser): CompiledPlot
     riemann: compiledRiemann,
     vectorField: compiledVectorField,
     readout: compiledReadout,
+    ...(warnings.length > 0 ? { warnings } : {}),
     paramNames,
   };
 }

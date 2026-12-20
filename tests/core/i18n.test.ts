@@ -47,6 +47,13 @@ describe("bilingual UI i18n facade", () => {
       expect(s.stepPlayer.stepCounter(2, 5, "Visit").length).toBeGreaterThan(0);
       expect(s.notices.pngExported("a.png")).toContain("a.png");
       expect(s.notices.pngCopyFailed("err")).toContain("err");
+      expect(s.savePreview.title.length).toBeGreaterThan(0);
+      expect(s.savePreview.confirmBtn.length).toBeGreaterThan(0);
+      expect(s.savePreview.cancelBtn.length).toBeGreaterThan(0);
+      expect(s.savePreview.copyBtn.length).toBeGreaterThan(0);
+      expect(s.savePreview.copyFailedNotice.length).toBeGreaterThan(0);
+      expect(s.savePreview.noPreviewNotice.length).toBeGreaterThan(0);
+      expect(s.savePreview.semanticInvalidNotice.length).toBeGreaterThan(0);
     }
   });
 });

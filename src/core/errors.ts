@@ -17,6 +17,7 @@ export type ErrorCode =
 export interface FastVizErrorDetail {
   line?: number;
   column?: number;
+  field?: string;
   hint?: string;
 }
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { TemplateIO, TemplateLoadContext } from "../../src/templates";
+import { createRealYamlHelpers } from "../../fixtures/s0/yamlHelper";
+import { parseTemplateSource, type TemplateIO, type TemplateLoadContext } from "../../src/templates";
 import {
   dsTemplateFactory,
   epsilonClosure,
@@ -467,5 +468,171 @@ describe("fv-ds: parser, linear/hash views, deterministic graph layout & FSM sim
       expect(Number(r.getAttribute("y"))).toBeGreaterThanOrEqual(4);
     }
     arrInst.dispose();
+  });
+
+  it("S2.1a: routes @graph labeled edge shorthand to parseGraphOrFsmText and matches YAML edges identically", async () => {
+    const { parseYaml } = await createRealYamlHelpers();
+
+    const shorthandSrc = ["@graph", "A -> B: foo", "B -> C: bar"].join("\n");
+    const yamlSrc = ["@graph", "edges: [[A, B, foo], [B, C, bar]]"].join("\n");
+
+    const parsedShort = parseTemplateSource(shorthandSrc, parseYaml, "ds");
+    expect(parsedShort.templateId).toBe("ds");
+    expect(parsedShort.directive).toBe("graph");
+    expect(parsedShort.parsedYaml).toBeNull();
+    const specShort = parseDsSpec(makeCtx({
+      rawSource: parsedShort.rawSource,
+      bodySource: parsedShort.bodySource,
+      directive: parsedShort.directive,
+      parsedYaml: parsedShort.parsedYaml,
+    })) as GraphDsSpec;
+
+    const parsedYamlRes = parseTemplateSource(yamlSrc, parseYaml, "ds");
+    expect(parsedYamlRes.templateId).toBe("ds");
+    expect(parsedYamlRes.parsedYaml).not.toBeNull();
+    const specYaml = parseDsSpec(makeCtx({
+      rawSource: parsedYamlRes.rawSource,
+      bodySource: parsedYamlRes.bodySource,
+      directive: parsedYamlRes.directive,
+      parsedYaml: parsedYamlRes.parsedYaml,
+    })) as GraphDsSpec;
+
+    expect(specShort.type).toBe("graph");
+    expect(specShort.nodes.map((n) => n.id)).toEqual(["A", "B", "C"]);
+    expect(specShort.edges).toHaveLength(2);
+    expect(specShort.edges.map((e) => ({
+      from: e.from,
+      to: e.to,
+      label: e.label,
+      weight: e.weight,
+      directed: e.directed,
+    }))).toEqual([
+      { from: "A", to: "B", label: "foo", weight: "foo", directed: true },
+      { from: "B", to: "C", label: "bar", weight: "bar", directed: true },
+    ]);
+
+    // Must match YAML edges in nodes, direction, order, and labels
+    expect(specShort.nodes).toEqual(specYaml.nodes);
+    expect(specShort.edges).toEqual(specYaml.edges);
+    expect(specShort.directed).toBe(specYaml.directed);
+
+    // Adjacent boundary: edge label itself containing a colon + undirected edge + isolated node
+    const colonLabelSrc = ["@graph", "A -> B: k:v", "B -- C: 5", "D"].join("\n");
+    const parsedColon = parseTemplateSource(colonLabelSrc, parseYaml, "ds");
+    expect(parsedColon.parsedYaml).toBeNull();
+    const specColon = parseDsSpec(makeCtx({
+      rawSource: parsedColon.rawSource,
+      bodySource: parsedColon.bodySource,
+      directive: parsedColon.directive,
+      parsedYaml: parsedColon.parsedYaml,
+    })) as GraphDsSpec;
+    expect(specColon.nodes.map((n) => n.id)).toEqual(["A", "B", "C", "D"]);
+    expect(specColon.edges[0]?.label).toBe("k:v");
+    expect(specColon.edges[0]?.directed).toBe(true);
+    expect(specColon.edges[1]?.directed).toBe(false);
+    expect(specColon.edges[1]?.label).toBe("5");
+
+    // Valid YAML with block scalar containing arrow-like text stays on YAML branch
+    const blockScalarYaml = [
+      "@graph",
+      "title: |",
+      "  A -> B: foo",
+      "edges: [[A, B, foo]]",
+    ].join("\n");
+    const parsedBlock = parseTemplateSource(blockScalarYaml, parseYaml, "ds");
+    expect(parsedBlock.parsedYaml).not.toBeNull();
+    const specBlock = parseDsSpec(makeCtx({
+      rawSource: parsedBlock.rawSource,
+      bodySource: parsedBlock.bodySource,
+      directive: parsedBlock.directive,
+      parsedYaml: parsedBlock.parsedYaml,
+    })) as GraphDsSpec;
+    expect(specBlock.title).toBe("A -> B: foo");
+    expect(specBlock.edges).toHaveLength(1);
+
+    // Mixed YAML + shorthand must reject with explicit guidance
+    const mixedSrc = ["@graph", "nodes: [A, B, C]", "A -> B: foo"].join("\n");
+    expect(() => parseTemplateSource(mixedSrc, parseYaml, "ds")).toThrow(/混写|edges:/);
+
+    // Broken YAML must NOT silently fall back to shorthand
+    const brokenYaml = ["@graph", "edges: ["].join("\n");
+    expect(() => parseTemplateSource(brokenYaml, parseYaml, "ds")).toThrow(/YAML/);
+  });
+
+  it("S2.5b: validates hash bucket keys, duplicates, and 32-bucket capacity before allocation", () => {
+    // size 5: key 4 succeeds with empty buckets preserved and collision chain order intact
+    const ok4 = parseDsSpec(makeCtx({
+      directive: "hash",
+      parsedYaml: {
+        size: 5,
+        buckets: { 0: ["k1:10", "k2:20"], 4: ["k4:40"] },
+      },
+    }));
+    expect(ok4.type).toBe("hash-table");
+    if (ok4.type === "hash-table") {
+      expect(ok4.size).toBe(5);
+      expect(ok4.buckets).toHaveLength(5);
+      expect(ok4.buckets[0]).toEqual([{ key: "k1", value: "10" }, { key: "k2", value: "20" }]);
+      expect(ok4.buckets[1]).toEqual([]);
+      expect(ok4.buckets[4]).toEqual([{ key: "k4", value: "40" }]);
+    }
+
+    // size 5: keys 5, 40, -1, 1.5, huge key 100000000000000000000 all rejected before allocation
+    for (const badBuckets of [
+      { 5: ["k"] },
+      { 40: ["k"] },
+      { "-1": ["k"] },
+      { "1.5": ["k"] },
+      { "100000000000000000000": ["k"] },
+      { abc: ["k"] },
+    ]) {
+      expect(() => parseDsSpec(makeCtx({
+        directive: "hash",
+        parsedYaml: { size: 5, buckets: badBuckets },
+      }))).toThrow();
+    }
+
+    // Normalized duplicate bucket keys ("0" and "00") rejected
+    expect(() => parseDsSpec(makeCtx({
+      directive: "hash",
+      parsedYaml: { size: 5, buckets: { "0": ["a"], "00": ["b"] } },
+    }))).toThrow(/冲突|重复/);
+
+    // Omitting size: max key 31 succeeds (size 32), key 32 rejected, empty {} keeps default 5
+    const max31 = parseDsSpec(makeCtx({
+      directive: "hash",
+      parsedYaml: { buckets: { 31: ["last:31"] } },
+    }));
+    expect(max31.type).toBe("hash-table");
+    if (max31.type === "hash-table") {
+      expect(max31.size).toBe(32);
+      expect(max31.buckets).toHaveLength(32);
+      expect(max31.buckets[31]).toEqual([{ key: "last", value: "31" }]);
+    }
+
+    expect(() => parseDsSpec(makeCtx({
+      directive: "hash",
+      parsedYaml: { buckets: { 32: ["overflow"] } },
+    }))).toThrow(/32/);
+
+    const emptyMap = parseDsSpec(makeCtx({
+      directive: "hash",
+      parsedYaml: { buckets: {} },
+    }));
+    expect(emptyMap.type).toBe("hash-table");
+    if (emptyMap.type === "hash-table") {
+      expect(emptyMap.size).toBe(5);
+      expect(emptyMap.buckets).toHaveLength(5);
+    }
+
+    // Array buckets exceeding size or 32 rejected
+    expect(() => parseDsSpec(makeCtx({
+      directive: "hash",
+      parsedYaml: { size: 3, buckets: [[1], [2], [3], [4]] },
+    }))).toThrow(/size/);
+    expect(() => parseDsSpec(makeCtx({
+      directive: "hash",
+      parsedYaml: { buckets: Array.from({ length: 33 }, () => []) },
+    }))).toThrow(/32/);
   });
 });

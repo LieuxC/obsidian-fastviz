@@ -1,8 +1,11 @@
-import { MarkdownRenderChild, stringifyYaml, type App, type MarkdownSectionInformation } from "obsidian";
+import { MarkdownRenderChild, Notice, stringifyYaml, type App, type MarkdownSectionInformation } from "obsidian";
 import { parsePlot2D, type YamlParser } from "../src/core/config/plot2dConfig";
 import { normalizeSource } from "../src/core/config/normalizeSource";
 import { plot2dToYamlObject } from "../src/core/config/serialize";
+import { planPlot2DSave } from "../src/core/config/yamlPatch";
+import { validatePlot2DCandidate, type Plot2DAllowedChanges } from "../src/core/config/validateCandidate";
 import { hashString } from "../src/core/hash";
+import { getUiStrings } from "../src/core/i18n";
 import {
   automaticPlot2DXRange,
   automaticPlot2DYRange,
@@ -24,7 +27,7 @@ import { createToolbar } from "../src/render/ui/toolbar";
 import { Plot2DView } from "../src/render/svg/plot2dView";
 import type { Services } from "../src/main";
 import { copyStaticPngWithFallback, exportStaticPngToVault } from "./exportService";
-import { saveViewToBlock } from "./saveView";
+import { saveViewToBlock, saveViewWithPreview } from "./saveView";
 
 declare const __FASTVIZ_DEV__: boolean;
 
@@ -35,6 +38,69 @@ export interface Plot2DChildOptions {
   getSectionInfo: () => MarkdownSectionInformation | null;
   parseYaml: YamlParser;
   services: Services;
+}
+
+export function buildPlot2DSaveOverrides(model: Plot2DModel): NonNullable<Parameters<typeof plot2dToYamlObject>[1]> {
+  const paramValues: Record<string, number> = Object.create(null) as Record<string, number>;
+  model.compiled.spec.params.forEach((param, index) => {
+    Object.defineProperty(paramValues, param.name, {
+      value: model.paramValues[index] ?? param.value,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  });
+  const xChanged = Math.abs(model.xView.min - model.initialView.x.min) > 1e-9
+    || Math.abs(model.xView.max - model.initialView.x.max) > 1e-9;
+  const yChanged = Math.abs(model.yView.min - model.initialView.y.min) > 1e-9
+    || Math.abs(model.yView.max - model.initialView.y.max) > 1e-9;
+  const overrides: NonNullable<Parameters<typeof plot2dToYamlObject>[1]> = {
+    x: xChanged ? model.xView : undefined,
+    y: yChanged ? model.yView : undefined,
+    paramValues,
+  };
+  if (model.styleReset === true) {
+    overrides.style = null;
+  } else if (model.styleOverride !== null) {
+    overrides.style = model.styleOverride;
+  }
+  return overrides;
+}
+
+export function buildPlot2DAllowedChanges(model: Plot2DModel): Plot2DAllowedChanges {
+  const spec = model.compiled.spec;
+  const allowed: Plot2DAllowedChanges = {};
+
+  const xChanged = Math.abs(model.xView.min - model.initialView.x.min) > 1e-9
+    || Math.abs(model.xView.max - model.initialView.x.max) > 1e-9;
+  const yChanged = Math.abs(model.yView.min - model.initialView.y.min) > 1e-9
+    || Math.abs(model.yView.max - model.initialView.y.max) > 1e-9;
+  if (xChanged) allowed.x = { ...model.xView };
+  if (yChanged) allowed.y = { ...model.yView };
+
+  const changedParams: Record<string, number> = Object.create(null) as Record<string, number>;
+  let hasChangedParam = false;
+  spec.params.forEach((param, index) => {
+    const current = model.paramValues[index] ?? param.value;
+    if (current !== param.value) {
+      hasChangedParam = true;
+      Object.defineProperty(changedParams, param.name, {
+        value: current,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+  if (hasChangedParam) allowed.paramValues = changedParams;
+
+  if (model.styleReset === true) {
+    allowed.style = null;
+  } else if (model.styleOverride !== null) {
+    allowed.style = model.styleOverride;
+  }
+
+  return allowed;
 }
 
 export class Plot2DChild extends MarkdownRenderChild {
@@ -251,6 +317,7 @@ export class Plot2DChild extends MarkdownRenderChild {
       compiled,
       paramValues,
       styleOverride: null,
+      styleReset: false,
       hiddenCurves: new Set<number>(),
       xView,
       yView,
@@ -297,32 +364,57 @@ export class Plot2DChild extends MarkdownRenderChild {
   private async saveView(): Promise<void> {
     const model = this.model;
     if (model === null) return;
-    const paramValues: Record<string, number> = Object.create(null) as Record<string, number>;
-    model.compiled.spec.params.forEach((param, index) => {
-      Object.defineProperty(paramValues, param.name, {
-        value: model.paramValues[index] ?? param.value,
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      });
-    });
-    const xChanged = Math.abs(model.xView.min - model.initialView.x.min) > 1e-9
-      || Math.abs(model.xView.max - model.initialView.x.max) > 1e-9;
-    const yChanged = Math.abs(model.yView.min - model.initialView.y.min) > 1e-9
-      || Math.abs(model.yView.max - model.initialView.y.max) > 1e-9;
-    const newBody = stringifyYaml(plot2dToYamlObject(model.compiled.spec, {
-      x: xChanged ? model.xView : undefined,
-      y: yChanged ? model.yView : undefined,
-      paramValues,
-      style: model.styleOverride ?? model.compiled.spec.style ?? null,
-    })).trimEnd();
+    const overrides = buildPlot2DSaveOverrides(model);
+    const allowedChanges = buildPlot2DAllowedChanges(model);
+    let fullCandidate: string;
+    try {
+      fullCandidate = stringifyYaml(plot2dToYamlObject(model.compiled.spec, overrides)).trimEnd();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      new Notice(getUiStrings().notices.saveFailed(message));
+      return;
+    }
+    const plan = planPlot2DSave(this.options.source, allowedChanges, fullCandidate, this.options.parseYaml);
+    if (plan.mode === "invalid") {
+      new Notice(getUiStrings().notices.saveFailed(plan.validation?.summary ?? "候选配置复验失败"));
+      return;
+    }
+    if (plan.mode === "needs-preview") {
+      await saveViewWithPreview(
+        this.options.app,
+        this.options.sourcePath,
+        this.options.getSectionInfo,
+        this.options.source,
+        plan.candidateBody,
+        "plot",
+        {
+          reasonText: plan.reasonText,
+          isL1ToL2: plan.reason === "l1-to-l2",
+          validateCandidate: (candidate) => validatePlot2DCandidate(
+            this.options.source,
+            candidate,
+            this.options.parseYaml,
+            allowedChanges,
+          ),
+        },
+      );
+      return;
+    }
     await saveViewToBlock(
       this.options.app,
       this.options.sourcePath,
       this.options.getSectionInfo,
       this.options.source,
-      newBody,
+      plan.candidateBody,
       "plot",
+      {
+        validateCandidate: (candidate) => validatePlot2DCandidate(
+          this.options.source,
+          candidate,
+          this.options.parseYaml,
+          allowedChanges,
+        ),
+      },
     );
   }
 }

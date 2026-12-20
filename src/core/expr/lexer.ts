@@ -58,12 +58,49 @@ export function tokenize(source: string): Token[] {
       continue;
     }
 
+    if (char === "π") {
+      tokens.push({ kind: "IDENT", text: "pi", rawText: char, pos });
+      pos += 1;
+      continue;
+    }
+
+    if (char === "×") {
+      tokens.push({ kind: "STAR", text: "*", rawText: char, pos });
+      pos += 1;
+      continue;
+    }
+
+    if (char === "−") {
+      tokens.push({ kind: "MINUS", text: "-", rawText: char, pos });
+      pos += 1;
+      continue;
+    }
+
+    // Longest-match two-character comparison operators before single-character lookup
+    const twoChar = source.slice(pos, pos + 2);
+    const twoCharKind: TokenKind | undefined = twoChar === "<="
+      ? "LTE"
+      : twoChar === ">="
+        ? "GTE"
+        : twoChar === "=="
+          ? "EQ"
+          : twoChar === "!="
+            ? "NEQ"
+            : undefined;
+    if (twoCharKind !== undefined) {
+      tokens.push({ kind: twoCharKind, text: twoChar, pos });
+      pos += 2;
+      continue;
+    }
+
     const kinds: Partial<Record<string, TokenKind>> = {
       "+": "PLUS",
       "-": "MINUS",
       "*": "STAR",
       "/": "SLASH",
       "^": "CARET",
+      "<": "LT",
+      ">": "GT",
       "(": "LPAREN",
       ")": "RPAREN",
       ",": "COMMA",

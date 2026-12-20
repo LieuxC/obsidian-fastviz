@@ -294,15 +294,16 @@ function parseSandboxStyle(value: unknown): PlotStyle | null {
 export function parseSandboxConfig(
   source: string,
   parseYaml: YamlParser,
-  defaultNetwork: SandboxNetwork,
+  defaultNetwork: SandboxNetwork = "none",
 ): SandboxConfig {
+  const effectiveDefault: SandboxNetwork = defaultNetwork === "cdn" ? "cdn" : "none";
   if (source.trimStart().startsWith("<")) {
     return {
       html: source,
       src: null,
       height: 480,
       autoHeight: true,
-      network: defaultNetwork,
+      network: effectiveDefault,
       title: "交互式 HTML 演示",
       props: null,
       params: [],
@@ -319,7 +320,7 @@ export function parseSandboxConfig(
     invalid("沙箱配置必须指定 HTML 文件 src。");
   }
 
-  const network = raw.network === undefined ? defaultNetwork : raw.network;
+  const network = raw.network === undefined ? effectiveDefault : raw.network;
   if (network !== "none" && network !== "cdn") {
     invalid("network 必须是 none 或 cdn。");
   }

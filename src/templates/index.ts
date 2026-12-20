@@ -1,7 +1,15 @@
+import {
+  hasYamlMappingKey,
+  stripOuterObsidianCommentsPreservingLines,
+  wrapYamlParseError,
+} from "../core/config/detect";
+import { normalizeLineEndings } from "../core/config/normalizeSource";
 import { FastVizError } from "../core/errors";
 import type { YamlParser } from "../core/config/plot3dConfig";
+import type { CandidateValidationResult } from "../core/config/validateCandidate";
 import type { Services } from "../main";
 import { dsTemplateFactory } from "./ds";
+import { classifyGraphOrFsmBody, normalizeDsType } from "./ds/parser";
 import { matrixTemplateFactory } from "./matrix";
 import { memTemplateFactory } from "./mem";
 import { PipelineInstance } from "./pipeline/pipelineInstance";
@@ -9,12 +17,22 @@ import { parsePipelineData } from "./pipeline/validate";
 import { treeTemplateFactory } from "./tree";
 import { vennTemplateFactory } from "./venn";
 
+export interface TemplateSaveOptions {
+  mode?: "in-place" | "needs-manual";
+  reason?: string;
+  validateCandidate?: (
+    candidateBody: string,
+    parseYaml: YamlParser,
+    parseTemplate?: typeof parseTemplateSource,
+  ) => CandidateValidationResult;
+}
+
 export interface TemplateIO {
   readText(path: string, maxBytes: number): Promise<string>;
   services: Services;
   onCopyPng?: (layer: HTMLDivElement) => Promise<void>;
   onExportPng?: (layer: HTMLDivElement, suffix?: string) => Promise<void>;
-  onSaveSource?: (newBody: string) => Promise<boolean>;
+  onSaveSource?: (newBody: string, options?: TemplateSaveOptions) => Promise<boolean>;
 }
 
 export interface TemplateLoadContext {
@@ -145,6 +163,57 @@ const factories = new Map<string, TemplateFactory>([
   [matrixTemplateFactory.id, matrixTemplateFactory],
 ]);
 
+const SUBTYPE_SYNONYM_MAP: Readonly<Record<string, string>> = {
+  // ds synonyms
+  array: "array",
+  arr: "array",
+  list: "linked-list",
+  "linked-list": "linked-list",
+  linkedlist: "linked-list",
+  stack: "stack",
+  queue: "queue",
+  deque: "deque",
+  hash: "hash-table",
+  "hash-table": "hash-table",
+  hashtable: "hash-table",
+  graph: "graph",
+  dag: "graph",
+  digraph: "graph",
+  fsm: "fsm",
+  dfa: "fsm",
+  nfa: "fsm",
+  automaton: "fsm",
+  // tree subtypes
+  bst: "bst",
+  avl: "avl",
+  rbtree: "rbtree",
+  trie: "trie",
+  segment: "segment",
+  btree: "btree",
+  bplustree: "bplustree",
+  heap: "heap",
+  // mem subtypes
+  bitfield: "bitfield",
+  memory: "memory",
+  struct: "struct",
+  // venn / matrix subtypes
+  euler: "euler",
+  transform: "transform",
+};
+
+function normalizeCanonicalSubtype(templateId: string, aliasDirective: string | null): string | null {
+  if (aliasDirective === null) return null;
+  const lowered = aliasDirective.trim().toLowerCase();
+  if (lowered.length === 0 || lowered === templateId) return null;
+  if (templateId === "ds") {
+    return normalizeDsType(lowered) ?? SUBTYPE_SYNONYM_MAP[lowered] ?? lowered;
+  }
+  if (templateId === "pipeline-schedule" && (lowered === "pipeline" || lowered === "pipeline-schedule")) {
+    return null;
+  }
+  return SUBTYPE_SYNONYM_MAP[lowered] ?? lowered;
+}
+
 export function resolveTemplateId(rawId: string): { templateId: string; aliasDirective: string | null } {
   const trimmed = rawId.trim();
   if (factories.has(trimmed)) {
@@ -161,30 +230,48 @@ export function resolveTemplateId(rawId: string): { templateId: string; aliasDir
       aliasDirective: mapped !== lowered ? lowered : null,
     };
   }
+  const dsAlias = normalizeDsType(lowered);
+  if (dsAlias !== null) {
+    return {
+      templateId: "ds",
+      aliasDirective: dsAlias,
+    };
+  }
   return { templateId: trimmed, aliasDirective: null };
 }
 
-export function extractDirective(rawSource: string): { directive: string | null; bodySource: string } {
-  const normalized = rawSource.replace(/\r\n?/g, "\n");
+function extractDirectiveWithOffset(rawSource: string): {
+  directive: string | null;
+  bodySource: string;
+  lineOffset: number;
+} {
+  const normalized = normalizeLineEndings(rawSource);
   const lines = normalized.split("\n");
-  let firstNonEmpty = -1;
+  let firstSubstantive = -1;
   for (let i = 0; i < lines.length; i += 1) {
-    if ((lines[i] ?? "").trim().length > 0) {
-      firstNonEmpty = i;
-      break;
+    const trimmed = (lines[i] ?? "").trim();
+    if (trimmed.length === 0 || trimmed.startsWith("#") || trimmed.startsWith("%%")) {
+      continue;
     }
+    firstSubstantive = i;
+    break;
   }
-  if (firstNonEmpty === -1) {
-    return { directive: null, bodySource: normalized };
+  if (firstSubstantive === -1) {
+    return { directive: null, bodySource: normalized, lineOffset: 0 };
   }
-  const firstLine = (lines[firstNonEmpty] ?? "").trim();
+  const firstLine = (lines[firstSubstantive] ?? "").trim();
   const match = DIRECTIVE_LINE_RE.exec(firstLine);
   if (match === null || match[1] === undefined) {
-    return { directive: null, bodySource: normalized };
+    return { directive: null, bodySource: normalized, lineOffset: 0 };
   }
   const directive = match[1].toLowerCase();
-  const rest = lines.slice(firstNonEmpty + 1).join("\n");
-  return { directive, bodySource: rest };
+  const rest = lines.slice(firstSubstantive + 1).join("\n");
+  return { directive, bodySource: rest, lineOffset: firstSubstantive + 1 };
+}
+
+export function extractDirective(rawSource: string): { directive: string | null; bodySource: string } {
+  const { directive, bodySource } = extractDirectiveWithOffset(rawSource);
+  return { directive, bodySource };
 }
 
 export function parseTemplateSource(
@@ -192,20 +279,58 @@ export function parseTemplateSource(
   parseYaml: YamlParser,
   defaultTemplateId?: string,
 ): ParsedTemplateSource {
-  const { directive, bodySource } = extractDirective(rawSource);
+  const { directive, bodySource, lineOffset } = extractDirectiveWithOffset(rawSource);
+
+  const directiveResolved = directive !== null ? resolveTemplateId(directive) : null;
+  const defaultResolved = defaultTemplateId !== undefined && defaultTemplateId.trim().length > 0
+    ? resolveTemplateId(defaultTemplateId)
+    : null;
+
+  const candidateTemplateId = directiveResolved?.templateId ?? defaultResolved?.templateId ?? null;
+  const candidateDirective = directive ?? defaultResolved?.aliasDirective ?? null;
+  const candidateDsType = candidateTemplateId === "ds" ? normalizeDsType(candidateDirective) : null;
+
+  const shouldCheckGraphShorthand = candidateTemplateId === "ds"
+    && (candidateDsType === null || candidateDsType === "graph" || candidateDsType === "fsm");
+
+  if (shouldCheckGraphShorthand && bodySource.trim().length > 0) {
+    const kind = classifyGraphOrFsmBody(bodySource);
+    if (kind === "mixed") {
+      throw new FastVizError(
+        "CONFIG_INVALID",
+        "检测到 YAML 字段与图边简写混写。请统一改用纯简写（例如每行 `A -> B: foo`）或完整 YAML（例如 `edges: [[A, B, foo]]`）。",
+      );
+    }
+    if (kind === "shorthand") {
+      return {
+        templateId: "ds",
+        directive: candidateDirective,
+        rawSource,
+        bodySource,
+        parsedYaml: null,
+      };
+    }
+  }
 
   let parsedYaml: Record<string, unknown> | null = null;
-  let yamlError: string | null = null;
+  let yamlFailure: unknown = null;
+  let hasYamlFailure = false;
+  const yamlText = stripOuterObsidianCommentsPreservingLines(bodySource);
 
-  if (bodySource.trim().length > 0) {
+  if (yamlText.trim().length > 0) {
     try {
-      const parsed: unknown = parseYaml(bodySource);
+      const parsed: unknown = parseYaml(yamlText);
       if (isPlainRecord(parsed)) {
         parsedYaml = parsed;
       }
     } catch (error) {
-      yamlError = error instanceof Error ? error.message : String(error);
+      hasYamlFailure = true;
+      yamlFailure = error;
     }
+  }
+
+  if (hasYamlFailure && (hasYamlMappingKey(bodySource) || (directive === null && defaultResolved === null))) {
+    throw wrapYamlParseError(yamlFailure, yamlText, lineOffset, "fastviz YAML 配置无法解析：");
   }
 
   const yamlTemplateField = parsedYaml !== null && typeof parsedYaml.template === "string"
@@ -213,20 +338,44 @@ export function parseTemplateSource(
     : "";
 
   if (yamlTemplateField.length > 0) {
-    const resolved = resolveTemplateId(yamlTemplateField);
+    const yamlResolved = resolveTemplateId(yamlTemplateField);
+    if (directiveResolved !== null) {
+      const dirSub = normalizeCanonicalSubtype(directiveResolved.templateId, directive);
+      const yamlSub = normalizeCanonicalSubtype(yamlResolved.templateId, yamlResolved.aliasDirective);
+      const templateMismatch = directiveResolved.templateId !== yamlResolved.templateId;
+      const subtypeMismatch = !templateMismatch && dirSub !== null && yamlSub !== null && dirSub !== yamlSub;
+      if (templateMismatch || subtypeMismatch) {
+        const dirDesc = dirSub !== null
+          ? `@${directive}（${directiveResolved.templateId}/${dirSub}）`
+          : `@${directive}（${directiveResolved.templateId}）`;
+        const yamlDesc = yamlSub !== null
+          ? `template: ${yamlTemplateField}（${yamlResolved.templateId}/${yamlSub}）`
+          : `template: ${yamlTemplateField}（${yamlResolved.templateId}）`;
+        throw new FastVizError(
+          "CONFIG_INVALID",
+          `模板指令与 template 字段冲突：指令 ${dirDesc} 与配置 ${yamlDesc} 不一致，请只保留一个或改为同一模板。`,
+        );
+      }
+      return {
+        templateId: yamlResolved.templateId,
+        directive: dirSub !== null ? directive : (yamlResolved.aliasDirective ?? directive),
+        rawSource,
+        bodySource,
+        parsedYaml,
+      };
+    }
     return {
-      templateId: resolved.templateId,
-      directive: directive ?? resolved.aliasDirective,
+      templateId: yamlResolved.templateId,
+      directive: yamlResolved.aliasDirective,
       rawSource,
       bodySource,
       parsedYaml,
     };
   }
 
-  if (directive !== null) {
-    const resolved = resolveTemplateId(directive);
+  if (directiveResolved !== null) {
     return {
-      templateId: resolved.templateId,
+      templateId: directiveResolved.templateId,
       directive,
       rawSource,
       bodySource,
@@ -234,20 +383,16 @@ export function parseTemplateSource(
     };
   }
 
-  if (defaultTemplateId !== undefined && defaultTemplateId.trim().length > 0) {
-    const resolved = resolveTemplateId(defaultTemplateId);
+  if (defaultResolved !== null) {
     return {
-      templateId: resolved.templateId,
-      directive: resolved.aliasDirective,
+      templateId: defaultResolved.templateId,
+      directive: defaultResolved.aliasDirective,
       rawSource,
       bodySource,
       parsedYaml,
     };
   }
 
-  if (yamlError !== null) {
-    throw new FastVizError("CONFIG_INVALID", `fastviz YAML 配置无法解析：${yamlError}`);
-  }
   if (parsedYaml === null) {
     throw new FastVizError("CONFIG_INVALID", "fastviz 配置必须是键值对象或以 @指令 开头。");
   }

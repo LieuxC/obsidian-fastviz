@@ -14,9 +14,10 @@ import {
   type ParsedTemplateSource,
   type TemplateInstance,
   type TemplateIO,
+  type TemplateSaveOptions,
 } from "../src/templates";
 import { copyStaticPngWithFallback, exportStaticPngToVault } from "./exportService";
-import { saveViewToBlock } from "./saveView";
+import { saveViewToBlock, saveViewWithPreview } from "./saveView";
 import { readVaultTextFile, watchVaultFileModify } from "./vaultFiles";
 
 const MAX_TEMPLATE_BYTES = 5 * 1024 * 1024;
@@ -114,8 +115,8 @@ export class TemplateChild extends MarkdownRenderChild {
       services: this.options.services,
       onCopyPng: (layer) => this.copyPng(layer),
       onExportPng: (layer, suffix) => this.exportPng(layer, suffix),
-      onSaveSource: this.options.getSectionInfo !== undefined
-        ? (newBody) => this.saveSource(newBody)
+      onSaveSource: this.options.getSectionInfo !== undefined && parsed.templateId === "venn"
+        ? (newBody, options) => this.saveSource(newBody, options)
         : undefined,
     };
     let next: TemplateInstance | null = null;
@@ -196,8 +197,27 @@ export class TemplateChild extends MarkdownRenderChild {
     });
   }
 
-  private async saveSource(newBody: string): Promise<boolean> {
-    if (this.options.getSectionInfo === undefined) return false;
+  private async saveSource(newBody: string, options?: TemplateSaveOptions): Promise<boolean> {
+    if (this.options.getSectionInfo === undefined || this.parsed?.templateId !== "venn") return false;
+    const mode = options?.mode ?? "in-place";
+
+    if (mode === "needs-manual") {
+      return saveViewWithPreview(
+        this.options.app,
+        this.options.sourcePath,
+        this.options.getSectionInfo,
+        this.options.source,
+        newBody,
+        this.options.language ?? "fastviz",
+        {
+          reasonText: options?.reason,
+          validateCandidate: options?.validateCandidate !== undefined
+            ? (candidate) => options.validateCandidate!(candidate, this.options.parseYaml, parseTemplateSource)
+            : undefined,
+        },
+      );
+    }
+
     return saveViewToBlock(
       this.options.app,
       this.options.sourcePath,
@@ -205,6 +225,11 @@ export class TemplateChild extends MarkdownRenderChild {
       this.options.source,
       newBody,
       this.options.language ?? "fastviz",
+      options?.validateCandidate !== undefined
+        ? {
+          validateCandidate: (candidate) => options.validateCandidate!(candidate, this.options.parseYaml, parseTemplateSource),
+        }
+        : undefined,
     );
   }
 

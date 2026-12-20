@@ -7,10 +7,11 @@ import type { FrameScheduler } from "../../core/runtime/frameScheduler";
 import type { Diagnostics } from "../../core/runtime/diagnostics";
 import type { ThemeSource } from "../../core/types";
 import { applyCssProps } from "../../render/svg/svgUtil";
-import type { PipelineData, PipelineState } from "./schema";
+import type { PipelineData, PipelineScheduleDiagnostics, PipelineState } from "./schema";
 import { getActiveEventIds, getPipelineTotalTime, formatTime } from "./palette";
 import { TopologyView } from "./topologyView";
 import { TimelineView } from "./timelineView";
+import { diagnosePipelineSchedule } from "./validate";
 
 export interface PipelineInstanceOptions {
   data: PipelineData;
@@ -91,10 +92,44 @@ export class PipelineInstance {
     root.tabIndex = 0;
     applyCssProps(root, { "--fv-min-height": `${this.options.height}px` });
 
+    const diagnostics: PipelineScheduleDiagnostics = this.options.data.diagnostics
+      ?? diagnosePipelineSchedule(this.options.data.schedule.events, this.options.data.schedule.timeUnit);
+    root.dataset.scheduleValid = diagnostics.scheduleValid ? "true" : "false";
+
     root.createDiv({
       cls: "fastviz-pipeline-title",
       text: this.options.data.title ?? "流水线调度",
     });
+
+    if (!diagnostics.scheduleValid) {
+      const diagStrings = getUiStrings().pipelineDiagnostics;
+      let bannerText: string;
+      if (diagnostics.issues.length > 0) {
+        const parts = diagnostics.issues.map((issue) => {
+          if (issue.kind === "dependency-cycle") {
+            return diagStrings.cycleIssue(issue.cycleIds, issue.paths);
+          }
+          const fmt = (n: number): string => Number(n.toPrecision(12)).toString();
+          return diagStrings.timingIssue(
+            issue.eventId,
+            issue.dependencyId,
+            fmt(issue.predecessorEnd),
+            fmt(issue.successorStart),
+            fmt(issue.overlapAmount),
+            issue.timeUnit,
+            issue.path,
+          );
+        });
+        bannerText = `${diagStrings.bannerPrefix(diagnostics.issues.length)}${parts.join("; ")}`;
+      } else {
+        bannerText = diagStrings.incompleteData;
+      }
+      root.createDiv({
+        cls: "fastviz-pipeline-diagnostics",
+        text: bannerText,
+        attr: { role: "status", "data-issue-count": String(diagnostics.issues.length) },
+      });
+    }
 
     const topoHeight = Math.min(360, Math.max(180, Math.round(this.options.height * 0.34)));
     const topologyHost = root.createDiv({ cls: "fastviz-pipeline-topology" });

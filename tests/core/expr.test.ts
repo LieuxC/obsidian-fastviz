@@ -87,4 +87,102 @@ describe("expression compiler", () => {
     expect(Number.isFinite(checksum)).toBe(true);
     console.info(`[FastViz] x^2 + y^2: 40000 次求值 ${elapsed.toFixed(2)} ms`);
   });
+
+  it("S2.3a: locks existing precedence, implicit multiply, if(>0) semantics, sinc, and unknown-function rejection", () => {
+    expect(evaluateConstant("2pi")).toBeCloseTo(2 * Math.PI, 12);
+    expect(compileExpression("3(x+1)", ["x"]).evaluate(Float64Array.of(2))).toBe(9);
+    expect(evaluateConstant("2^3^2")).toBe(512);
+    expect(evaluateConstant("-2^2")).toBe(-4);
+    expect(evaluateConstant("2^-2")).toBeCloseTo(0.25, 12);
+
+    const ifExpr = compileExpression("if(x, sin(x)/x, 1)", ["x"]);
+    expect(ifExpr.evaluate(Float64Array.of(-2))).toBe(1);
+    expect(ifExpr.evaluate(Float64Array.of(0))).toBe(1);
+    expect(ifExpr.evaluate(Float64Array.of(2))).toBeCloseTo(Math.sin(2) / 2, 12);
+
+    const sincExpr = compileExpression("sinc(x)", ["x"]);
+    expect(sincExpr.evaluate(Float64Array.of(0))).toBe(1);
+    expect(sincExpr.evaluate(Float64Array.of(-2))).toBeCloseTo(0.45464871341284085, 12);
+
+    expectError("sni(x)", ["x"], "EXPR_UNKNOWN_FUNCTION");
+  });
+
+  it("S2.3b: maps controlled Unicode math symbols (π, ×, −) while preserving offsets and rejecting lookalikes", () => {
+    expect(evaluateConstant("π")).toBeCloseTo(Math.PI, 12);
+    expect(evaluateConstant("2×π")).toBeCloseTo(2 * Math.PI, 12);
+    expect(evaluateConstant("2π")).toBeCloseTo(2 * Math.PI, 12);
+    expect(evaluateConstant("−2")).toBe(-2);
+    expect(evaluateConstant("−2^2")).toBe(-4);
+    expect(compileExpression("2×x − π", ["x"]).evaluate(Float64Array.of(3))).toBeCloseTo(6 - Math.PI, 12);
+
+    // Adjacent lookalikes must fail at their exact original 1-based column
+    const divErr = expectError("2×π ÷ 2", [], "EXPR_SYNTAX");
+    expect(divErr.detail?.column).toBe(5);
+    const enDashErr = expectError("−2 – 1", [], "EXPR_SYNTAX");
+    expect(enDashErr.detail?.column).toBe(4);
+    const dotErr = expectError("2·π", [], "EXPR_SYNTAX");
+    expect(dotErr.detail?.column).toBe(2);
+
+    // π stays a standalone constant, not merged into an identifier
+    expectError("xπ", ["x"], "EXPR_SYNTAX");
+    // Error column after Unicode symbols remains exact
+    const symErr = expectError("2×π + badvar", [], "EXPR_UNKNOWN_SYMBOL");
+    expect(symErr.detail?.column).toBe(7);
+  });
+
+  it("S2.3c: supports implicit multiplication only for declared variables/params before parentheses", () => {
+    expect(compileExpression("x(x+1)", ["x"]).evaluate(Float64Array.of(2))).toBe(6);
+    expect(compileExpression("x(x+1)^2", ["x"]).evaluate(Float64Array.of(2))).toBe(18);
+    expect(compileExpression("-x(x+1)", ["x"]).evaluate(Float64Array.of(2))).toBe(-6);
+    expect(compileExpression("a(b(x+1))", ["x", "a", "b"]).evaluate(Float64Array.of(2, 3, 4))).toBe(36);
+    expect(compileExpression("max(x(x+1), y(y-1))", ["x", "y"]).evaluate(Float64Array.of(2, 4))).toBe(12);
+    expect(compileExpression("u(v+1)", ["u", "v"]).evaluate(Float64Array.of(3, 5))).toBe(18);
+
+    // Known functions still parse as calls, unknown functions still fail with EXPR_UNKNOWN_FUNCTION
+    expect(compileExpression("sin(x)", ["x"]).evaluate(Float64Array.of(Math.PI / 2))).toBeCloseTo(1, 12);
+    const misspelled = expectError("sni(x)", ["x"], "EXPR_UNKNOWN_FUNCTION");
+    expect(misspelled.detail?.column).toBe(1);
+
+    // Comma or empty parens after declared variable must fail with syntax error at original column
+    const commaErr = expectError("x(1, 2)", ["x"], "EXPR_SYNTAX");
+    expect(commaErr.detail?.column).toBe(4);
+    const emptyErr = expectError("x()", ["x"], "EXPR_SYNTAX");
+    expect(emptyErr.detail?.column).toBe(3);
+
+    // Existing precedence & implicit multiply stay stable
+    expect(evaluateConstant("2pi")).toBeCloseTo(2 * Math.PI, 12);
+    expect(compileExpression("3(x+1)", ["x"]).evaluate(Float64Array.of(2))).toBe(9);
+    expect(evaluateConstant("2^3^2")).toBe(512);
+  });
+
+  it("S2.3e: evaluates comparison operators (<, <=, >, >=, ==, !=) with arithmetic precedence, 1/0 mapping, NaN handling, and no chaining", () => {
+    const relu = compileExpression("if(x>0,x,0)", ["x"]);
+    expect(relu.evaluate(Float64Array.of(-1))).toBe(0);
+    expect(relu.evaluate(Float64Array.of(0))).toBe(0);
+    expect(relu.evaluate(Float64Array.of(2))).toBe(2);
+
+    expect(evaluateConstant("1+2>2*1")).toBe(1);
+    expect(evaluateConstant("2+2==4")).toBe(1);
+    expect(evaluateConstant("2+2!=4")).toBe(0);
+    expect(evaluateConstant("2<=2")).toBe(1);
+    expect(evaluateConstant("2>=3")).toBe(0);
+    expect(evaluateConstant("1<2")).toBe(1);
+
+    // Non-finite inputs return NaN (and if(NaN, a, b) takes else branch b)
+    const cmp = compileExpression("x == y", ["x", "y"]);
+    expect(Number.isNaN(cmp.evaluate(Float64Array.of(Number.NaN, Number.NaN)))).toBe(true);
+    expect(Number.isNaN(cmp.evaluate(Float64Array.of(Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY)))).toBe(true);
+    expect(relu.evaluate(Float64Array.of(Number.NaN))).toBe(0);
+
+    // Chained comparisons and single `=` in expression are rejected
+    expectError("1 < x < 2", ["x"], "EXPR_SYNTAX");
+    expectError("x == y == 1", ["x", "y"], "EXPR_SYNTAX");
+    expectError("x = 1", ["x"], "EXPR_SYNTAX");
+
+    // Parenthesized comparison works cleanly
+    expect(compileExpression("(x > 0) == 1", ["x"]).evaluate(Float64Array.of(3))).toBe(1);
+    // Legacy numeric if(cond, a, b) unchanged
+    expect(compileExpression("if(x, 10, 20)", ["x"]).evaluate(Float64Array.of(-2))).toBe(20);
+    expect(compileExpression("if(x, 10, 20)", ["x"]).evaluate(Float64Array.of(2))).toBe(10);
+  });
 });

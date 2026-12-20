@@ -9,9 +9,12 @@ import {
   generateVennPresets,
   hitTestBitmask,
   parseVennSource,
+  prepareVennSaveCandidate,
   solveEulerLayout,
+  validateVennCandidate,
   vennTemplateFactory,
 } from "../../src/templates/venn";
+import { createRealYamlHelpers } from "../../fixtures/s0/yamlHelper";
 import { createMockDom, createMockServices, type MockElement } from "../sandbox/domStub";
 
 function createTestIo(overrides?: Partial<TemplateIO>) {
@@ -607,5 +610,81 @@ describe("fv-venn DOM view, presets, hit-testing, and lifecycle", () => {
     expect(highlighted[0]!.getAttribute("data-region-mask")).toBe("3");
 
     inst.dispose();
+  });
+});
+
+describe("S1.3c protected Venn save candidate preparation and validation", () => {
+  it("updates simple highlight expression in-place while preserving inline comment, sets, counts, title, and layout", async () => {
+    const { parseYaml } = await createRealYamlHelpers();
+    const raw = [
+      "@euler",
+      "title: My Euler",
+      "sets:",
+      "  - {id: A, size: 100}",
+      "  - {id: B, size: 80}",
+      "intersections:",
+      "  \"A & B\": 30",
+      "highlight: \"A & B\"  # keep this comment",
+    ].join("\n");
+
+    const prep = prepareVennSaveCandidate(raw, { highlight: "A - B" });
+    expect(prep.mode).toBe("in-place");
+    expect(prep.candidateBody).toContain("highlight: \"A - B\"  # keep this comment");
+    expect(prep.candidateBody).toContain("title: My Euler");
+    expect(prep.candidateBody).toContain("\"A & B\": 30");
+
+    const check = validateVennCandidate(raw, prep.candidateBody, parseYaml, undefined, { highlight: "A - B" });
+    expect(check.ok).toBe(true);
+    expect(check.issues).toEqual([]);
+  });
+
+  it("handles multiline block scalar highlight without eating or orphaning lines and flags needs-manual with copyable candidate", async () => {
+    const { parseYaml } = await createRealYamlHelpers();
+    const raw = [
+      "title: Multiline Highlight",
+      "sets:",
+      "  - {id: A, size: 50}",
+      "  - {id: B, size: 40}",
+      "highlight: |",
+      "  A & B",
+      "intersections:",
+      "  \"A & B\": 10",
+    ].join("\n");
+
+    const prep = prepareVennSaveCandidate(raw, { highlight: "A | B" });
+    expect(prep.mode).toBe("needs-manual");
+    expect(prep.reason).toBeTruthy();
+    // Candidate must not leave orphaned "  A & B" line behind and must re-parse cleanly
+    expect(prep.candidateBody).not.toContain("\n  A & B");
+    expect(prep.candidateBody).toContain("highlight: \"A | B\"");
+    expect(prep.candidateBody).toContain("intersections:\n  \"A & B\": 10");
+
+    const check = validateVennCandidate(raw, prep.candidateBody, parseYaml, "venn", { highlight: "A | B" });
+    expect(check.ok).toBe(true);
+  });
+
+  it("rejects invalid highlight expressions and unauthorized structural edits", async () => {
+    const { parseYaml } = await createRealYamlHelpers();
+    const raw = [
+      "title: Strict Venn",
+      "sets:",
+      "  - {id: A, size: 50}",
+      "  - {id: B, size: 40}",
+      "intersections:",
+      "  \"A & B\": 10",
+    ].join("\n");
+
+    // Invalid boolean expression (undeclared set Z)
+    const badExprPrep = prepareVennSaveCandidate(raw, { highlight: "A & Z" });
+    const badExprCheck = validateVennCandidate(raw, badExprPrep.candidateBody, parseYaml, "venn", { highlight: "A & Z" });
+    expect(badExprCheck.ok).toBe(false);
+    expect(badExprCheck.issues[0]?.path).toBe("highlight");
+
+    // Unauthorized title/size modification in candidate
+    const tampered = raw.replace("title: Strict Venn", "title: Tampered").replace("size: 50", "size: 999");
+    const tamperedCheck = validateVennCandidate(raw, tampered, parseYaml, "venn", {});
+    expect(tamperedCheck.ok).toBe(false);
+    expect(tamperedCheck.issues.some((i) => i.path === "title")).toBe(true);
+    expect(tamperedCheck.issues.some((i) => i.path === "sets[0].size")).toBe(true);
   });
 });

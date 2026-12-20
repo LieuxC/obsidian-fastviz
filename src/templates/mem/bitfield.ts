@@ -234,8 +234,8 @@ export function parseBigIntValue(raw: unknown, totalBits: number): bigint | null
     return raw & mask;
   }
   if (typeof raw === "number") {
-    if (!Number.isFinite(raw)) return null;
-    return BigInt(Math.trunc(raw)) & mask;
+    if (!Number.isSafeInteger(raw)) return null;
+    return BigInt(raw) & mask;
   }
   if (typeof raw === "string") {
     const cleaned = raw.trim().replace(/[_\s]/g, "");
@@ -261,6 +261,44 @@ export function parseBigIntValue(raw: unknown, totalBits: number): bigint | null
     }
   }
   return null;
+}
+
+export function parseBitfieldValueStrict(raw: unknown, totalBits: number, fieldPath = "value"): bigint {
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw)) {
+      throw new FastVizError(
+        "CONFIG_INVALID",
+        `${fieldPath} 必须是有限安全整数或带引号的整数字符串（如 "0xffffffffffffffff"）。`,
+        { field: fieldPath },
+      );
+    }
+    if (!Number.isInteger(raw)) {
+      throw new FastVizError(
+        "CONFIG_INVALID",
+        `${fieldPath} 不能是小数（${raw}）；位域整数值请填写整数，IEEE 754 浮点数请使用 floatValue。`,
+        { field: fieldPath },
+      );
+    }
+    if (!Number.isSafeInteger(raw)) {
+      throw new FastVizError(
+        "CONFIG_INVALID",
+        `${fieldPath} 超出 JavaScript 安全整数范围（±(2^53−1)），YAML 解析为数字会丢失精度；请改用引号字符串（如 value: "0xffffffffffffffff"）。`,
+        { field: fieldPath },
+      );
+    }
+    return BigInt(raw) & maskForBits(totalBits);
+  }
+
+  const parsed = parseBigIntValue(raw, totalBits);
+  if (parsed === null) {
+    const repr = typeof raw === "string" ? raw : String(raw);
+    throw new FastVizError(
+      "CONFIG_INVALID",
+      `${fieldPath} 无法解析为位域整数（“${repr}”）；请使用安全整数或十进制/0x 十六进制/0b 二进制整数字符串。`,
+      { field: fieldPath },
+    );
+  }
+  return parsed;
 }
 
 interface IeeeFormatParams {

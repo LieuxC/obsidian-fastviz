@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Safe Save-to-Block & Original Formatting Preservation**:
+  - Separated persistence precision from display tick rounding in `plot` / `plot3d` serialization (`[0, 0.00001]`, `step: 0.00001`, tiny non-zero `iso`, negative values, and `pi` expressions survive repeated saves without truncation; non-finite values fail with explicit field paths).
+  - Preserved explicit `colormap` (including explicit defaults) and three-state style/finish override semantics across camera-only and style-change saves.
+  - Added pre-save candidate re-parse & field-level semantic validation, byte-preserving atomic section replacement with concurrent-edit conflict protection, protected Venn write-back, offset-based safe partial YAML editing, and an interactive conversion preview dialog (confirm/cancel/copy) for L1-to-L2 or complex YAML blocks.
+- **Offline-by-Default HTML Sandbox & Migration Notes**:
+  - Changed `sandboxDefaultNetwork` default on fresh installs and missing/invalid settings from `"cdn"` to `"none"` (offline).
+  - Existing users with a previously persisted `"cdn"` or `"none"` setting retain their saved preference on upgrade (because previously persisted `"cdn"` cannot be distinguished from an explicit user choice; switch it to `"none"` in Settings if you prefer offline-by-default). Inline HTML blocks inherit the default setting, while file-backed `fastviz-html` blocks can override per block using `network: none` or `network: cdn`.
+  - Fixed `README.md` and `README.zh-CN.md` `fastviz-html` parameter examples to valid object syntax (`freq: {min: 1, max: 8, value: 3, step: 0.5}`, `damping: {type: boolean, value: true}`).
+
 ## 0.1.3
 
 - **Obsidian Community Plugin Zero-Warning Compliance**: Eliminated all TypeScript unsafe `any` assignments (`@typescript-eslint/no-unsafe-assignment`), redundant type assertions (`@typescript-eslint/no-unnecessary-type-assertion`), useless regex escapes (`no-useless-escape`), and `styles.css` `multicolumn` (`break-inside`) / `!important` review warnings without lint suppressions.

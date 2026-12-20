@@ -172,6 +172,12 @@ export function renderFills(
   model.fillsData.forEach((fillData, index) => {
     const spec = fillsSpec[index];
     const compiledFill = model.compiled.fills[index];
+    if (
+      (compiledFill?.y1Bound.kind === "reference" && model.hiddenCurves.has(compiledFill.y1Bound.curveIndex))
+      || (compiledFill?.y2Bound.kind === "reference" && model.hiddenCurves.has(compiledFill.y2Bound.curveIndex))
+    ) {
+      return;
+    }
     const refCurve = compiledFill?.refCurveIndex !== undefined ? curvesSpec[compiledFill.refCurveIndex] : undefined;
     const color = spec?.color
       ?? (compiledFill?.refCurveIndex !== undefined

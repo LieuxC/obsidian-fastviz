@@ -1,3 +1,4 @@
+import { parseImplicitEquation } from "../config/implicitEquation";
 import type { CompiledPlot3D } from "../config/plot3dConfig";
 import { compileExpression } from "../expr";
 import { samplePlot3D, samplePlot3DExtras } from "./plotModel";
@@ -42,20 +43,10 @@ interface WorkerGlobalScopeLike {
 const MAX_COMPILED_CACHE = 16;
 const compiledCache = new Map<string, CompiledPlot3D>();
 
-function normalizeImplicitExpr(rawExpr: string, iso: number | undefined): { expr: string; iso: number } {
-  const trimmed = rawExpr.trim();
-  const eqIndex = trimmed.indexOf("=");
-  if (eqIndex !== -1) {
-    const lhs = trimmed.slice(0, eqIndex).trim();
-    const rhs = trimmed.slice(eqIndex + 1).trim();
-    return { expr: `(${lhs}) - (${rhs})`, iso: 0 };
-  }
-  return { expr: trimmed, iso: iso ?? 0 };
-}
-
 function compileSpecInWorker(spec: Plot3DSpec): CompiledPlot3D {
   const paramNames = spec.params.map((param) => param.name);
 
+  let implicitIdx = 0;
   const surfaces: CompiledPlot3D["surfaces"] = spec.surfaces.map((surface) => {
     if (surface.type === "explicit") {
       return {
@@ -65,11 +56,11 @@ function compileSpecInWorker(spec: Plot3DSpec): CompiledPlot3D {
       };
     }
     if (surface.type === "implicit") {
-      const normalized = normalizeImplicitExpr(surface.expr, surface.iso);
+      const parsed = parseImplicitEquation(surface.expr, surface.iso, `implicit[${implicitIdx++}]`);
       return {
         type: "implicit",
-        expr: compileExpression(normalized.expr, ["x", "y", "z", ...paramNames]),
-        iso: normalized.iso,
+        expr: compileExpression(parsed.compileExpr, ["x", "y", "z", ...paramNames]),
+        iso: parsed.iso ?? 0,
         ...(surface.resolution !== undefined ? { resolution: surface.resolution } : {}),
       };
     }

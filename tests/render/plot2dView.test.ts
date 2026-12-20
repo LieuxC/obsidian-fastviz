@@ -427,4 +427,128 @@ describe("Plot2DView vectors and points rendering", () => {
     view.dispose();
     expect(diagnostics.snapshot().listeners).toBe(0);
   });
+
+  it("S2.2a: shows non-blocking hint for ambiguous numeric fill bound without blocking fill render or mutating spec", () => {
+    const compiled = parsePlot2D("y: x\nfill:\n  y1: x^2\n  y2: 0", () => ({
+      y: "x",
+      fill: { y1: "x^2", y2: 0 },
+    }));
+    const paramValues: number[] = [];
+    const xView = { ...compiled.spec.x };
+    const data = samplePlot2D(compiled, paramValues, xView, null);
+    const fillsData = samplePlot2DFills(compiled, paramValues, xView);
+    const yView = automaticPlot2DYRange(data, [], [], fillsData);
+    const model: Plot2DModel = {
+      kind: "plot",
+      key: "test::fill-warn",
+      sourceHash: "warn",
+      compiled,
+      paramValues,
+      styleOverride: null,
+      hiddenCurves: new Set(),
+      xView,
+      yView,
+      initialView: { x: { ...xView }, y: { ...yView } },
+      data,
+      vectorsData: [],
+      pointsData: [],
+      fillsData,
+      riemannData: null,
+      vectorFieldData: null,
+      userSeeds: [],
+    };
+    const { scheduler, flush } = createManualScheduler();
+    const diagnostics = new Diagnostics();
+    const doc = new MockDocument();
+    const rootMock = doc.createElement("div");
+    const stageMock = doc.createElement("div");
+    const staticMock = doc.createElement("div");
+    const hintMock = doc.createElement("div");
+    hintMock.className = "fastviz-hint";
+    stageMock.append(staticMock, hintMock);
+    rootMock.append(stageMock);
+
+    const view = new Plot2DView({
+      root: rootMock as unknown as HTMLDivElement,
+      stage: stageMock as unknown as HTMLDivElement,
+      staticLayer: staticMock as unknown as HTMLDivElement,
+      model,
+      scheduler,
+      diagnostics,
+      clipId: "clip-fill-warn",
+    });
+    flush();
+
+    expect(staticMock.querySelectorAll(".fastviz-fill").length).toBeGreaterThan(0);
+    expect(hintMock.hidden).toBe(false);
+    expect(hintMock.textContent).toContain("fill[0].y2");
+    expect(hintMock.textContent).toContain("\"0\"");
+    // Original spec is never mutated
+    expect(model.compiled.spec.fills?.[0]?.y2).toBe(0);
+
+    view.dispose();
+    expect(diagnostics.snapshot().listeners).toBe(0);
+    expect(diagnostics.snapshot().timers).toBe(0);
+  });
+
+  it("S2.2b: hides fill when either explicit {curve} bound is hidden via legend", () => {
+    const compiled = parsePlot2D("y: [x, x^2]\nfill:\n  y1: { curve: 0 }\n  y2: { curve: 1 }", () => ({
+      y: ["x", "x^2"],
+      fill: { y1: { curve: 0 }, y2: { curve: 1 } },
+    }));
+    const paramValues: number[] = [];
+    const xView = { ...compiled.spec.x };
+    const data = samplePlot2D(compiled, paramValues, xView, null);
+    const fillsData = samplePlot2DFills(compiled, paramValues, xView);
+    const yView = automaticPlot2DYRange(data, [], [], fillsData);
+    const model: Plot2DModel = {
+      kind: "plot",
+      key: "test::fill-hide",
+      sourceHash: "hide",
+      compiled,
+      paramValues,
+      styleOverride: null,
+      hiddenCurves: new Set(),
+      xView,
+      yView,
+      initialView: { x: { ...xView }, y: { ...yView } },
+      data,
+      vectorsData: [],
+      pointsData: [],
+      fillsData,
+      riemannData: null,
+      vectorFieldData: null,
+      userSeeds: [],
+    };
+    const { scheduler, flush } = createManualScheduler();
+    const diagnostics = new Diagnostics();
+    const doc = new MockDocument();
+    const rootMock = doc.createElement("div");
+    const stageMock = doc.createElement("div");
+    const staticMock = doc.createElement("div");
+    stageMock.append(staticMock);
+    rootMock.append(stageMock);
+
+    const view = new Plot2DView({
+      root: rootMock as unknown as HTMLDivElement,
+      stage: stageMock as unknown as HTMLDivElement,
+      staticLayer: staticMock as unknown as HTMLDivElement,
+      model,
+      scheduler,
+      diagnostics,
+      clipId: "clip-fill-hide",
+    });
+    flush();
+
+    expect(staticMock.querySelectorAll(".fastviz-fill").length).toBeGreaterThan(0);
+
+    // Hide referenced curve 1 -> fill should hide consistently
+    model.hiddenCurves.add(1);
+    view.setParamValues([]);
+    flush();
+    expect(staticMock.querySelectorAll(".fastviz-fill")).toHaveLength(0);
+
+    view.dispose();
+    expect(diagnostics.snapshot().listeners).toBe(0);
+  });
 });

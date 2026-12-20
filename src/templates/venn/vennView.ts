@@ -14,40 +14,16 @@ import {
   updateVennHighlights,
   type VennSvgRefs,
 } from "./vennSvg";
+import {
+  prepareVennSaveCandidate,
+  validateVennCandidate,
+  type VennAllowedChanges,
+} from "./vennSave";
 
 let nextVennUid = 1;
 
 function isPlotStyle(value: unknown): value is PlotStyle {
   return typeof value === "string" && (PLOT_STYLES as readonly string[]).includes(value);
-}
-
-function buildSavedVennSource(rawSource: string, style: PlotStyle, activeExpr: string | null): string {
-  const normalized = rawSource.replace(/\r\n?/g, "\n");
-  const lines = normalized.length > 0 ? normalized.split("\n") : [];
-
-  const upsertTopLevelKey = (key: string, value: string | null): void => {
-    const keyRe = new RegExp(`^${key}\\s*:`);
-    const idx = lines.findIndex((line) => keyRe.test(line));
-    if (value === null) {
-      if (idx >= 0) lines.splice(idx, 1);
-      return;
-    }
-    const formatted = `${key}: ${value}`;
-    if (idx >= 0) {
-      lines[idx] = formatted;
-    } else {
-      const insertAt = lines.length > 0 && /^@\S+/.test(lines[0].trim()) ? 1 : 0;
-      lines.splice(insertAt, 0, formatted);
-    }
-  };
-
-  upsertTopLevelKey("style", style);
-  const quotedExpr = activeExpr !== null && activeExpr.length > 0
-    ? JSON.stringify(activeExpr)
-    : null;
-  upsertTopLevelKey("highlight", quotedExpr);
-
-  return lines.join("\n").trimEnd();
 }
 
 export class VennInstance implements TemplateInstance {
@@ -77,6 +53,7 @@ export class VennInstance implements TemplateInstance {
   constructor(
     private readonly spec: VennSpec,
     private readonly io: TemplateIO,
+    private readonly defaultTemplateId?: string,
   ) {
     this.resources = new ResourceBag(io.services.diagnostics);
     this.setRefs = spec.sets.map((s) => ({ index: s.index, id: s.id, label: s.label }));
@@ -128,8 +105,30 @@ export class VennInstance implements TemplateInstance {
         : undefined,
       onSave: this.io.onSaveSource !== undefined
         ? () => {
-          const nextBody = buildSavedVennSource(this.spec.rawSource, this.style, this.activeExpr);
-          void this.io.onSaveSource?.(nextBody);
+          const pendingInput = this.exprInput !== null ? this.exprInput.value.trim() : null;
+          const targetExpr = pendingInput !== null && pendingInput !== (this.activeExpr ?? "")
+            ? (pendingInput.length > 0 ? pendingInput : null)
+            : this.activeExpr;
+          const changes: VennAllowedChanges = {};
+          if (targetExpr !== this.spec.initialHighlightExpr) {
+            changes.highlight = targetExpr;
+          }
+          if (this.style !== this.spec.style) {
+            changes.style = this.style;
+          }
+          const prep = prepareVennSaveCandidate(this.spec.rawSource, changes);
+          void this.io.onSaveSource?.(prep.candidateBody, {
+            mode: prep.mode,
+            reason: prep.reason,
+            validateCandidate: (candidate, parseYaml, parseTemplate) => validateVennCandidate(
+              this.spec.rawSource,
+              candidate,
+              parseYaml,
+              this.defaultTemplateId,
+              changes,
+              parseTemplate,
+            ),
+          });
         }
         : undefined,
     });

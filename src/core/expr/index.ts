@@ -20,7 +20,7 @@ function parse(source: string, variables: string[]): Node {
   if (source.length > MAX_SOURCE_LENGTH) {
     throw new FastVizError("EXPR_TOO_LONG", `表达式长度不能超过 ${MAX_SOURCE_LENGTH} 个字符`);
   }
-  const ast = new Parser(tokenize(source)).parse();
+  const ast = new Parser(tokenize(source), { variables }).parse();
   validate(ast, { variables, maxNodes: MAX_NODES, maxDepth: MAX_DEPTH });
   return ast;
 }

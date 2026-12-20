@@ -38,13 +38,19 @@ export {
   type EulerSolverOutput,
 } from "./eulerSolver";
 export { computeVennLayout, evaluateShapePoint, hitTestBitmask } from "./layout";
+export {
+  prepareVennSaveCandidate,
+  validateVennCandidate,
+  type VennAllowedChanges,
+  type VennSavePreparation,
+} from "./vennSave";
 export { VennInstance } from "./vennView";
 
 export const vennTemplateFactory: TemplateFactory = {
   id: "venn",
   async loadContext(ctx: TemplateLoadContext): Promise<TemplateInstance> {
     const spec = parseVennSource(ctx);
-    return new VennInstance(spec, ctx.io);
+    return new VennInstance(spec, ctx.io, ctx.defaultTemplateId);
   },
   async load(params: Record<string, unknown>, io: TemplateIO): Promise<TemplateInstance> {
     const spec = parseVennSource({

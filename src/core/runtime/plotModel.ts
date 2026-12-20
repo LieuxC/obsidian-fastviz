@@ -53,7 +53,10 @@ export interface Plot3DModel {
   view: View3D;
   wireframe: boolean;
   styleOverride: PlotStyle | null;
+  styleReset?: boolean;
   finishOverride: Plot3DFinish | null;
+  finishReset?: boolean;
+  colormapReset?: boolean;
   contours: boolean;
   floorProjection: boolean;
   hiddenSurfaces: Set<number>;
@@ -82,6 +85,7 @@ export interface Plot2DModel {
   compiled: CompiledPlot2D;
   paramValues: number[];
   styleOverride: PlotStyle | null;
+  styleReset?: boolean;
   hiddenCurves: Set<number>;
   xView: Range;
   yView: Range;
@@ -96,25 +100,25 @@ export interface Plot2DModel {
 }
 
 export function resolvePlot3DStyle(model: Plot3DModel, defaultStyle: PlotStyle): PlotStyle {
+  if (model.styleReset === true) return defaultStyle;
   return model.styleOverride ?? model.compiled.spec.style ?? defaultStyle;
 }
 
 export function resolvePlot3DFinish(model: Plot3DModel, defaultFinish: Plot3DFinish): Plot3DFinish {
+  if (model.finishReset === true) return defaultFinish;
   return model.finishOverride ?? model.compiled.spec.finish ?? defaultFinish;
 }
 
 export function resolvePlot3DColormap(model: Plot3DModel, defaultStyle: PlotStyle): Colormap {
-  if (model.styleOverride !== null) {
-    return STYLE_DEFAULT_COLORMAP[model.styleOverride];
-  }
-  if (model.compiled.spec.colormapExplicit === true) {
+  if (model.compiled.spec.colormapExplicit === true && model.colormapReset !== true) {
     return model.compiled.spec.colormap;
   }
-  const activeStyle = model.compiled.spec.style ?? defaultStyle;
+  const activeStyle = resolvePlot3DStyle(model, defaultStyle);
   return STYLE_DEFAULT_COLORMAP[activeStyle];
 }
 
 export function resolvePlot2DStyle(model: Plot2DModel, defaultStyle: PlotStyle): PlotStyle {
+  if (model.styleReset === true) return defaultStyle;
   return model.styleOverride ?? model.compiled.spec.style ?? defaultStyle;
 }
 

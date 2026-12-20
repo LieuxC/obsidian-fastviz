@@ -19,7 +19,14 @@ import {
   type View3D,
 } from "../types";
 import { parseColor } from "./color";
-import { detectForm, type SourceForm, type YamlParser } from "./detect";
+import {
+  detectSourceForm,
+  locateYamlExpression,
+  wrapYamlParseError,
+  type DetectedSourceForm,
+  type YamlParser,
+} from "./detect";
+import { parseImplicitEquation } from "./implicitEquation";
 import {
   exprString,
   invalid,
@@ -92,13 +99,12 @@ const DEFAULT_KEYS = [
   "resolution", "colormap", "style", "finish", "contours", "floorProjection", "opacity", "wireframe", "view", "height", "title",
 ] as const;
 
-function parseYamlObject(text: string, parseYaml: YamlParser): Record<string, unknown> {
+function parseYamlObject(text: string, parseYaml: YamlParser, lineOffset = 0): Record<string, unknown> {
   let value: unknown;
   try {
     value = parseYaml(text);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new FastVizError("CONFIG_INVALID", `YAML 配置无法解析：${message}`);
+    throw wrapYamlParseError(error, text, lineOffset, "YAML 配置无法解析：");
   }
   if (!isRecord(value)) invalid("L2 配置必须是键值对象。");
   return value;
@@ -334,42 +340,6 @@ function parseVectors3D(value: unknown): Vector3DSpec[] | undefined {
   });
 }
 
-function parseImplicitEquation(rawExpr: string, iso: number | undefined, prefix: string): {
-  compileExpr: string;
-  displayExpr: string;
-  iso: number | undefined;
-} {
-  const trimmed = rawExpr.trim();
-  if (trimmed.length === 0) invalid(`${prefix} 表达式不能为空。`);
-  if (/(==|!=|<=|>=)/.test(trimmed)) {
-    invalid(`${prefix} 不支持比较运算符，请写 F(x, y, z) 或 F(x, y, z) = c。`);
-  }
-  const eqIndex = trimmed.indexOf("=");
-  if (eqIndex !== -1) {
-    if (trimmed.indexOf("=", eqIndex + 1) !== -1) {
-      invalid(`${prefix} 只能包含一个等号。`);
-    }
-    if (iso !== undefined && iso !== 0) {
-      invalid(`${prefix} 已使用“=”等式写法，请勿同时指定非零 iso。`);
-    }
-    const lhs = trimmed.slice(0, eqIndex).trim();
-    const rhs = trimmed.slice(eqIndex + 1).trim();
-    if (lhs.length === 0 || rhs.length === 0) {
-      invalid(`${prefix} 等号两侧必须是非空表达式。`);
-    }
-    return {
-      compileExpr: `(${lhs}) - (${rhs})`,
-      displayExpr: trimmed,
-      iso: undefined,
-    };
-  }
-  return {
-    compileExpr: trimmed,
-    displayExpr: trimmed,
-    iso,
-  };
-}
-
 function parseImplicitInputs(value: unknown): ImplicitInput[] {
   if (value === undefined) return [];
   const items = Array.isArray(value) ? value : [value];
@@ -414,7 +384,7 @@ function cleanExpression(source: string): string {
 }
 
 function getSurfaces(
-  form: SourceForm,
+  form: DetectedSourceForm,
   yaml: Record<string, unknown> | undefined,
   rawRanges: Record<string, RawRange>,
   hasExtras: boolean,
@@ -485,11 +455,13 @@ function parseRangeField(
   return parsed.range;
 }
 
-function parseL2(form: Extract<SourceForm, { form: "L2" }>, parseYaml: YamlParser): Record<string, unknown> {
-  const yaml = parseYamlObject(form.text, parseYaml);
+function parseL2(form: Extract<DetectedSourceForm, { form: "L2" }>, parseYaml: YamlParser): Record<string, unknown> {
+  const yaml = parseYamlObject(form.text, parseYaml, form.lineOffset);
   const unknownKey = Object.keys(yaml).find((key) => !(DEFAULT_KEYS as readonly string[]).includes(key));
   if (unknownKey !== undefined) {
-    throw new FastVizError("CONFIG_UNKNOWN_KEY", `未知配置键“${unknownKey}”。允许的键：${DEFAULT_KEYS.join(", ")}。`);
+    throw new FastVizError("CONFIG_UNKNOWN_KEY", `未知配置键“${unknownKey}”。允许的键：${DEFAULT_KEYS.join(", ")}。`, {
+      field: unknownKey,
+    });
   }
   return yaml;
 }
@@ -518,8 +490,56 @@ function parseColormap(value: unknown, style: PlotStyle | null): Colormap {
   invalid(`colormap 只支持 ${COLORMAPS.join("、")}。`);
 }
 
+function mapExpressionErrorDetail3D(
+  detail: FastVizError["detail"],
+  form: DetectedSourceForm,
+  fieldPath: string,
+  expression: string,
+  l1Index?: number,
+): FastVizError["detail"] {
+  const exprCol = detail?.column;
+  const hint = detail?.hint;
+
+  if (form.form === "L1" && l1Index !== undefined) {
+    const entry = form.entries[l1Index];
+    if (entry !== undefined) {
+      const prefixMatch = /^z\s*=\s*/i.exec(entry.text);
+      const prefixLen = prefixMatch !== null ? prefixMatch[0].length : 0;
+      const column = exprCol !== undefined ? entry.columnOffset + prefixLen + exprCol : undefined;
+      return {
+        line: entry.line,
+        ...(column !== undefined ? { column } : {}),
+        field: fieldPath,
+        ...(hint !== undefined ? { hint } : {}),
+      };
+    }
+  }
+
+  if (form.form === "L2") {
+    const loc = locateYamlExpression(form.rawText, fieldPath, expression);
+    if (loc.line !== undefined) {
+      const column = loc.columnOffset !== undefined && exprCol !== undefined
+        ? loc.columnOffset + exprCol
+        : undefined;
+      return {
+        line: loc.line,
+        ...(column !== undefined ? { column } : {}),
+        field: fieldPath,
+        ...(hint !== undefined ? { hint } : {}),
+      };
+    }
+  }
+
+  return {
+    ...(detail?.line !== undefined ? { line: detail.line } : {}),
+    ...(exprCol !== undefined ? { column: exprCol } : {}),
+    field: fieldPath,
+    ...(hint !== undefined ? { hint } : {}),
+  };
+}
+
 export function parsePlot3D(source: string, parseYaml: YamlParser): CompiledPlot3D {
-  const form = detectForm(source);
+  const form = detectSourceForm(source);
   const yaml = form.form === "L2" ? parseL2(form, parseYaml) : undefined;
   const rawRanges: Record<string, RawRange> = {};
   const hasImplicit = form.form === "L2" && yaml?.implicit !== undefined;
@@ -595,39 +615,52 @@ export function parsePlot3D(source: string, parseYaml: YamlParser): CompiledPlot
   Object.defineProperty(spec, "colormapExplicit", { value: colormapExplicit, enumerable: false, configurable: false });
 
   const paramNames = params.map((param) => param.name);
+  const explicitCount = surfaces.filter((s) => s.type === "explicit").length;
+  let parametricSeen = 0;
+  let implicitSeen = 0;
   const compiledSurfaces: CompiledPlot3D["surfaces"] = surfaces.map((surface, index) => {
-    const withContext = <T>(expression: string, variables: string[]): T => {
+    const withContext = (
+      expression: string,
+      variables: string[],
+      fieldPath: string,
+      l1Index?: number,
+      rawExpression?: string,
+    ): CompiledExpression => {
       try {
-        return compileExpression(expression, variables) as T;
+        return compileExpression(expression, variables);
       } catch (error) {
         if (error instanceof FastVizError) {
-          throw new FastVizError(error.code, `第 ${index + 1} 个曲面：${error.message}`, error.detail);
+          const mapped = mapExpressionErrorDetail3D(error.detail, form, fieldPath, rawExpression ?? expression, l1Index);
+          throw new FastVizError(error.code, `第 ${index + 1} 个曲面：${error.message}`, mapped);
         }
         throw error;
       }
     };
     if (surface.type === "explicit") {
+      const fieldPath = explicitCount === 1 ? "z" : `z[${index}]`;
       return {
         type: "explicit",
-        z: withContext<CompiledExpression>(surface.z, ["x", "y", ...paramNames]),
+        z: withContext(surface.z, ["x", "y", ...paramNames], fieldPath, form.form === "L1" ? index : undefined),
         ...(surface.resolution !== undefined ? { resolution: surface.resolution } : {}),
       };
     }
     if (surface.type === "implicit") {
-      const parsed = parseImplicitEquation(surface.expr, surface.iso, `implicit[${index}]`);
+      const impIdx = implicitSeen++;
+      const parsed = parseImplicitEquation(surface.expr, surface.iso, `implicit[${impIdx}]`);
       return {
         type: "implicit",
-        expr: withContext<CompiledExpression>(parsed.compileExpr, ["x", "y", "z", ...paramNames]),
+        expr: withContext(parsed.compileExpr, ["x", "y", "z", ...paramNames], `implicit[${impIdx}]`, undefined, surface.expr),
         iso: parsed.iso ?? 0,
         ...(surface.resolution !== undefined ? { resolution: surface.resolution } : {}),
       };
     }
+    const pIdx = parametricSeen++;
     const variables = ["u", "v", ...paramNames];
     return {
       type: "parametric",
-      x: withContext<CompiledExpression>(surface.x, variables),
-      y: withContext<CompiledExpression>(surface.y, variables),
-      z: withContext<CompiledExpression>(surface.z, variables),
+      x: withContext(surface.x, variables, `parametric[${pIdx}].x`),
+      y: withContext(surface.y, variables, `parametric[${pIdx}].y`),
+      z: withContext(surface.z, variables, `parametric[${pIdx}].z`),
       u: surface.u,
       v: surface.v,
       ...(surface.resolution !== undefined ? { resolution: surface.resolution } : {}),
@@ -635,60 +668,63 @@ export function parsePlot3D(source: string, parseYaml: YamlParser): CompiledPlot
   });
 
   const compiledCurves: CompiledPlot3D["curves"] = (curvesSpec ?? []).map((curve, index) => {
-    const withContext = (expression: string): CompiledExpression => {
+    const withContext = (expression: string, fieldPath: string): CompiledExpression => {
       try {
         return compileExpression(expression, ["t", ...paramNames]);
       } catch (error) {
         if (error instanceof FastVizError) {
-          throw new FastVizError(error.code, `第 ${index + 1} 条 3D 曲线：${error.message}`, error.detail);
+          const mapped = mapExpressionErrorDetail3D(error.detail, form, fieldPath, expression);
+          throw new FastVizError(error.code, `第 ${index + 1} 条 3D 曲线：${error.message}`, mapped);
         }
         throw error;
       }
     };
     return {
-      x: withContext(curve.x),
-      y: withContext(curve.y),
-      z: withContext(curve.z),
+      x: withContext(curve.x, `curves[${index}].x`),
+      y: withContext(curve.y, `curves[${index}].y`),
+      z: withContext(curve.z, `curves[${index}].z`),
       t: curve.t,
     };
   });
 
   const compiledPoints: CompiledPlot3D["points"] = (pointsSpec ?? []).map((point, index) => {
-    const withContext = (expression: string): CompiledExpression => {
+    const withContext = (expression: string, fieldPath: string): CompiledExpression => {
       try {
         return compileExpression(expression, [...paramNames]);
       } catch (error) {
         if (error instanceof FastVizError) {
-          throw new FastVizError(error.code, `第 ${index + 1} 个 3D 点：${error.message}`, error.detail);
+          const mapped = mapExpressionErrorDetail3D(error.detail, form, fieldPath, expression);
+          throw new FastVizError(error.code, `第 ${index + 1} 个 3D 点：${error.message}`, mapped);
         }
         throw error;
       }
     };
     return {
-      x: withContext(point.x),
-      y: withContext(point.y),
-      z: withContext(point.z),
+      x: withContext(point.x, `points[${index}].x`),
+      y: withContext(point.y, `points[${index}].y`),
+      z: withContext(point.z, `points[${index}].z`),
     };
   });
 
   const compiledVectors: CompiledPlot3D["vectors"] = (vectorsSpec ?? []).map((vec, index) => {
-    const withContext = (expression: string): CompiledExpression => {
+    const withContext = (expression: string, fieldPath: string): CompiledExpression => {
       try {
         return compileExpression(expression, [...paramNames]);
       } catch (error) {
         if (error instanceof FastVizError) {
-          throw new FastVizError(error.code, `第 ${index + 1} 个 3D 向量：${error.message}`, error.detail);
+          const mapped = mapExpressionErrorDetail3D(error.detail, form, fieldPath, expression);
+          throw new FastVizError(error.code, `第 ${index + 1} 个 3D 向量：${error.message}`, mapped);
         }
         throw error;
       }
     };
     return {
-      x: withContext(vec.x),
-      y: withContext(vec.y),
-      z: withContext(vec.z),
-      dx: withContext(vec.dx),
-      dy: withContext(vec.dy),
-      dz: withContext(vec.dz),
+      x: withContext(vec.x, `vectors[${index}].x`),
+      y: withContext(vec.y, `vectors[${index}].y`),
+      z: withContext(vec.z, `vectors[${index}].z`),
+      dx: withContext(vec.dx, `vectors[${index}].dx`),
+      dy: withContext(vec.dy, `vectors[${index}].dy`),
+      dz: withContext(vec.dz, `vectors[${index}].dz`),
     };
   });
 
@@ -701,7 +737,8 @@ export function parsePlot3D(source: string, parseYaml: YamlParser): CompiledPlot
       };
     } catch (error) {
       if (error instanceof FastVizError) {
-        throw new FastVizError(error.code, `第 ${index + 1} 个读数项：${error.message}`, error.detail);
+        const mapped = mapExpressionErrorDetail3D(error.detail, form, `readout[${index}].expr`, item.expr);
+        throw new FastVizError(error.code, `第 ${index + 1} 个读数项：${error.message}`, mapped);
       }
       throw error;
     }

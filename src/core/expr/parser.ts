@@ -1,6 +1,15 @@
 import { FastVizError } from "../errors";
-import type { Node } from "./ast";
+import type { BinaryOp, Node } from "./ast";
+import { FUNCTIONS } from "./functions";
 import type { Token, TokenKind } from "./tokens";
+
+function isComparisonToken(kind: TokenKind): boolean {
+  return kind === "LT" || kind === "LTE" || kind === "GT" || kind === "GTE" || kind === "EQ" || kind === "NEQ";
+}
+
+export interface ParserOptions {
+  variables?: readonly string[];
+}
 
 const PREFIX_BINDING_POWER = 25;
 const MAX_PARSE_NESTING = 40;
@@ -12,9 +21,13 @@ function syntaxError(message: string, token: Token, hint?: string): FastVizError
 export class Parser {
   private index = 0;
   private lastTokenKind: TokenKind | undefined;
+  private lastIdentImplicitMul = false;
   private nesting = 0;
+  private readonly declaredVariables: ReadonlySet<string>;
 
-  constructor(private readonly tokens: Token[]) {}
+  constructor(private readonly tokens: Token[], options: ParserOptions = {}) {
+    this.declaredVariables = new Set(options.variables ?? []);
+  }
 
   parse(): Node {
     const expression = this.parseExpression(0);
@@ -31,6 +44,9 @@ export class Parser {
     const token = this.current();
     if (token.kind !== "EOF") this.index += 1;
     this.lastTokenKind = token.kind;
+    this.lastIdentImplicitMul = token.kind === "IDENT"
+      && this.declaredVariables.has(token.text)
+      && !Object.hasOwn(FUNCTIONS, token.text);
     return token;
   }
 
@@ -58,6 +74,9 @@ export class Parser {
         left,
         right,
       };
+      if (isComparisonToken(token.kind) && isComparisonToken(this.current().kind)) {
+        throw syntaxError("不支持链式比较运算符，请使用括号或嵌套 if()", this.current());
+      }
     }
 
     return left;
@@ -82,6 +101,9 @@ export class Parser {
     if (token.kind === "IDENT") {
       this.consume();
       if (this.current().kind !== "LPAREN") return { type: "var", name: token.text, pos: token.pos };
+      if (this.declaredVariables.has(token.text) && !Object.hasOwn(FUNCTIONS, token.text)) {
+        return { type: "var", name: token.text, pos: token.pos };
+      }
       this.enterNesting(token);
       try {
         this.consume();
@@ -134,11 +156,21 @@ export class Parser {
     if (this.lastTokenKind === "RPAREN") {
       return token.kind === "LPAREN" || token.kind === "IDENT" || token.kind === "NUMBER";
     }
+    if (this.lastTokenKind === "IDENT" && token.kind === "LPAREN") {
+      return this.lastIdentImplicitMul;
+    }
     return false;
   }
 
   private infixBindingPower(kind: TokenKind): number | undefined {
     switch (kind) {
+      case "LT":
+      case "LTE":
+      case "GT":
+      case "GTE":
+      case "EQ":
+      case "NEQ":
+        return 5;
       case "PLUS":
       case "MINUS":
         return 10;
@@ -152,7 +184,7 @@ export class Parser {
     }
   }
 
-  private binaryOperator(kind: TokenKind): "+" | "-" | "*" | "/" | "^" {
+  private binaryOperator(kind: TokenKind): BinaryOp {
     switch (kind) {
       case "PLUS":
         return "+";
@@ -164,6 +196,18 @@ export class Parser {
         return "/";
       case "CARET":
         return "^";
+      case "LT":
+        return "<";
+      case "LTE":
+        return "<=";
+      case "GT":
+        return ">";
+      case "GTE":
+        return ">=";
+      case "EQ":
+        return "==";
+      case "NEQ":
+        return "!=";
       default:
         throw new FastVizError("INTERNAL", "未知运算符");
     }
