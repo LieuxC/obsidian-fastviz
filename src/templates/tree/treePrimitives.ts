@@ -625,7 +625,7 @@ export function buildTreeSvg(options: {
     const heapGroup = createSvgElement("g");
     setSvgAttributes(heapGroup, { class: "fv-tree-heap-array" });
 
-    const firstCell = layout.heapCells[0]!;
+    const firstCell = layout.heapCells[0];
     const sectionLabel = createSvgElement("text");
     setSvgAttributes(sectionLabel, {
       x: layout.width / 2,

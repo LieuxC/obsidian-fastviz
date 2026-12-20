@@ -395,8 +395,8 @@ export class Plot2DView implements Renderable {
 
   private startPinch(): void {
     const iter = this.activePointers.values();
-    const first = iter.next().value as { x: number; y: number } | undefined;
-    const second = iter.next().value as { x: number; y: number } | undefined;
+    const first = iter.next().value;
+    const second = iter.next().value;
     if (first === undefined || second === undefined) return;
     const span = Math.hypot(second.x - first.x, second.y - first.y);
     if (!(span > 4)) return;
@@ -500,8 +500,8 @@ export class Plot2DView implements Renderable {
     const pinch = this.pinch;
     if (pinch === null) return;
     const iter = this.activePointers.values();
-    const first = iter.next().value as { x: number; y: number } | undefined;
-    const second = iter.next().value as { x: number; y: number } | undefined;
+    const first = iter.next().value;
+    const second = iter.next().value;
     if (first === undefined || second === undefined) return;
     const currentSpan = Math.hypot(second.x - first.x, second.y - first.y);
     if (!(pinch.initialSpan > 4) || !(currentSpan > 4)) return;

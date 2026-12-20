@@ -133,8 +133,8 @@ function optimizeThreeCirclePositions(
     const gy = [0, 0, 0];
 
     for (const [i, j, target] of pairs) {
-      const pi = pts[i]!;
-      const pj = pts[j]!;
+      const pi = pts[i];
+      const pj = pts[j];
       let dx = pj.x - pi.x;
       let dy = pj.y - pi.y;
       let dist = Math.hypot(dx, dy);
@@ -152,15 +152,15 @@ function optimizeThreeCirclePositions(
       const err = dist - target;
       const ux = dx / dist;
       const uy = dy / dist;
-      gx[i]! -= err * ux;
-      gy[i]! -= err * uy;
-      gx[j]! += err * ux;
-      gy[j]! += err * uy;
+      gx[i] -= err * ux;
+      gy[i] -= err * uy;
+      gx[j] += err * ux;
+      gy[j] += err * uy;
     }
 
     for (let k = 0; k < 3; k += 1) {
-      pts[k]!.x -= lr * gx[k]!;
-      pts[k]!.y -= lr * gy[k]!;
+      pts[k].x -= lr * gx[k];
+      pts[k].y -= lr * gy[k];
     }
   }
 
@@ -180,20 +180,20 @@ export function solveEulerLayout(input: EulerSolverInput): EulerSolverOutput {
   let unitCenters: Point2D[];
 
   if (n === 2) {
-    const overlap01 = Math.max(0, Math.min(positiveSizes[0]!, positiveSizes[1]!, input.pairwise[0]?.[1] ?? 0));
-    const d01 = solveCircleDistance(radii[0]!, radii[1]!, overlap01 * areaScale);
+    const overlap01 = Math.max(0, Math.min(positiveSizes[0], positiveSizes[1], input.pairwise[0]?.[1] ?? 0));
+    const d01 = solveCircleDistance(radii[0], radii[1], overlap01 * areaScale);
     unitCenters = [
       { x: -0.5 * d01, y: 0 },
       { x: 0.5 * d01, y: 0 },
     ];
   } else {
-    const o01 = Math.max(0, Math.min(positiveSizes[0]!, positiveSizes[1]!, input.pairwise[0]?.[1] ?? 0));
-    const o02 = Math.max(0, Math.min(positiveSizes[0]!, positiveSizes[2]!, input.pairwise[0]?.[2] ?? 0));
-    const o12 = Math.max(0, Math.min(positiveSizes[1]!, positiveSizes[2]!, input.pairwise[1]?.[2] ?? 0));
+    const o01 = Math.max(0, Math.min(positiveSizes[0], positiveSizes[1], input.pairwise[0]?.[1] ?? 0));
+    const o02 = Math.max(0, Math.min(positiveSizes[0], positiveSizes[2], input.pairwise[0]?.[2] ?? 0));
+    const o12 = Math.max(0, Math.min(positiveSizes[1], positiveSizes[2], input.pairwise[1]?.[2] ?? 0));
 
-    const d01 = solveCircleDistance(radii[0]!, radii[1]!, o01 * areaScale);
-    const d02 = solveCircleDistance(radii[0]!, radii[2]!, o02 * areaScale);
-    const d12 = solveCircleDistance(radii[1]!, radii[2]!, o12 * areaScale);
+    const d01 = solveCircleDistance(radii[0], radii[1], o01 * areaScale);
+    const d02 = solveCircleDistance(radii[0], radii[2], o02 * areaScale);
+    const d12 = solveCircleDistance(radii[1], radii[2], o12 * areaScale);
 
     const init = initialThreeCirclePositions(d01, d02, d12);
     unitCenters = optimizeThreeCirclePositions(init, [d01, d02, d12]);
@@ -203,13 +203,13 @@ export function solveEulerLayout(input: EulerSolverInput): EulerSolverOutput {
   let maxRelativeError = 0;
   for (let i = 0; i < n; i += 1) {
     for (let j = i + 1; j < n; j += 1) {
-      const pi = unitCenters[i]!;
-      const pj = unitCenters[j]!;
+      const pi = unitCenters[i];
+      const pj = unitCenters[j];
       const dist = Math.hypot(pj.x - pi.x, pj.y - pi.y);
-      const achievedArea = circleIntersectionArea(radii[i]!, radii[j]!, dist);
-      const targetSize = Math.max(0, Math.min(positiveSizes[i]!, positiveSizes[j]!, input.pairwise[i]?.[j] ?? 0));
+      const achievedArea = circleIntersectionArea(radii[i], radii[j], dist);
+      const targetSize = Math.max(0, Math.min(positiveSizes[i], positiveSizes[j], input.pairwise[i]?.[j] ?? 0));
       const targetArea = targetSize * areaScale;
-      const denom = Math.max(1e-6, Math.min(positiveSizes[i]!, positiveSizes[j]!) * areaScale);
+      const denom = Math.max(1e-6, Math.min(positiveSizes[i], positiveSizes[j]) * areaScale);
       const relErr = Math.abs(achievedArea - targetArea) / denom;
       if (relErr > maxRelativeError) maxRelativeError = relErr;
     }
@@ -221,8 +221,8 @@ export function solveEulerLayout(input: EulerSolverInput): EulerSolverOutput {
   let minY = Number.POSITIVE_INFINITY;
   let maxY = Number.NEGATIVE_INFINITY;
   for (let i = 0; i < n; i += 1) {
-    const c = unitCenters[i]!;
-    const r = radii[i]!;
+    const c = unitCenters[i];
+    const r = radii[i];
     minX = Math.min(minX, c.x - r);
     maxX = Math.max(maxX, c.x + r);
     minY = Math.min(minY, c.y - r);
@@ -242,7 +242,7 @@ export function solveEulerLayout(input: EulerSolverInput): EulerSolverOutput {
     setIndex,
     cx: targetMidX + (c.x - midX) * scale,
     cy: targetMidY + (c.y - midY) * scale,
-    r: radii[setIndex]! * scale,
+    r: radii[setIndex] * scale,
   }));
 
   return { circles, maxRelativeError };

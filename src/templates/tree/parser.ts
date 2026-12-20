@@ -199,7 +199,7 @@ export function parseNodeToken(raw: string, kindHint?: TreeKind | null): ParsedT
       continue;
     }
 
-    const bracketMatch = /\[([^\[\]]+)\]$/.exec(text);
+    const bracketMatch = /\[([^[\]]+)\]$/.exec(text);
     if (bracketMatch !== null && bracketMatch.index > 0) {
       const inner = (bracketMatch[1] ?? "").trim();
       const rangeMatch = /^(-?\d+)\s*[,..:]+\s*(-?\d+)$/.exec(inner);
@@ -309,7 +309,7 @@ function buildBinaryFromLevelOrder(
     }
     const nodes: TreeNodeData[] = nonNullValues.map((item, idx) => makeNode(item, idx));
     for (let i = 0; i < nodes.length; i += 1) {
-      const node = nodes[i]!;
+      const node = nodes[i];
       const leftIdx = 2 * i + 1;
       const rightIdx = 2 * i + 2;
       node.left = leftIdx < nodes.length ? (nodes[leftIdx] ?? null) : null;
@@ -320,7 +320,7 @@ function buildBinaryFromLevelOrder(
       nodeId: node.id,
       label: node.label,
     }));
-    return { root: nodes[0]!, heapItems };
+    return { root: nodes[0], heapItems };
   }
 
   // Standard LeetCode BFS level-order queue construction
@@ -503,7 +503,7 @@ function parseIndentedOutline(
       children: [],
     };
 
-    while (stack.length > 0 && stack[stack.length - 1]!.indent >= indent) {
+    while (stack.length > 0 && stack[stack.length - 1].indent >= indent) {
       stack.pop();
     }
 
@@ -521,7 +521,7 @@ function parseIndentedOutline(
         stack.push({ indent: -1, node: virtualRoot });
       }
     } else {
-      const parent = stack[stack.length - 1]!.node;
+      const parent = stack[stack.length - 1].node;
       parent.children = parent.children ?? [];
       parent.children.push(node);
       if (parent.children.length > maxChildren) {
@@ -635,7 +635,7 @@ function parseYamlNode(
     if ("left" in raw || "right" in raw) {
       node.left = isNullToken(raw.left) ? null : parseYamlNode(raw.left, nextId, kind);
       node.right = isNullToken(raw.right) ? null : parseYamlNode(raw.right, nextId, kind);
-    } else if (Array.isArray(raw.children)) {
+    } else if (isUnknownArray(raw.children)) {
       const leftRaw = raw.children[0];
       const rightRaw = raw.children[1];
       node.left = isNullToken(leftRaw) ? null : parseYamlNode(leftRaw, nextId, kind);
@@ -744,12 +744,16 @@ function buildFromNodesAndEdges(
   if (order.length === 0) {
     throw new FastVizError("CONFIG_INVALID", "树 nodes 列表为空。");
   }
-  const root = order.find((n) => !hasParent.has(n.id)) ?? order[0]!;
+  const root = order.find((n) => !hasParent.has(n.id)) ?? order[0];
   return root;
 }
 
+function isUnknownArray(value: unknown): value is unknown[] {
+  return Array.isArray(value);
+}
+
 function parseSteps(rawSteps: unknown): TreeStepSpec[] {
-  if (!Array.isArray(rawSteps)) return [];
+  if (!isUnknownArray(rawSteps)) return [];
   const out: TreeStepSpec[] = [];
   for (let i = 0; i < rawSteps.length; i += 1) {
     const item = rawSteps[i];

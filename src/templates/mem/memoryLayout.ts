@@ -201,7 +201,7 @@ export function resolveFieldMetricsForArch(
     return { size: field.size, align: field.align };
   }
   const typeExpr = field.type.trim();
-  let resolved: TypeInfo | null = null;
+  let resolved: TypeInfo | null;
   let count = 1;
 
   const cArr = /^(.+?)\s*\[\s*(\d+)\s*\]$/.exec(typeExpr);

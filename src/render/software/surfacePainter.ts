@@ -79,14 +79,14 @@ function sortIndicesByDepthDesc(indices: Int32Array, depths: Float64Array, count
   sortStackScratch[sp++] = count - 1;
 
   while (sp > 0) {
-    const hi = sortStackScratch[--sp]!;
-    const lo = sortStackScratch[--sp]!;
+    const hi = sortStackScratch[--sp];
+    const lo = sortStackScratch[--sp];
     if (hi - lo <= 16) {
       for (let i = lo + 1; i <= hi; i += 1) {
-        const idx = indices[i]!;
-        const d = depths[idx]!;
+        const idx = indices[i];
+        const d = depths[idx];
         let j = i - 1;
-        while (j >= lo && depths[indices[j]!]! < d) {
+        while (j >= lo && depths[indices[j]] < d) {
           indices[j + 1] = indices[j]!;
           j -= 1;
         }
@@ -96,9 +96,9 @@ function sortIndicesByDepthDesc(indices: Int32Array, depths: Float64Array, count
     }
 
     const mid = (lo + hi) >> 1;
-    const dLo = depths[indices[lo]!]!;
-    const dMid = depths[indices[mid]!]!;
-    const dHi = depths[indices[hi]!]!;
+    const dLo = depths[indices[lo]];
+    const dMid = depths[indices[mid]];
+    const dHi = depths[indices[hi]];
     let pivot: number;
     if ((dLo >= dMid && dMid >= dHi) || (dHi >= dMid && dMid >= dLo)) pivot = dMid;
     else if ((dMid >= dLo && dLo >= dHi) || (dHi >= dLo && dLo >= dMid)) pivot = dLo;
@@ -107,10 +107,10 @@ function sortIndicesByDepthDesc(indices: Int32Array, depths: Float64Array, count
     let i = lo - 1;
     let j = hi + 1;
     for (;;) {
-      do { i += 1; } while (depths[indices[i]!]! > pivot);
-      do { j -= 1; } while (depths[indices[j]!]! < pivot);
+      do { i += 1; } while (depths[indices[i]] > pivot);
+      do { j -= 1; } while (depths[indices[j]] < pivot);
       if (i >= j) break;
-      const tmp = indices[i]!;
+      const tmp = indices[i];
       indices[i] = indices[j]!;
       indices[j] = tmp;
     }
@@ -964,14 +964,14 @@ export function paintSurfaces(
   const quadCount = allQuads.length;
   ensureSortCapacity(quadCount);
   for (let i = 0; i < quadCount; i += 1) {
-    const d = allQuads[i]!.depth;
+    const d = allQuads[i].depth;
     sortDepthScratch[i] = Number.isFinite(d) ? d : 0;
     sortIndexScratch[i] = i;
   }
   sortIndicesByDepthDesc(sortIndexScratch, sortDepthScratch, quadCount);
 
   for (let k = 0; k < quadCount; k += 1) {
-    const quad = allQuads[sortIndexScratch[k]!]!;
+    const quad = allQuads[sortIndexScratch[k]];
     ctx.save();
     ctx.globalAlpha = quad.opacity;
     ctx.beginPath();

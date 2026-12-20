@@ -185,7 +185,7 @@ export class DsTemplateInstance implements TemplateInstance {
     let styleChanged = false;
     if (typeof snap.style === "string") {
       styleChanged = snap.style !== this.style;
-      this.style = snap.style as PlotStyle;
+      this.style = snap.style;
       this.frame?.setStyle(this.style);
     }
     if (typeof snap.stepIndex === "number" && Number.isFinite(snap.stepIndex)) {

@@ -207,7 +207,7 @@ export class TreeTemplateInstance implements TemplateInstance {
     let needsRebuild = false;
     if (typeof snap.style === "string") {
       needsRebuild = needsRebuild || snap.style !== this.style;
-      this.style = snap.style as PlotStyle;
+      this.style = snap.style;
       this.frame?.setStyle(this.style);
     }
     if (Array.isArray(snap.collapsedIds)) {
@@ -221,7 +221,7 @@ export class TreeTemplateInstance implements TemplateInstance {
       this.currentStepIndex = Math.max(0, Math.trunc(snap.stepIndex));
     }
     if (this.spec.steps.length === 0 && typeof snap.traversalOrder === "string") {
-      this.setTraversalOrder(snap.traversalOrder as TraversalOrder, this.currentStepIndex);
+      this.setTraversalOrder(snap.traversalOrder, this.currentStepIndex);
     } else if (this.mounted) {
       this.stepPlayer?.goTo(this.currentStepIndex);
     }

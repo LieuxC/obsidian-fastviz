@@ -90,8 +90,8 @@ export function sampleVectorField2D(
     for (let i = 0; i < density; i += 1) {
       const x = xRange.min + (i + 0.5) * cellWidth;
       if (!evalField(x, y, pair)) continue;
-      const vx = pair[0]!;
-      const vy = pair[1]!;
+      const vx = pair[0];
+      const vy = pair[1];
       const mag = Math.hypot(vx, vy);
       if (!(mag > 1e-12)) continue;
       rawArrows.push({ x, y, dx: vx, dy: vy, magnitude: mag });
@@ -124,8 +124,8 @@ export function sampleVectorField2D(
 
   const unitDir = (x: number, y: number, out: Float64Array): boolean => {
     if (!evalField(x, y, out)) return false;
-    const vx = out[0]!;
-    const vy = out[1]!;
+    const vx = out[0];
+    const vy = out[1];
     const mag = Math.hypot(vx, vy);
     if (!(mag > 1e-9)) return false;
     // Normalize in viewport coordinates so every RK4 step advances constant normalized arc length.
@@ -165,18 +165,18 @@ export function sampleVectorField2D(
 
     for (let step = 0; step < STREAMLINE_MAX_STEPS; step += 1) {
       if (!unitDir(x, y, k1)) break;
-      const x1 = x + 0.5 * h * k1[0]!;
-      const y1 = y + 0.5 * h * k1[1]!;
+      const x1 = x + 0.5 * h * k1[0];
+      const y1 = y + 0.5 * h * k1[1];
       if (!unitDir(x1, y1, k2)) break;
-      const x2 = x + 0.5 * h * k2[0]!;
-      const y2 = y + 0.5 * h * k2[1]!;
+      const x2 = x + 0.5 * h * k2[0];
+      const y2 = y + 0.5 * h * k2[1];
       if (!unitDir(x2, y2, k3)) break;
-      const x3 = x + h * k3[0]!;
-      const y3 = y + h * k3[1]!;
+      const x3 = x + h * k3[0];
+      const y3 = y + h * k3[1];
       if (!unitDir(x3, y3, k4)) break;
 
-      const nx = x + (h / 6) * (k1[0]! + 2 * k2[0]! + 2 * k3[0]! + k4[0]!);
-      const ny = y + (h / 6) * (k1[1]! + 2 * k2[1]! + 2 * k3[1]! + k4[1]!);
+      const nx = x + (h / 6) * (k1[0] + 2 * k2[0] + 2 * k3[0] + k4[0]);
+      const ny = y + (h / 6) * (k1[1] + 2 * k2[1] + 2 * k3[1] + k4[1]);
       if (!Number.isFinite(nx) || !Number.isFinite(ny)) break;
       if (nx < minXBound || nx > maxXBound || ny < minYBound || ny > maxYBound) {
         pts.push(nx, ny);
@@ -186,7 +186,7 @@ export function sampleVectorField2D(
       if (useOccupancy) {
         const idx = occIndex(nx, ny);
         if (idx !== -1) {
-          const owner = occupancy[idx]!;
+          const owner = occupancy[idx];
           if (owner !== 0 && owner !== lineId) {
             break;
           }

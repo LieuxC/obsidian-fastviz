@@ -178,8 +178,8 @@ function parseL1BitfieldLines(body: string): {
     const maxBit = Math.max(...ranged.map((r) => r.highBit));
     const totalBits = maxBit + 1;
     // Detect bit order from order of first vs last range
-    const first = ranged[0]!;
-    const last = ranged[ranged.length - 1]!;
+    const first = ranged[0];
+    const last = ranged[ranged.length - 1];
     const bitOrder: BitOrder = first.highBit >= last.highBit ? "msb" : "lsb";
     const sorted = [...ranged].sort((u, v) => (bitOrder === "msb" ? v.highBit - u.highBit : u.lowBit - v.lowBit));
     const fields: BitfieldFieldSpec[] = sorted.map((r) => ({
@@ -223,6 +223,22 @@ function isPureStructTypeMap(obj: Record<string, unknown>, arch: MemoryArch): bo
   return entries.every(([, v]) => typeof v === "string" && parseStructFieldLine(`_f: ${v}`, arch) !== null);
 }
 
+function isUnknownArray(value: unknown): value is unknown[] {
+  return Array.isArray(value);
+}
+
+function formatUnknownValue(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
+    return String(value);
+  }
+  try {
+    return JSON.stringify(value) ?? "";
+  } catch {
+    return "";
+  }
+}
+
 function inferMemMode(ctx: TemplateLoadContext): MemMode {
   const yaml = ctx.parsedYaml;
   if (yaml !== null && typeof yaml.mode === "string") {
@@ -250,7 +266,7 @@ function inferMemMode(ctx: TemplateLoadContext): MemMode {
     ) {
       return "bitfield";
     }
-    if (Array.isArray(yaml.fields) && yaml.fields.length > 0) {
+    if (isUnknownArray(yaml.fields) && yaml.fields.length > 0) {
       const first = yaml.fields[0];
       if (isPlainRecord(first)) {
         if (first.size !== undefined || first.type !== undefined) return "memory";
@@ -464,7 +480,7 @@ function parseBitfieldSpec(ctx: TemplateLoadContext): BitfieldSpec {
     } else if (yaml.value !== undefined && yaml.value !== null) {
       const parsedVal = parseBigIntValue(yaml.value, totalBits);
       if (parsedVal === null) {
-        throw new FastVizError("CONFIG_INVALID", `无法解析初始位值 “${String(yaml.value)}”。`);
+        throw new FastVizError("CONFIG_INVALID", `无法解析初始位值 “${formatUnknownValue(yaml.value)}”。`);
       }
       initialValue = parsedVal;
     }
@@ -527,7 +543,7 @@ function parseRegionsSpec(yaml: Record<string, unknown>): RegionsMemorySpec {
       const label = typeof rawSlot.label === "string"
         ? rawSlot.label.trim()
         : (typeof rawSlot.name === "string" ? rawSlot.name.trim() : slotId);
-      const value = rawSlot.value !== undefined && rawSlot.value !== null ? String(rawSlot.value) : "";
+      const value = rawSlot.value !== undefined && rawSlot.value !== null ? formatUnknownValue(rawSlot.value) : "";
       const address = typeof rawSlot.address === "string"
         ? rawSlot.address.trim()
         : (typeof rawSlot.addr === "string" ? rawSlot.addr.trim() : undefined);

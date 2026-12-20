@@ -126,7 +126,7 @@ function computeEulerShapes(
   const pairwise: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(0));
 
   for (let i = 0; i < n; i += 1) {
-    pairwise[i]![i] = setSizes[i]!;
+    pairwise[i][i] = setSizes[i]!;
     for (let j = i + 1; j < n; j += 1) {
       let overlap = 0;
       if (spec.hasNumericData) {
@@ -136,10 +136,10 @@ function computeEulerShapes(
           }
         }
       } else {
-        overlap = 0.25 * Math.min(setSizes[i]!, setSizes[j]!);
+        overlap = 0.25 * Math.min(setSizes[i], setSizes[j]);
       }
-      pairwise[i]![j] = overlap;
-      pairwise[j]![i] = overlap;
+      pairwise[i][j] = overlap;
+      pairwise[j][i] = overlap;
     }
   }
 
@@ -217,7 +217,7 @@ function computeRegionLayouts(
       let mask = 0;
       let minDist = Number.POSITIVE_INFINITY;
       for (let i = 0; i < n; i += 1) {
-        const res = evaluateShapePoint(shapes[i]!, x, y);
+        const res = evaluateShapePoint(shapes[i], x, y);
         if (res.inside) mask |= 1 << i;
         if (res.boundaryDistance < minDist) minDist = res.boundaryDistance;
       }
@@ -236,9 +236,9 @@ function computeRegionLayouts(
   // so labels sit dead-center inside narrow lenses and symmetric ellipses.
   for (let m = 1; m < regionCount; m += 1) {
     if ((counts[m] ?? 0) === 0) continue;
-    let cx = bestX[m]!;
-    let cy = bestY[m]!;
-    let bestD = bestDist[m]!;
+    let cx = bestX[m];
+    let cy = bestY[m];
+    let bestD = bestDist[m];
     const subSpanX = cellW * 1.4;
     const subSpanY = cellH * 1.4;
     const subSteps = 7;
@@ -249,7 +249,7 @@ function computeRegionLayouts(
         let mask = 0;
         let minDist = Number.POSITIVE_INFINITY;
         for (let i = 0; i < n; i += 1) {
-          const res = evaluateShapePoint(shapes[i]!, x, y);
+          const res = evaluateShapePoint(shapes[i], x, y);
           if (res.inside) mask |= 1 << i;
           if (res.boundaryDistance < minDist) minDist = res.boundaryDistance;
         }
@@ -288,9 +288,9 @@ function computeRegionLayouts(
     layouts.push({
       mask: m,
       exists,
-      cx: exists ? bestX[m]! : 0,
-      cy: exists ? bestY[m]! : 0,
-      clearance: exists ? Math.max(0, bestDist[m]!) : 0,
+      cx: exists ? bestX[m] : 0,
+      cy: exists ? bestY[m] : 0,
+      clearance: exists ? Math.max(0, bestDist[m]) : 0,
       areaWeight: count / totalCells,
     });
   }
@@ -307,10 +307,10 @@ function computeSetLabelAnchors(
 
   // Special clean symmetric placement for 4-ellipse Venn
   if (n === 4 && shapes.every((s) => s.kind === "ellipse")) {
-    const e0 = shapes[0] as VennEllipseShape;
-    const e1 = shapes[1] as VennEllipseShape;
-    const e2 = shapes[2] as VennEllipseShape;
-    const e3 = shapes[3] as VennEllipseShape;
+    const e0 = shapes[0];
+    const e1 = shapes[1];
+    const e2 = shapes[2];
+    const e3 = shapes[3];
     const bb0 = shapeBoundingBox(e0);
     const bb1 = shapeBoundingBox(e1);
     const bb2 = shapeBoundingBox(e2);
@@ -325,19 +325,19 @@ function computeSetLabelAnchors(
 
   // Symmetric 2-circle and 3-circle Venn
   if (layoutMode === "venn" && shapes.every((s) => s.kind === "circle")) {
-    const circles = shapes as readonly VennCircleShape[];
+    const circles = shapes;
     if (n === 2) {
-      const c0 = circles[0]!;
-      const c1 = circles[1]!;
+      const c0 = circles[0];
+      const c1 = circles[1];
       return [
         { setIndex: 0, x: c0.cx - c0.r * 0.42, y: Math.max(22, c0.cy - c0.r - 12), anchor: "middle" },
         { setIndex: 1, x: c1.cx + c1.r * 0.42, y: Math.max(22, c1.cy - c1.r - 12), anchor: "middle" },
       ];
     }
     if (n === 3) {
-      const c0 = circles[0]!;
-      const c1 = circles[1]!;
-      const c2 = circles[2]!;
+      const c0 = circles[0];
+      const c1 = circles[1];
+      const c2 = circles[2];
       return [
         { setIndex: 0, x: c0.cx - c0.r * 0.55, y: Math.max(22, c0.cy - c0.r - 10), anchor: "middle" },
         { setIndex: 1, x: c1.cx + c1.r * 0.55, y: Math.max(22, c1.cy - c1.r - 10), anchor: "middle" },

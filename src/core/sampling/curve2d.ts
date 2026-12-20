@@ -467,15 +467,15 @@ export function sampleFill2D(
   };
 
   for (let i = 0; i <= FILL_SAMPLES; i += 1) {
-    const x = xs[i]!;
-    const v1 = y1s[i]!;
-    const v2 = y2s[i]!;
+    const x = xs[i];
+    const v1 = y1s[i];
+    const v2 = y2s[i];
     const ok = matchesCondition(v1, v2);
 
     if (i > 0 && where !== "all") {
-      const px = xs[i - 1]!;
-      const pv1 = y1s[i - 1]!;
-      const pv2 = y2s[i - 1]!;
+      const px = xs[i - 1];
+      const pv1 = y1s[i - 1];
+      const pv2 = y2s[i - 1];
       const prevOk = matchesCondition(pv1, pv2);
       if (prevOk !== ok && Number.isFinite(pv1) && Number.isFinite(pv2) && Number.isFinite(v1) && Number.isFinite(v2)) {
         const dPrev = pv1 - pv2;

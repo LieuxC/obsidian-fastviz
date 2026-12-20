@@ -224,7 +224,13 @@ function parseSandboxParams(value: unknown): {
 
     const paramType = raw.type;
     if (paramType !== undefined && paramType !== "number" && paramType !== "boolean") {
-      invalid(`参数“${name}”不支持类型“${String(paramType)}”。`);
+      const renderedType =
+        typeof paramType === "string"
+          ? paramType
+          : typeof paramType === "number" || typeof paramType === "boolean" || typeof paramType === "bigint"
+            ? String(paramType)
+            : typeof paramType;
+      invalid(`参数“${name}”不支持类型“${renderedType}”。`);
     }
 
     if (paramType === "boolean") {

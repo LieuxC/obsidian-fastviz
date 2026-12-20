@@ -438,7 +438,7 @@ export class Transform2DViewInstance implements TemplateInstance {
     let cameraChanged = false;
 
     if (typeof snap.style === "string" && snap.style !== this.style) {
-      this.style = snap.style as PlotStyle;
+      this.style = snap.style;
       this.frame?.setStyle(this.style);
       needsThemeRebuild = true;
     }
@@ -763,8 +763,8 @@ export class Transform2DViewInstance implements TemplateInstance {
       };
     } else if (this.activeTouches.size >= 2) {
       const pts = [...this.activeTouches.values()];
-      const p1 = pts[0]!;
-      const p2 = pts[1]!;
+      const p1 = pts[0];
+      const p2 = pts[1];
       const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
       if (dist > 4) {
         const midStage = this.clientToStagePoint((p1.x + p2.x) * 0.5, (p1.y + p2.y) * 0.5);
@@ -809,8 +809,8 @@ export class Transform2DViewInstance implements TemplateInstance {
 
     if (gesture.mode === "pinch" && this.activeTouches.size >= 2) {
       const pts = [...this.activeTouches.values()];
-      const p1 = pts[0]!;
-      const p2 = pts[1]!;
+      const p1 = pts[0];
+      const p2 = pts[1];
       const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
       if (!(dist > 4)) return;
       const factor = dist / gesture.startDist;
@@ -1348,7 +1348,7 @@ export class Transform2DViewInstance implements TemplateInstance {
 
   private hideUnusedPool(pool: readonly SVGElement[], usedCount: number): void {
     for (let i = usedCount; i < pool.length; i += 1) {
-      pool[i]!.setAttribute("display", "none");
+      pool[i].setAttribute("display", "none");
     }
   }
 
@@ -1530,7 +1530,7 @@ export class Transform2DViewInstance implements TemplateInstance {
     // 1. Update infinite deformed grid lines via M(t)⁻¹ inverse projection & Liang–Barsky clipping
     const segments = computeDeformedGridSegments(mNow, metrics, MAX_DEFORMED_LINES_PER_AXIS);
     for (let i = 0; i < segments.length; i += 1) {
-      const seg = segments[i]!;
+      const seg = segments[i];
       const line = this.acquirePoolLine(dom.deformedGridPool, dom.deformedGridGroup, i, "fv-transform-grid-line");
       setSvgAttributes(line, {
         x1: metrics.worldToScreenX(seg.x1).toFixed(1),
@@ -1573,8 +1573,8 @@ export class Transform2DViewInstance implements TemplateInstance {
     if (dom.ellipsePath !== null) {
       let dStr = "";
       for (let i = 0; i <= UNIT_CIRCLE_SEGS; i += 1) {
-        const cosT = UNIT_CIRCLE_COS[i]!;
-        const sinT = UNIT_CIRCLE_SIN[i]!;
+        const cosT = UNIT_CIRCLE_COS[i];
+        const sinT = UNIT_CIRCLE_SIN[i];
         const px = ox + (a * cosT + b * sinT) * scale;
         const py = oy - (c * cosT + d * sinT) * scale;
         dStr += `${i === 0 ? "M " : " L "}${px.toFixed(1)} ${py.toFixed(1)}`;

@@ -1,5 +1,6 @@
 import type { CompiledPlot3D } from "../config/plot3dConfig";
 import type { CompiledPlot2D } from "../config/plot2dConfig";
+import { getActiveLocale } from "../i18n";
 import { autoRange, finalizeSurfaces } from "../sampling/autoRange";
 import {
   sampleFill2D,
@@ -654,7 +655,7 @@ export function buildPlot2DReadouts(model: Plot2DModel): ReadoutValue[] {
     items.push(
       { label: "S_n", value: riemann.sum, formatted: formatIntegralReadout(riemann.sum) },
       { label: "∫f(x)dx", value: riemann.referenceIntegral, formatted: formatIntegralReadout(riemann.referenceIntegral) },
-      { label: "|误差|", value: riemann.error, formatted: formatIntegralReadout(riemann.error) },
+      { label: getActiveLocale() === "en" ? "|error|" : "|误差|", value: riemann.error, formatted: formatIntegralReadout(riemann.error) },
     );
   }
   return items;

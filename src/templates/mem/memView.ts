@@ -151,7 +151,7 @@ export class MemTemplateInstance implements TemplateInstance {
     const snap = snapshot as Partial<MemSnapshot>;
     let styleChanged = false;
     if (typeof snap.style === "string" && snap.style !== this.style) {
-      this.style = snap.style as PlotStyle;
+      this.style = snap.style;
       this.frame?.setStyle(this.style);
       styleChanged = true;
     }

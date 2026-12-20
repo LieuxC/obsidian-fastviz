@@ -48,8 +48,8 @@ function clamp(value: number, min: number, max: number): number {
 
 function pointerPairDistance(pointers: Map<number, PointerPoint>): number {
   const iter = pointers.values();
-  const first = iter.next().value as PointerPoint | undefined;
-  const second = iter.next().value as PointerPoint | undefined;
+  const first = iter.next().value;
+  const second = iter.next().value;
   if (first === undefined || second === undefined) return 0;
   return Math.hypot(second.x - first.x, second.y - first.y);
 }

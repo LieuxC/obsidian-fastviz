@@ -45,7 +45,7 @@ function tokenize(source: string): Token[] {
   const len = source.length;
 
   while (i < len) {
-    const ch = source[i]!;
+    const ch = source[i];
     if (/\s/.test(ch)) {
       i += 1;
       continue;
@@ -87,7 +87,7 @@ function tokenize(source: string): Token[] {
       i += 1;
       let buf = "";
       while (i < len && source[i] !== "'") {
-        buf += source[i]!;
+        buf += source[i];
         i += 1;
       }
       if (i >= len) {
@@ -101,7 +101,7 @@ function tokenize(source: string): Token[] {
       i += 1;
       let buf = "";
       while (i < len && source[i] !== "\"") {
-        buf += source[i]!;
+        buf += source[i];
         i += 1;
       }
       if (i >= len) {
@@ -156,7 +156,7 @@ function tokenize(source: string): Token[] {
 
     if (IDENT_START_RE.test(ch)) {
       let end = i + 1;
-      while (end < len && IDENT_CONT_RE.test(source[end]!)) {
+      while (end < len && IDENT_CONT_RE.test(source[end])) {
         end += 1;
       }
       const word = source.slice(start, end);
@@ -222,7 +222,7 @@ function buildSetLookup(sets: readonly VennSetRef[]): (name: string) => number |
     const upper = name.toUpperCase();
     const aliasIdx = POSITIONAL_ALIASES.indexOf(upper as (typeof POSITIONAL_ALIASES)[number]);
     if (aliasIdx >= 0 && aliasIdx < sets.length) {
-      return sets[aliasIdx]!.index;
+      return sets[aliasIdx].index;
     }
     if (upper === "U" || lower === "universe" || lower === "all") return "universe";
     if (lower === "empty") return "empty";
@@ -253,7 +253,7 @@ export function parseBoolExpr(expr: string, sets: readonly VennSetRef[]): BoolAs
   const resolveSet = buildSetLookup(sets);
   let cursor = 0;
 
-  const peek = (): Token => tokens[cursor] ?? tokens[tokens.length - 1]!;
+  const peek = (): Token => tokens[cursor] ?? tokens[tokens.length - 1];
   const consume = (): Token => {
     const tok = peek();
     if (cursor < tokens.length - 1) cursor += 1;
@@ -411,7 +411,7 @@ export function formatAtomicRegionExpression(mask: number, sets: readonly VennSe
   }
   const pos = inside.join(" ∩ ");
   if (outside.length === 0) return pos;
-  const neg = outside.length === 1 ? outside[0]! : `(${outside.join(" ∪ ")})`;
+  const neg = outside.length === 1 ? outside[0] : `(${outside.join(" ∪ ")})`;
   return `${pos} \\ ${neg}`;
 }
 
@@ -453,8 +453,8 @@ export function generateVennPresets(
     }));
 
   if (mode === "sql-join") {
-    const a = refs[0]!;
-    const b = refs[1]!;
+    const a = refs[0];
+    const b = refs[1];
     return build([
       { label: "INNER JOIN", expr: `${a} & ${b}` },
       { label: "LEFT JOIN", expr: `${a}` },

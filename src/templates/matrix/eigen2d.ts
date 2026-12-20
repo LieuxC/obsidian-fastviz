@@ -53,9 +53,9 @@ export function multiplyMat2(left: Mat2, right: Mat2): Mat2 {
  */
 export function composeMat2(matrices: readonly Mat2[]): Mat2 {
   if (matrices.length === 0) return IDENTITY_MAT2;
-  let acc: Mat2 = matrices[0]!;
+  let acc: Mat2 = matrices[0];
   for (let i = 1; i < matrices.length; i += 1) {
-    acc = multiplyMat2(matrices[i]!, acc);
+    acc = multiplyMat2(matrices[i], acc);
   }
   return acc;
 }

@@ -326,8 +326,12 @@ function parseImplicit2D(value: unknown): ImplicitInput[] {
   });
 }
 
+function isUnknownArray(value: unknown): value is unknown[] {
+  return Array.isArray(value);
+}
+
 function parseParamDomain(value: unknown, label: string): [string | number, string | number] {
-  if (!Array.isArray(value) || value.length !== 2) {
+  if (!isUnknownArray(value) || value.length !== 2) {
     invalid(`${label} 必须是包含两个端点的区间数组。`);
   }
   const a = value[0];
@@ -622,7 +626,7 @@ export function parsePlot2D(source: string, parseYaml: YamlParser): CompiledPlot
     curveSpecs.push({ type: "function", y: fn.y, ...fn.appearance });
   }
   for (let index = 0; index < parametric.length; index += 1) {
-    const curve = parametric[index]!;
+    const curve = parametric[index];
     const curveIndex = curveSpecs.length;
     const parsedT = parseRange(curve.t, `parametric[${index}].t`);
     rawRanges[`curve.${curveIndex}.t`] = parsedT.raw;
@@ -635,7 +639,7 @@ export function parsePlot2D(source: string, parseYaml: YamlParser): CompiledPlot
     });
   }
   for (let index = 0; index < polars.length; index += 1) {
-    const curve = polars[index]!;
+    const curve = polars[index];
     const curveIndex = curveSpecs.length;
     let theta = { ...DEFAULT_POLAR_THETA };
     if (curve.theta !== undefined) {
@@ -805,7 +809,7 @@ export function parsePlot2D(source: string, parseYaml: YamlParser): CompiledPlot
           if (isY2 && val === 0 && typeof fill.y1 === "string" && functionCurveExprs[0] === fill.y1.trim()) {
             return { expr: "0" };
           }
-          return { expr: functionCurveExprs[val]!, refCurveIndex: val };
+          return { expr: functionCurveExprs[val], refCurveIndex: val };
         }
         return { expr: String(val) };
       }

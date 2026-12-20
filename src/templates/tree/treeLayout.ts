@@ -165,10 +165,10 @@ function mergeContours(
       const l = child.relX + (child.leftContour[d] ?? 0);
       const r = child.relX + (child.rightContour[d] ?? 0);
       const depthIdx = d + 1;
-      if (leftContour[depthIdx] === undefined || l < leftContour[depthIdx]!) {
+      if (leftContour[depthIdx] === undefined || l < leftContour[depthIdx]) {
         leftContour[depthIdx] = l;
       }
-      if (rightContour[depthIdx] === undefined || r > rightContour[depthIdx]!) {
+      if (rightContour[depthIdx] === undefined || r > rightContour[depthIdx]) {
         rightContour[depthIdx] = r;
       }
     }
@@ -344,17 +344,17 @@ function buildSubtreeBox(
   );
 
   // Place child 0 at x = 0, then pack each subsequent child against merged right contour
-  childBoxes[0]!.relX = 0;
-  let mergedRight = [...childBoxes[0]!.rightContour];
+  childBoxes[0].relX = 0;
+  let mergedRight = [...childBoxes[0].rightContour];
 
   const gap = shape === "capsule" ? 30 : SIBLING_GAP;
   for (let i = 1; i < childBoxes.length; i += 1) {
-    const nextBox = childBoxes[i]!;
+    const nextBox = childBoxes[i];
     const shift = minSeparationBetweenContours(mergedRight, nextBox.leftContour, gap);
     nextBox.relX = shift;
     for (let d = 0; d < nextBox.rightContour.length; d += 1) {
       const r = shift + (nextBox.rightContour[d] ?? 0);
-      if (mergedRight[d] === undefined || r > mergedRight[d]!) {
+      if (mergedRight[d] === undefined || r > mergedRight[d]) {
         mergedRight[d] = r;
       }
     }
@@ -482,8 +482,8 @@ export function layoutTree(
       }
       // Pull outer anchors slightly inward so pointers look seated neatly on the capsule corners
       if (anchors.length >= 2) {
-        anchors[0] = Math.round((anchors[0]! + 6) * 100) / 100;
-        anchors[anchors.length - 1] = Math.round((anchors[anchors.length - 1]! - 6) * 100) / 100;
+        anchors[0] = Math.round((anchors[0] + 6) * 100) / 100;
+        anchors[anchors.length - 1] = Math.round((anchors[anchors.length - 1] - 6) * 100) / 100;
       }
       node.slotDividers = dividers;
       node.pointerAnchors = anchors;
@@ -497,7 +497,7 @@ export function layoutTree(
     const childCount = box.children.length;
 
     for (let i = 0; i < childCount; i += 1) {
-      const childBox = box.children[i]!;
+      const childBox = box.children[i];
       const child = nodeById.get(childBox.id);
       if (child === undefined) continue;
 
@@ -551,8 +551,8 @@ export function layoutTree(
       .filter((n) => !n.isNullLeaf && n.degree === 0)
       .sort((a, b) => a.x - b.x);
     for (let i = 0; i < visibleLeaves.length - 1; i += 1) {
-      const a = visibleLeaves[i]!;
-      const b = visibleLeaves[i + 1]!;
+      const a = visibleLeaves[i];
+      const b = visibleLeaves[i + 1];
       // Only link leaves on the same depth (or all visible leaves if single-level)
       if (Math.abs(a.y - b.y) < 1) {
         leafLinks.push({
@@ -581,7 +581,7 @@ export function layoutTree(
     const arrayY = Math.round(totalHeight + 22);
 
     for (let i = 0; i < spec.heapItems.length; i += 1) {
-      const item = spec.heapItems[i]!;
+      const item = spec.heapItems[i];
       heapCells.push({
         index: item.index,
         nodeId: item.nodeId,

@@ -1,4 +1,5 @@
 import { ESLint } from "eslint";
+import stylelint from "stylelint";
 import { describe, expect, it } from "vitest";
 
 interface DirentLike {
@@ -135,10 +136,58 @@ describe("Obsidian Community Plugin Compliance & Mobile Readiness", () => {
     }
 
     const [cleanResult] = await eslint.lintText(
-      'export function ok(host: HTMLElement): HTMLElement { const el = host.createDiv({ cls: "fastviz-ok" }); el.setCssProps({ "--fv-x": "1px" }); return el; }\n',
+      'interface ObsidianEl { createDiv(opts: { cls: string }): ObsidianEl; setCssProps(props: Record<string, string>): void; }\nexport function ok(host: ObsidianEl): ObsidianEl { const el = host.createDiv({ cls: "fastviz-ok" }); el.setCssProps({ "--fv-x": "1px" }); return el; }\n',
       { filePath: virtualPath },
     );
     expect(cleanResult?.errorCount ?? 0).toBe(0);
     expect(cleanResult?.warningCount ?? 0).toBe(0);
+  });
+
+  it("enforces type-checked Obsidian ESLint rules (no-unsafe-assignment, no-unnecessary-type-assertion, no-useless-escape)", async () => {
+    const { path, root } = await loadNodeHelpers();
+    const eslint = new ESLint({ cwd: root });
+    const virtualPath = path.join(root, "src/render/ui/__compliance_probe__.ts");
+
+    const cases: Array<{ name: string; code: string; expectedRule: string }> = [
+      {
+        name: "unsafe any assignment via Array.isArray(unknown)",
+        code: "export function probeUnsafe(x: unknown): unknown { if (Array.isArray(x)) { const first = x[0]; return first; } return null; }\n",
+        expectedRule: "@typescript-eslint/no-unsafe-assignment",
+      },
+      {
+        name: "unnecessary non-null / type assertion",
+        code: "export const redundant = (1 as number)!;\n",
+        expectedRule: "@typescript-eslint/no-unnecessary-type-assertion",
+      },
+      {
+        name: "useless regex character class escape",
+        code: "export const uselessEscape = /\\[([^\\[\\]]+)\\]$/;\n",
+        expectedRule: "no-useless-escape",
+      },
+    ];
+
+    for (const tc of cases) {
+      const [result] = await eslint.lintText(tc.code, { filePath: virtualPath });
+      const hits = result?.messages.filter((m) => m.ruleId === tc.expectedRule) ?? [];
+      expect(hits.length, `ESLint should reject ${tc.name} with ${tc.expectedRule}`).toBeGreaterThan(0);
+    }
+  });
+
+  it("passes official Obsidian Stylelint with zero warnings, zero !important, and zero break-inside in styles.css", async () => {
+    const { fs, path, root } = await loadNodeHelpers();
+    const cssPath = path.join(root, "styles.css");
+    const cssText = fs.readFileSync(cssPath, "utf8");
+
+    expect(cssText).not.toMatch(/!important\b/i);
+    expect(cssText).not.toMatch(/(?:^|[^\w-])break-inside\s*:/i);
+
+    const lintResult = await stylelint.lint({
+      files: cssPath,
+      cwd: root,
+    });
+
+    expect(lintResult.errored).toBe(false);
+    const warnings = lintResult.results.flatMap((r) => r.warnings);
+    expect(warnings).toEqual([]);
   });
 });

@@ -109,7 +109,7 @@ function splitListText(text: string): string[] {
   let buf = "";
   let quote: string | null = null;
   for (let i = 0; i < unwrapped.length; i += 1) {
-    const ch = unwrapped[i]!;
+    const ch = unwrapped[i];
     if (quote !== null) {
       if (ch === quote) quote = null;
       else buf += ch;
@@ -299,8 +299,12 @@ function parseSetValue(id: string, value: unknown): RawSetDraft {
   throw new FastVizError("CONFIG_INVALID", `集合 “${cleanId}” 的配置值无效。`);
 }
 
+function isUnknownArray(value: unknown): value is unknown[] {
+  return Array.isArray(value);
+}
+
 function parseSetsField(rawSets: unknown): RawSetDraft[] {
-  if (Array.isArray(rawSets)) {
+  if (isUnknownArray(rawSets)) {
     const drafts: RawSetDraft[] = [];
     for (let i = 0; i < rawSets.length; i += 1) {
       const entry = rawSets[i];
@@ -504,7 +508,7 @@ function parsePresetsField(
   if (rawPresets === "set-ops" || rawPresets === "sql-join") {
     return { mode: rawPresets, presets: generateVennPresets(rawPresets, setRefs) };
   }
-  if (Array.isArray(rawPresets)) {
+  if (isUnknownArray(rawPresets)) {
     const custom: VennPreset[] = [];
     for (let i = 0; i < rawPresets.length; i += 1) {
       const item = rawPresets[i];
@@ -665,7 +669,7 @@ export function parseVennSource(ctx: TemplateLoadContext): VennSpec {
     }
 
     for (let i = 0; i < n; i += 1) {
-      for (const el of setDrafts[i]!.elements) {
+      for (const el of setDrafts[i].elements) {
         registerElem(el, 1 << i);
       }
     }
@@ -688,7 +692,7 @@ export function parseVennSource(ctx: TemplateLoadContext): VennSpec {
 
     for (const el of elementOrder) {
       const m = elementMaskMap.get(el) ?? 0;
-      regionElements[m]!.push(el);
+      regionElements[m].push(el);
     }
 
     atomicSizes = regionElements.map((arr) => arr.length);
@@ -702,7 +706,7 @@ export function parseVennSource(ctx: TemplateLoadContext): VennSpec {
       const setElems: string[] = [];
       for (let m = 1; m < regionCount; m += 1) {
         if (((m >> i) & 1) === 1) {
-          setElems.push(...regionElements[m]!);
+          setElems.push(...regionElements[m]);
         }
       }
       finalSetElements[i] = setElems;
@@ -714,7 +718,7 @@ export function parseVennSource(ctx: TemplateLoadContext): VennSpec {
     const exclusiveOverrides = new Map<number, number>();
 
     for (let i = 0; i < n; i += 1) {
-      const sz = setDrafts[i]!.size ?? 0;
+      const sz = setDrafts[i].size ?? 0;
       inclusive[1 << i] = sz;
       hasExplicitInclusive.add(1 << i);
     }

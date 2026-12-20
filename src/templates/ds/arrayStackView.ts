@@ -335,7 +335,7 @@ export function buildStackQueueView(
     });
 
     for (let i = 0; i < items.length; i += 1) {
-      const val = items[i]!;
+      const val = items[i];
       const isTop = i === items.length - 1;
       const isHi = hiIndices.has(i) || isTop;
       const y = frameBottomY - 6 - (i + 1) * slotH;
@@ -429,7 +429,7 @@ export function buildStackQueueView(
   }
 
   for (let i = 0; i < items.length; i += 1) {
-    const val = items[i]!;
+    const val = items[i];
     const x = startX + 6 + i * cellW;
     const isFront = i === 0;
     const isRear = i === items.length - 1;

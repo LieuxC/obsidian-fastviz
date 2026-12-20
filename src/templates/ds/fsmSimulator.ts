@@ -120,7 +120,7 @@ export function simulateFsm(
   });
 
   for (let i = 0; i < chars.length; i += 1) {
-    const ch = chars[i]!;
+    const ch = chars[i];
     const directTargets = new Set<string>();
     const traversedEdges: Array<[string, string]> = [];
 

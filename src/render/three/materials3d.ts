@@ -609,7 +609,7 @@ export function createSurfaceMaterial(
   }
 
   let matcapTexture: Texture | null = null;
-  let fragmentShader = STANDARD_CONTOUR_FRAGMENT;
+  let fragmentShader: string;
   const uniforms: Record<string, { value: unknown }> = {
     uOpacity: { value: opacity },
     uIsDark: { value: isDark ? 1.0 : 0.0 },

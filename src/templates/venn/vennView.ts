@@ -36,7 +36,7 @@ function buildSavedVennSource(rawSource: string, style: PlotStyle, activeExpr: s
     if (idx >= 0) {
       lines[idx] = formatted;
     } else {
-      const insertAt = lines.length > 0 && /^@\S+/.test(lines[0]!.trim()) ? 1 : 0;
+      const insertAt = lines.length > 0 && /^@\S+/.test(lines[0].trim()) ? 1 : 0;
       lines.splice(insertAt, 0, formatted);
     }
   };
@@ -550,7 +550,7 @@ export class VennInstance implements TemplateInstance {
     const total = this.spec.totalCount;
 
     if (this.hoverRegionMask !== null) {
-      const region = this.spec.regions[this.hoverRegionMask]!;
+      const region = this.spec.regions[this.hoverRegionMask];
       const desc = region.label !== null ? `${region.expression} (${region.label})` : region.expression;
       items.push({
         label: isEn ? "Region" : "当前分区",

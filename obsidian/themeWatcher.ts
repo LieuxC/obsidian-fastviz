@@ -9,7 +9,7 @@ export class ThemeWatcher implements ThemeSource {
   private readonly subscribers = new Set<(theme: ThemeInfo) => void>();
   private isDisposed = false;
 
-  constructor(plugin: Plugin, private readonly readTheme: ThemeReader = () => readThemeInfo(document)) {
+  constructor(plugin: Plugin, private readonly readTheme: ThemeReader = () => readThemeInfo(activeDocument)) {
     this.theme = { ...this.readTheme() };
     const eventRef = plugin.app.workspace.on("css-change", this.handleCssChange);
     plugin.registerEvent(eventRef);

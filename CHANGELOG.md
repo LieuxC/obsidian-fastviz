@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3
+
+- **Obsidian Community Plugin Zero-Warning Compliance**: Eliminated all TypeScript unsafe `any` assignments (`@typescript-eslint/no-unsafe-assignment`), redundant type assertions (`@typescript-eslint/no-unnecessary-type-assertion`), useless regex escapes (`no-useless-escape`), and `styles.css` `multicolumn` (`break-inside`) / `!important` review warnings without lint suppressions.
+- **Official Dual-Linter & CI Guardrail**: Integrated official type-checked `eslint-plugin-obsidianmd` and `stylelint-config-obsidianmd` with `--max-warnings 0` in `npm run lint`, expanded Vitest compliance tests (`obsidianGuidelines.test.ts`), and added `.github/workflows/ci.yml` for automated push/PR checks.
+- **Bilingual 3-Layer Visual README Overhaul**: Rewrote `README.md` and `README.zh-CN.md` with consistent 3-layer documentation (30-Second Quick Start, 9 visual module showcases, and collapsible `<details>` reference drawers) backed by a reproducible `@2x` Headless Chrome preview generator (`scripts/gen-readme-previews.mjs`) covering every visualization domain.
+
 ## 0.1.2
 
 - **New Visualization Templates & Code Blocks**: Added dedicated block aliases (`fv-venn`, `fv-tree`, `fv-ds`, `fv-mem`, `fv-matrix`) and unified `@directive` syntax inside `fastviz` blocks covering 2–4 set Venn/Euler & SQL JOIN diagrams, 10 tree variants (Binary, BST, AVL, RB, Trie, Segment, B/B+Tree, Heap), CS data structures & finite state automata (`@fsm`), 64-bit bitfields / IEEE 754 / struct memory alignment / stack-heap diagrams, and block matrices / attention heatmaps / 2D linear transformations (`@transform`).

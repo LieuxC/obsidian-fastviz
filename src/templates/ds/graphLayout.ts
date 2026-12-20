@@ -182,7 +182,7 @@ function layoutSugiyama(
   const layers: string[][] = Array.from({ length: maxLayer + 1 }, () => []);
   for (const n of nodes) {
     const l = layerOf.get(n.id) ?? 0;
-    layers[l]!.push(n.id);
+    layers[l].push(n.id);
   }
 
   // Step 3: Barycenter crossing minimization (6 sweeps)
@@ -190,7 +190,7 @@ function layoutSugiyama(
   const syncOrder = (): void => {
     for (const layer of layers) {
       for (let i = 0; i < layer.length; i += 1) {
-        orderIndex.set(layer[i]!, i);
+        orderIndex.set(layer[i], i);
       }
     }
   };
@@ -199,7 +199,7 @@ function layoutSugiyama(
   for (let sweep = 0; sweep < 6; sweep += 1) {
     // Forward pass (layer 1..maxLayer)
     for (let l = 1; l <= maxLayer; l += 1) {
-      layers[l]!.sort((a, b) => {
+      layers[l].sort((a, b) => {
         const predsA = (dagIn.get(a) ?? []).map((p) => orderIndex.get(p) ?? 0);
         const predsB = (dagIn.get(b) ?? []).map((p) => orderIndex.get(p) ?? 0);
         const avgA = predsA.length > 0 ? predsA.reduce((s, x) => s + x, 0) / predsA.length : (orderIndex.get(a) ?? 0);
@@ -210,7 +210,7 @@ function layoutSugiyama(
     }
     // Backward pass (maxLayer-1..0)
     for (let l = maxLayer - 1; l >= 0; l -= 1) {
-      layers[l]!.sort((a, b) => {
+      layers[l].sort((a, b) => {
         const succsA = (dagOut.get(a) ?? []).map((s) => orderIndex.get(s) ?? 0);
         const succsB = (dagOut.get(b) ?? []).map((s) => orderIndex.get(s) ?? 0);
         const avgA = succsA.length > 0 ? succsA.reduce((s, x) => s + x, 0) / succsA.length : (orderIndex.get(a) ?? 0);
@@ -229,11 +229,11 @@ function layoutSugiyama(
   const coords = new Map<string, { x: number; y: number }>();
 
   for (let l = 0; l <= maxLayer; l += 1) {
-    const layer = layers[l]!;
+    const layer = layers[l];
     const layerH = (layer.length - 1) * nodeGap;
     const offsetY = (totalH - layerH) / 2;
     for (let i = 0; i < layer.length; i += 1) {
-      coords.set(layer[i]!, {
+      coords.set(layer[i], {
         x: l * layerGap,
         y: offsetY + i * nodeGap,
       });
@@ -284,8 +284,8 @@ function layoutForceDirected(
     // Repulsive forces between all pairs
     for (let i = 0; i < n; i += 1) {
       for (let j = i + 1; j < n; j += 1) {
-        let dx = pos[i]!.x - pos[j]!.x;
-        let dy = pos[i]!.y - pos[j]!.y;
+        let dx = pos[i].x - pos[j].x;
+        let dy = pos[i].y - pos[j].y;
         let dist = Math.hypot(dx, dy);
         if (dist < 0.01) {
           dx = (rand() - 0.5) * 2;
@@ -295,44 +295,44 @@ function layoutForceDirected(
         const force = (k * k) / dist;
         const fx = (dx / dist) * force;
         const fy = (dy / dist) * force;
-        disp[i]!.x += fx;
-        disp[i]!.y += fy;
-        disp[j]!.x -= fx;
-        disp[j]!.y -= fy;
+        disp[i].x += fx;
+        disp[i].y += fy;
+        disp[j].x -= fx;
+        disp[j].y -= fy;
       }
     }
 
     // Attractive forces along edges
     for (const [u, v] of edgePairs) {
-      const dx = pos[u]!.x - pos[v]!.x;
-      const dy = pos[u]!.y - pos[v]!.y;
+      const dx = pos[u].x - pos[v].x;
+      const dy = pos[u].y - pos[v].y;
       const dist = Math.hypot(dx, dy) || 0.01;
       const force = (dist * dist) / k;
       const fx = (dx / dist) * force;
       const fy = (dy / dist) * force;
-      disp[u]!.x -= fx;
-      disp[u]!.y -= fy;
-      disp[v]!.x += fx;
-      disp[v]!.y += fy;
+      disp[u].x -= fx;
+      disp[u].y -= fy;
+      disp[v].x += fx;
+      disp[v].y += fy;
     }
 
     // Mild gravity toward center
     const cx = areaW / 2;
     const cy = areaH / 2;
     for (let i = 0; i < n; i += 1) {
-      disp[i]!.x += (cx - pos[i]!.x) * 0.04;
-      disp[i]!.y += (cy - pos[i]!.y) * 0.04;
+      disp[i].x += (cx - pos[i].x) * 0.04;
+      disp[i].y += (cy - pos[i].y) * 0.04;
     }
 
     // Apply clamped displacement with cooling schedule
     const temp = initialTemp * (1 - iter / iterations);
     for (let i = 0; i < n; i += 1) {
-      const d = disp[i]!;
+      const d = disp[i];
       const len = Math.hypot(d.x, d.y);
       if (len > 0) {
         const step = Math.min(len, temp);
-        pos[i]!.x += (d.x / len) * step;
-        pos[i]!.y += (d.y / len) * step;
+        pos[i].x += (d.x / len) * step;
+        pos[i].y += (d.y / len) * step;
       }
     }
   }
@@ -342,17 +342,17 @@ function layoutForceDirected(
   for (let pass = 0; pass < 12; pass += 1) {
     for (let i = 0; i < n; i += 1) {
       for (let j = i + 1; j < n; j += 1) {
-        const dx = pos[j]!.x - pos[i]!.x;
-        const dy = pos[j]!.y - pos[i]!.y;
+        const dx = pos[j].x - pos[i].x;
+        const dy = pos[j].y - pos[i].y;
         const dist = Math.hypot(dx, dy) || 0.01;
         if (dist < minDist) {
           const push = (minDist - dist) * 0.5;
           const ux = dx / dist;
           const uy = dy / dist;
-          pos[i]!.x -= ux * push;
-          pos[i]!.y -= uy * push;
-          pos[j]!.x += ux * push;
-          pos[j]!.y += uy * push;
+          pos[i].x -= ux * push;
+          pos[i].y -= uy * push;
+          pos[j].x += ux * push;
+          pos[j].y += uy * push;
         }
       }
     }
@@ -360,7 +360,7 @@ function layoutForceDirected(
 
   const coords = new Map<string, { x: number; y: number }>();
   nodes.forEach((node, i) => {
-    coords.set(node.id, { x: pos[i]!.x, y: pos[i]!.y });
+    coords.set(node.id, { x: pos[i].x, y: pos[i].y });
   });
   return coords;
 }

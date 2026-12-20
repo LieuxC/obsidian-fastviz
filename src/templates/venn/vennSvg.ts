@@ -52,10 +52,10 @@ function wrapElementLines(elements: readonly string[], clearance: number, isFour
   const lines: string[] = [];
   let idx = 0;
   while (idx < elements.length && lines.length < maxLines) {
-    let line = elements[idx]!;
+    let line = elements[idx];
     idx += 1;
-    while (idx < elements.length && line.length + 2 + elements[idx]!.length <= maxCharsPerLine) {
-      line = `${line}, ${elements[idx]!}`;
+    while (idx < elements.length && line.length + 2 + elements[idx].length <= maxCharsPerLine) {
+      line = `${line}, ${elements[idx]}`;
       idx += 1;
     }
     if (line.length > maxCharsPerLine + 2) {
@@ -141,7 +141,7 @@ export function buildVennSvg(options: {
     maskEl.append(bgWhite);
 
     for (const outIdx of outsideIndices) {
-      const cutShape = createShapeElement(shapes[outIdx]!);
+      const cutShape = createShapeElement(shapes[outIdx]);
       setSvgAttributes(cutShape, { fill: "#000000" });
       maskEl.append(cutShape);
     }
@@ -218,7 +218,7 @@ export function buildVennSvg(options: {
   for (const shape of shapes) {
     const el = createShapeElement(shape);
     el.setAttribute("class", `fastviz-venn-set fastviz-venn-set-${shape.setIndex}`);
-    const color = setColors[shape.setIndex]!;
+    const color = setColors[shape.setIndex];
     setSvgAttributes(el, {
       fill: color,
       "fill-opacity": isDark ? 0.20 : 0.16,
@@ -247,7 +247,7 @@ export function buildVennSvg(options: {
   for (const shape of shapes) {
     const el = createShapeElement(shape);
     el.setAttribute("class", `fastviz-venn-outline fastviz-venn-outline-${shape.setIndex}`);
-    const color = setColors[shape.setIndex]!;
+    const color = setColors[shape.setIndex];
     setSvgAttributes(el, {
       fill: "none",
       stroke: color,
@@ -266,8 +266,8 @@ export function buildVennSvg(options: {
     "pointer-events": "none",
   });
   for (const anchor of setLabels) {
-    const setSpec = spec.sets[anchor.setIndex]!;
-    const color = setColors[anchor.setIndex]!;
+    const setSpec = spec.sets[anchor.setIndex];
+    const color = setColors[anchor.setIndex];
     const text = createSvgElement("text");
     setSvgAttributes(text, {
       class: "fastviz-venn-set-label",
@@ -302,8 +302,8 @@ export function buildVennSvg(options: {
 
   const isFourSet = n === 4;
   for (let m = 0; m < regionCount; m += 1) {
-    const rLayout = regions[m]!;
-    const rData = spec.regions[m]!;
+    const rLayout = regions[m];
+    const rData = spec.regions[m];
     if (!rLayout.exists) continue;
     if (m === 0 && spec.universe === null && (rData.size ?? 0) === 0 && rData.label === null) {
       continue;
@@ -446,7 +446,7 @@ export function updateVennHighlights(options: {
     const fillOpacity = isDark ? 0.44 : 0.34;
     for (let m = 0; m < regionCount; m += 1) {
       if (((effectiveMask >>> m) & 1) === 0) continue;
-      if (!layout.regions[m]!.exists) continue;
+      if (!layout.regions[m].exists) continue;
 
       const insideIndices: number[] = [];
       let hasOutside = false;

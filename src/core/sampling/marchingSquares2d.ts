@@ -135,10 +135,10 @@ export function sampleImplicit2D(
     const row1 = (j + 1) * cols;
 
     for (let i = 0; i < nx; i += 1) {
-      const v00 = field[row0 + i]!;
-      const v10 = field[row0 + i + 1]!;
-      const v11 = field[row1 + i + 1]!;
-      const v01 = field[row1 + i]!;
+      const v00 = field[row0 + i];
+      const v10 = field[row0 + i + 1];
+      const v11 = field[row1 + i + 1];
+      const v01 = field[row1 + i];
 
       if (!Number.isFinite(v00) || !Number.isFinite(v10) || !Number.isFinite(v11) || !Number.isFinite(v01)) {
         continue;
@@ -198,10 +198,10 @@ export function sampleImplicit2D(
   const vertCount = vertexX.length;
   const adj: number[][] = Array.from({ length: vertCount }, () => []);
   for (let s = 0; s < segCount; s += 1) {
-    const u = segStart[s]!;
-    const v = segEnd[s]!;
-    adj[u]!.push(s);
-    adj[v]!.push(s);
+    const u = segStart[s];
+    const v = segEnd[s];
+    adj[u].push(s);
+    adj[v].push(s);
   }
 
   const used = new Uint8Array(segCount);
@@ -210,8 +210,8 @@ export function sampleImplicit2D(
   let maxY = Number.NEGATIVE_INFINITY;
 
   const pushVertex = (vIdx: number): void => {
-    const x = vertexX[vIdx]!;
-    const y = vertexY[vIdx]!;
+    const x = vertexX[vIdx];
+    const y = vertexY[vIdx];
     out.push(x, y);
     if (y < minY) minY = y;
     if (y > maxY) maxY = y;
@@ -222,15 +222,15 @@ export function sampleImplicit2D(
       out.push(Number.NaN, Number.NaN);
     }
     used[firstSeg] = 1;
-    let current = segStart[firstSeg] === startVertex ? segEnd[firstSeg]! : segStart[firstSeg]!;
+    let current = segStart[firstSeg] === startVertex ? segEnd[firstSeg] : segStart[firstSeg];
     pushVertex(startVertex);
     pushVertex(current);
 
     while (true) {
-      const incident = adj[current]!;
+      const incident = adj[current];
       let nextSeg = -1;
       for (let k = 0; k < incident.length; k += 1) {
-        const cand = incident[k]!;
+        const cand = incident[k];
         if (used[cand] === 0) {
           nextSeg = cand;
           break;
@@ -238,7 +238,7 @@ export function sampleImplicit2D(
       }
       if (nextSeg === -1) break;
       used[nextSeg] = 1;
-      const nextVert = segStart[nextSeg] === current ? segEnd[nextSeg]! : segStart[nextSeg]!;
+      const nextVert = segStart[nextSeg] === current ? segEnd[nextSeg] : segStart[nextSeg];
       pushVertex(nextVert);
       current = nextVert;
     }
@@ -246,9 +246,9 @@ export function sampleImplicit2D(
 
   // Pass 1: open contours (start from degree-1 vertices)
   for (let v = 0; v < vertCount; v += 1) {
-    const incident = adj[v]!;
+    const incident = adj[v];
     if (incident.length === 1) {
-      const s = incident[0]!;
+      const s = incident[0];
       if (used[s] === 0) {
         traceFrom(v, s);
       }
@@ -258,7 +258,7 @@ export function sampleImplicit2D(
   // Pass 2: closed contours and remaining branches
   for (let s = 0; s < segCount; s += 1) {
     if (used[s] === 0) {
-      traceFrom(segStart[s]!, s);
+      traceFrom(segStart[s], s);
     }
   }
 

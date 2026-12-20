@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint TypeScript, manifest, and CSS
+        run: npm run lint
+
+      - name: Run test suite
+        run: npm test
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Enforce bundle size budget
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const stat = fs.statSync("main.js");
+            const limit = 1536000;
+            console.log(`main.js size: ${stat.size} bytes (budget: ${limit} bytes)`);
+            if (stat.size <= 0 || stat.size >= limit) {
+              throw new Error(`main.js size ${stat.size} exceeds budget ${limit}`);
+            }
+          '

@@ -113,7 +113,7 @@ export class CurvePathPool {
     }
 
     const canReuse = this.pool.length === descriptors.length
-      && descriptors.every((desc, i) => (this.pool[i]!.glow !== null) === desc.hasGlow);
+      && descriptors.every((desc, i) => (this.pool[i].glow !== null) === desc.hasGlow);
 
     if (!canReuse) {
       layer.replaceChildren();
@@ -132,8 +132,8 @@ export class CurvePathPool {
     }
 
     for (let i = 0; i < descriptors.length; i += 1) {
-      const desc = descriptors[i]!;
-      const slot = this.pool[i]!;
+      const desc = descriptors[i];
+      const slot = this.pool[i];
       if (slot.glow !== null) {
         setSvgAttributes(slot.glow, {
           stroke: desc.color,
@@ -266,7 +266,7 @@ export function renderVectorField(
     let arrowColor = fixedColor;
     if (useColormap) {
       sampleColormap(preset.colormap, arrow.normalizedMagnitude, rgbScratch, 0);
-      arrowColor = rgb01ToHex(rgbScratch[0]!, rgbScratch[1]!, rgbScratch[2]!);
+      arrowColor = rgb01ToHex(rgbScratch[0], rgbScratch[1], rgbScratch[2]);
     }
 
     const shaft = createSvgElement(doc, "line");

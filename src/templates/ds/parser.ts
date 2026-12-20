@@ -129,8 +129,24 @@ function parseNumberList(raw: unknown): number[] {
   return out;
 }
 
+function isUnknownArray(value: unknown): value is unknown[] {
+  return Array.isArray(value);
+}
+
+function formatUnknownScalar(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
+    return String(value);
+  }
+  try {
+    return JSON.stringify(value) ?? "";
+  } catch {
+    return "";
+  }
+}
+
 function parseSteps(raw: unknown): DsStepSpec[] {
-  if (!Array.isArray(raw)) return [];
+  if (!isUnknownArray(raw)) return [];
   const out: DsStepSpec[] = [];
   for (let i = 0; i < raw.length; i += 1) {
     const item = raw[i];
@@ -195,7 +211,7 @@ function parse2DBracketArray(text: string): Array<Array<string | number | null>>
     if (Array.isArray(parsed) && parsed.every((row) => Array.isArray(row))) {
       return (parsed as unknown[][]).map((row) =>
         row.map((cell) =>
-          cell === null || cell === undefined ? null : (typeof cell === "number" ? cell : String(cell)),
+          cell === null || cell === undefined ? null : (typeof cell === "number" ? cell : formatUnknownScalar(cell)),
         ),
       );
     }
@@ -224,7 +240,7 @@ function detectTypeFromBody(body: string): DsType {
 
   // Single-line chain with 2+ arrows (e.g. "1 -> 2 -> 3" or "A <-> B <-> C") -> linked-list
   if (lines.length === 1) {
-    const only = lines[0]!;
+    const only = lines[0];
     if (only.startsWith("[") && only.endsWith("]")) return "array";
     const arrowCount = (only.match(/<->|<=>|->|=>|→|⇄/g) ?? []).length;
     if (arrowCount >= 2 || /<->|⇄/.test(only)) return "linked-list";
@@ -235,7 +251,7 @@ function detectTypeFromBody(body: string): DsType {
     if (/(?:->|--)/.test(line)) return "graph";
   }
 
-  if (lines[0]!.startsWith("[")) return "array";
+  if (lines[0].startsWith("[")) return "array";
   return "graph";
 }
 
@@ -444,8 +460,8 @@ function parseGraphOrFsmText(
   }
 
   if (isFsm && startState === "") {
-    startState = nodeOrder[0]!.id;
-    nodeOrder[0]!.start = true;
+    startState = nodeOrder[0].id;
+    nodeOrder[0].start = true;
   }
 
   const directed = isFsm ? true : (hasDirected || !hasUndirected);
@@ -681,7 +697,7 @@ export function parseDsSpec(ctx: TemplateLoadContext): DsSpec {
         : 0;
       const buckets: HashEntrySpec[][] = [];
 
-      if (Array.isArray(yaml.buckets)) {
+      if (isUnknownArray(yaml.buckets)) {
         size = Math.max(size, yaml.buckets.length);
         for (let i = 0; i < size; i += 1) {
           const rawBucket = yaml.buckets[i];
@@ -715,7 +731,7 @@ export function parseDsSpec(ctx: TemplateLoadContext): DsSpec {
         for (const rawEntry of rawEntries) {
           const entry = parseHashEntry(rawEntry);
           const idx = simpleHash(entry.key, size);
-          buckets[idx]!.push(entry);
+          buckets[idx].push(entry);
         }
       } else {
         throw new FastVizError("CONFIG_INVALID", "哈希表配置需要提供 buckets 或 entries。");

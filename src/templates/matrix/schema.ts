@@ -127,9 +127,26 @@ function parseOptionalString(raw: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function isUnknownArray(value: unknown): value is unknown[] {
+  return Array.isArray(value);
+}
+
 function parseCellToken(raw: unknown): MatrixCellValue {
   if (typeof raw === "number" && Number.isFinite(raw)) return raw;
-  const str = String(raw ?? "").trim();
+  if (raw === null || raw === undefined) return 0;
+  let rawText: string;
+  if (typeof raw === "string") {
+    rawText = raw;
+  } else if (typeof raw === "boolean" || typeof raw === "bigint") {
+    rawText = String(raw);
+  } else {
+    try {
+      rawText = JSON.stringify(raw) ?? "";
+    } catch {
+      rawText = "";
+    }
+  }
+  const str = rawText.trim();
   if (str.length === 0) return 0;
   if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(str)) {
     const n = Number(str);
@@ -188,7 +205,7 @@ export function parseGridFromText(text: string): {
   if (rows.length === 0) {
     throw new FastVizError("CONFIG_INVALID", "矩阵内容不能为空。");
   }
-  const cols = rows[0]!.length;
+  const cols = rows[0].length;
   if (cols === 0 || rows.some((r) => r.length !== cols)) {
     throw new FastVizError("CONFIG_INVALID", "矩阵每一行的列数必须一致。");
   }
@@ -228,7 +245,7 @@ function parseGridFromUnknown(raw: unknown): {
     }
     rows.push(r.map((cell) => parseCellToken(cell)));
   }
-  const cols = rows[0]!.length;
+  const cols = rows[0].length;
   if (rows.some((r) => r.length !== cols)) {
     throw new FastVizError("CONFIG_INVALID", "矩阵每一行的列数必须一致。");
   }
@@ -269,8 +286,8 @@ function parseMat2FromUnknown(raw: unknown): Mat2 {
         throw new FastVizError("CONFIG_INVALID", "2×2 变换矩阵的所有元素必须是有限数值。");
       }
       return [
-        [nums[0]!, nums[1]!],
-        [nums[2]!, nums[3]!],
+        [nums[0], nums[1]],
+        [nums[2], nums[3]],
       ];
     }
     rows = parseGridFromUnknown(raw).data;
@@ -325,14 +342,14 @@ function parseTransformSpec(ctx: TemplateLoadContext): Transform2DSpec {
   const factors: Mat2[] = [];
 
   if (yaml !== null && yaml.factors !== undefined) {
-    if (!Array.isArray(yaml.factors) || yaml.factors.length === 0) {
+    if (!isUnknownArray(yaml.factors) || yaml.factors.length === 0) {
       throw new FastVizError("CONFIG_INVALID", "factors 必须是非空 2×2 矩阵数组。");
     }
     for (const item of yaml.factors) {
       const rawMat = isPlainRecord(item) ? (item.matrix ?? item.data) : item;
       factors.push(parseMat2FromUnknown(rawMat));
     }
-  } else if (yaml !== null && Array.isArray(yaml.matrices) && yaml.matrices.length > 0) {
+  } else if (yaml !== null && isUnknownArray(yaml.matrices) && yaml.matrices.length > 0) {
     for (const item of yaml.matrices) {
       const rawMat = isPlainRecord(item) ? (item.matrix ?? item.data) : item;
       factors.push(parseMat2FromUnknown(rawMat));
@@ -518,7 +535,7 @@ function parseMatrixViewSpec(ctx: TemplateLoadContext): MatrixViewSpec {
     let rawA: unknown;
     let rawB: unknown;
     let rawC: unknown;
-    let op: MatrixEquationOp = "*";
+    let op: MatrixEquationOp;
     let labelA: string | null = "A";
     let labelB: string | null = "B";
     let labelC: string | null = "C";

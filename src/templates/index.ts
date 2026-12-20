@@ -155,7 +155,7 @@ export function resolveTemplateId(rawId: string): { templateId: string; aliasDir
     return { templateId: lowered, aliasDirective: null };
   }
   if (Object.hasOwn(TEMPLATE_DIRECTIVE_MAP, lowered)) {
-    const mapped = TEMPLATE_DIRECTIVE_MAP[lowered]!;
+    const mapped = TEMPLATE_DIRECTIVE_MAP[lowered];
     return {
       templateId: mapped,
       aliasDirective: mapped !== lowered ? lowered : null,

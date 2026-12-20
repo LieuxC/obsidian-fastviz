@@ -169,7 +169,7 @@ const STRINGS: Readonly<Record<SettingsLocale, SettingsStrings>> = {
 };
 
 export function detectSettingsLocale(containerEl?: HTMLElement): SettingsLocale {
-  let lang = "";
+  let lang: string;
   try {
     const obsidianLang = getLanguage();
     if (typeof obsidianLang === "string" && obsidianLang.trim().length > 0) {

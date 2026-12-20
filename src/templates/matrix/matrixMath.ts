@@ -81,8 +81,8 @@ export function formatDotProductExpansion(
   const len = Math.min(aRow.length, bCol.length);
   const terms: string[] = [];
   for (let k = 0; k < len; k += 1) {
-    const aStr = formatCellValue(aRow[k]!, precision);
-    const bStr = formatCellValue(bCol[k]!, precision);
+    const aStr = formatCellValue(aRow[k], precision);
+    const bStr = formatCellValue(bCol[k], precision);
     const aFmt = aStr.startsWith("-") ? `(${aStr})` : aStr;
     const bFmt = bStr.startsWith("-") ? `(${bStr})` : bStr;
     terms.push(`${aFmt}·${bFmt}`);

@@ -59,7 +59,7 @@ export function foldConstants(ast: Node, variables: readonly string[]): Node {
         if (Object.hasOwn(FUNCTIONS, node.name) && args.every((arg) => arg.type === "num")) {
           const definition = FUNCTIONS[node.name];
           if (definition !== undefined) {
-            const nums = args.map((arg) => (arg as { type: "num"; value: number }).value);
+            const nums = args.map((arg) => (arg).value);
             return { type: "num", value: definition.fn(...nums) };
           }
         }

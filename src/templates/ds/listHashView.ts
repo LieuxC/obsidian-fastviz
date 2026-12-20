@@ -60,7 +60,7 @@ export function buildLinkedListView(
   const ptrColors = [palette.accent, palette.c2, palette.c4, palette.c5];
 
   for (let i = 0; i < spec.nodes.length; i += 1) {
-    const node = spec.nodes[i]!;
+    const node = spec.nodes[i];
     const displayVal = valOverrides?.[i] !== undefined && valOverrides[i] !== null
       ? String(valOverrides[i])
       : node.value;
@@ -225,7 +225,7 @@ export function buildLinkedListView(
     svg.append(stem);
     const bars = [10, 6.5, 3];
     for (let b = 0; b < bars.length; b += 1) {
-      const half = bars[b]!;
+      const half = bars[b];
       const by = midY + 10 + b * 4;
       const bar = createSvgElement("line");
       setSvgAttributes(bar, {
@@ -338,7 +338,7 @@ export function buildHashTableView(
     const padX = 44;
     let maxArcPeak = 0;
     for (let p = 0; p < spec.probes.length; p += 1) {
-      const probe = spec.probes[p]!;
+      const probe = spec.probes[p];
       const arcH = 26 + Math.abs(probe.to - probe.from) * 8 + (p % 2) * 10;
       if (arcH * 0.58 > maxArcPeak) maxArcPeak = arcH * 0.58;
     }
@@ -414,7 +414,7 @@ export function buildHashTableView(
     }
 
     for (let p = 0; p < spec.probes.length; p += 1) {
-      const probe = spec.probes[p]!;
+      const probe = spec.probes[p];
       const x1 = startX + probe.from * slotW + slotW / 2;
       const x2 = startX + probe.to * slotW + slotW / 2;
       const arcH = 26 + Math.abs(probe.to - probe.from) * 8 + (p % 2) * 10;
@@ -514,7 +514,7 @@ export function buildHashTableView(
 
     let prevRightX = bucketX + bucketW;
     for (let j = 0; j < chain.length; j += 1) {
-      const entry = chain[j]!;
+      const entry = chain[j];
       const nx = bucketX + bucketW + 32 + j * (nodeW + chainGap);
       const isEntryHi = hiSet.has(entry.key) || isBucketHi;
 

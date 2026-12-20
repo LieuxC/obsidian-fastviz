@@ -264,7 +264,7 @@ export class MatrixViewInstance implements TemplateInstance {
     const snap = snapshot as Partial<MatrixSnapshot>;
     let styleChanged = false;
     if (typeof snap.style === "string" && snap.style !== this.style) {
-      this.style = snap.style as PlotStyle;
+      this.style = snap.style;
       this.frame?.setStyle(this.style);
       styleChanged = true;
     }
@@ -332,7 +332,7 @@ export class MatrixViewInstance implements TemplateInstance {
     const opSymbol = eq?.op === "*" ? "×" : (eq?.op === "-" ? "−" : "+");
 
     this.spec.matrices.forEach((block, mIdx) => {
-      const lay = layouts[mIdx]!;
+      const lay = layouts[mIdx];
       const blockGroup = createSvgElement("g");
       setSvgAttributes(blockGroup, {
         class: "fv-matrix-block",
@@ -433,7 +433,7 @@ export class MatrixViewInstance implements TemplateInstance {
           const x = gridX + c * lay.cellW;
           const y = gridY + r * lay.cellH;
 
-          let baseFill = palette.panel;
+          let baseFill: string;
           let textColor = palette.text;
           let baseStroke = block.heatmap ? palette.surface : palette.border;
 
@@ -771,9 +771,9 @@ export class MatrixViewInstance implements TemplateInstance {
 
     if (active === null) {
       if (eq !== null) {
-        const A = this.spec.matrices[eq.leftIndex]!;
-        const B = this.spec.matrices[eq.rightIndex]!;
-        const C = this.spec.matrices[eq.resultIndex]!;
+        const A = this.spec.matrices[eq.leftIndex];
+        const B = this.spec.matrices[eq.rightIndex];
+        const C = this.spec.matrices[eq.resultIndex];
         const opSym = eq.op === "*" ? "×" : (eq.op === "-" ? "−" : "+");
         readouts.push({
           label: zh ? "维度" : "Shape",
@@ -786,7 +786,7 @@ export class MatrixViewInstance implements TemplateInstance {
           formatted: zh ? "悬停或点击结果单元格查看内积展开" : "Hover or click a result cell for dot-product expansion",
         });
       } else {
-        const first = this.spec.matrices[0]!;
+        const first = this.spec.matrices[0];
         readouts.push({
           label: zh ? "维度" : "Shape",
           value: first.rows * first.cols,
@@ -805,7 +805,7 @@ export class MatrixViewInstance implements TemplateInstance {
       return;
     }
 
-    const block = this.spec.matrices[active.matrixIndex]!;
+    const block = this.spec.matrices[active.matrixIndex];
     const cellVal = block.data[active.row]?.[active.col] ?? 0;
     const rowTag = block.rowLabels?.[active.row] ?? String(active.row + 1);
     const colTag = block.colLabels?.[active.col] ?? String(active.col + 1);
@@ -818,8 +818,8 @@ export class MatrixViewInstance implements TemplateInstance {
     });
 
     if (eq !== null && active.matrixIndex === eq.resultIndex) {
-      const A = this.spec.matrices[eq.leftIndex]!;
-      const B = this.spec.matrices[eq.rightIndex]!;
+      const A = this.spec.matrices[eq.leftIndex];
+      const B = this.spec.matrices[eq.rightIndex];
       if (eq.op === "*") {
         const aRow = A.data[active.row] ?? [];
         const bCol = B.data.map((r) => r[active.col] ?? 0);

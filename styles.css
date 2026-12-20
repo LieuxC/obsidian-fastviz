@@ -5,7 +5,7 @@
   --fv-surface-bg: var(--background-primary);
   --fv-panel-bg: color-mix(in srgb, var(--background-secondary) 52%, var(--background-primary));
   --fv-glass-bg: color-mix(in srgb, var(--background-primary) 72%, transparent);
-  --fv-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 4px 16px -4px rgba(15, 23, 42, 0.12);
+  --fv-glass-highlight: inset 0 1px 0 rgb(255 255 255 / 24%), 0 4px 16px -4px rgb(15 23 42 / 12%);
   --fv-border: color-mix(in srgb, var(--background-modifier-border) 85%, transparent);
   --fv-stage-tint: transparent;
 
@@ -13,7 +13,7 @@
   background: var(--fv-surface-bg);
   border: 1px solid var(--fv-border);
   border-radius: 12px;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -8px rgba(15, 23, 42, 0.06);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 4%), 0 8px 24px -8px rgb(15 23 42 / 6%);
   margin: 1.1em 0;
   overflow: visible;
   position: relative;
@@ -29,8 +29,8 @@
   --fv-accent: #0ea5e9;
   --fv-stage-tint: radial-gradient(
     125% 95% at 15% 10%,
-    rgba(14, 165, 233, 0.055) 0%,
-    rgba(16, 185, 129, 0.03) 48%,
+    rgb(14 165 233 / 5.5%) 0%,
+    rgb(16 185 129 / 3%) 48%,
     transparent 100%
   );
 }
@@ -39,8 +39,8 @@
   --fv-accent: #0284c7;
   --fv-stage-tint: radial-gradient(
     125% 95% at 80% 12%,
-    rgba(2, 132, 199, 0.065) 0%,
-    rgba(6, 182, 212, 0.03) 50%,
+    rgb(2 132 199 / 6.5%) 0%,
+    rgb(6 182 212 / 3%) 50%,
     transparent 100%
   );
 }
@@ -49,8 +49,8 @@
   --fv-accent: #f43f5e;
   --fv-stage-tint: radial-gradient(
     125% 95% at 20% 10%,
-    rgba(244, 63, 94, 0.055) 0%,
-    rgba(251, 146, 60, 0.03) 50%,
+    rgb(244 63 94 / 5.5%) 0%,
+    rgb(251 146 60 / 3%) 50%,
     transparent 100%
   );
 }
@@ -67,35 +67,6 @@
     color-mix(in srgb, var(--text-normal) 2.5%, transparent) 0%,
     transparent 100%
   );
-}
-
-/* Finish-specific subtle stage atmosphere for 3D */
-.fastviz-plot3d[data-plot-finish="glass"] .fastviz-stage {
-  background-image:
-    radial-gradient(95% 85% at 22% 14%, rgba(125, 211, 252, 0.11) 0%, transparent 56%),
-    radial-gradient(90% 80% at 82% 86%, rgba(196, 181, 253, 0.09) 0%, transparent 58%),
-    var(--fv-stage-tint);
-}
-
-.fastviz-plot3d[data-plot-finish="jelly"] .fastviz-stage {
-  background-image:
-    radial-gradient(100% 90% at 28% 18%, rgba(251, 207, 232, 0.085) 0%, transparent 58%),
-    radial-gradient(95% 85% at 78% 82%, rgba(167, 243, 208, 0.085) 0%, transparent 60%),
-    var(--fv-stage-tint);
-}
-
-.fastviz-plot3d[data-plot-finish="clay"] .fastviz-stage {
-  background-image: radial-gradient(110% 90% at 36% 18%, rgba(254, 243, 199, 0.07) 0%, transparent 65%);
-}
-
-.fastviz-plot3d[data-plot-finish="editorial"] .fastviz-stage {
-  background-image: linear-gradient(180deg, rgba(254, 249, 239, 0.045) 0%, transparent 100%);
-}
-
-.fastviz-plot3d[data-plot-finish="holo"] .fastviz-stage {
-  background-image:
-    radial-gradient(100% 90% at 50% 50%, color-mix(in srgb, var(--fv-accent) 10%, transparent) 0%, transparent 72%),
-    var(--fv-stage-tint);
 }
 
 /* Header & Toolbar */
@@ -167,7 +138,7 @@
 .fastviz-appearance-dot {
   background: var(--fv-swatch-color, currentColor);
   border-radius: 999px;
-  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.14);
+  box-shadow: 0 0 0 1px rgb(15 23 42 / 14%);
   display: inline-block;
   flex-shrink: 0;
   height: 0.54rem;
@@ -185,14 +156,13 @@
 
 .fastviz-appearance-popover {
   backdrop-filter: blur(18px) saturate(1.35);
-  -webkit-backdrop-filter: blur(18px) saturate(1.35);
   background: color-mix(in srgb, var(--background-primary) 78%, transparent);
-  border: 1px solid color-mix(in srgb, var(--background-modifier-border) 90%, rgba(255, 255, 255, 0.25));
+  border: 1px solid color-mix(in srgb, var(--background-modifier-border) 90%, rgb(255 255 255 / 25%));
   border-radius: 12px;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.26),
-    0 12px 32px -8px rgba(15, 23, 42, 0.22),
-    0 2px 8px rgba(15, 23, 42, 0.08);
+    inset 0 1px 0 rgb(255 255 255 / 26%),
+    0 12px 32px -8px rgb(15 23 42 / 22%),
+    0 2px 8px rgb(15 23 42 / 8%);
   display: flex;
   flex-direction: column;
   gap: 0.58rem;
@@ -203,10 +173,6 @@
   right: 0;
   top: calc(100% + 6px);
   z-index: 30;
-}
-
-.fastviz-appearance-popover[hidden] {
-  display: none !important;
 }
 
 .fastviz-appearance-section {
@@ -271,7 +237,7 @@
 }
 
 .fastviz-appearance-check {
-  border: 1.5px solid currentColor;
+  border: 1.5px solid currentcolor;
   border-radius: 999px;
   display: inline-block;
   flex-shrink: 0;
@@ -282,7 +248,7 @@
 }
 
 .fastviz-appearance-toggle.is-active .fastviz-appearance-check {
-  background: currentColor;
+  background: currentcolor;
   opacity: 1;
 }
 
@@ -330,7 +296,7 @@
 .fastviz-stage {
   background-image: var(--fv-stage-tint);
   height: var(--fv-stage-height, auto);
-  min-height: var(--fv-stage-min-height, 0px);
+  min-height: var(--fv-stage-min-height, 0);
   outline: none;
   overflow: hidden;
   position: relative;
@@ -349,14 +315,6 @@
   touch-action: none;
 }
 
-.fastviz > .fastviz-stage:last-child,
-.fastviz > .fastviz-params:last-child,
-.fastviz > .fastviz-readout:last-child,
-.fastviz > .fastviz-readout-bar:last-child,
-.fastviz > .fastviz-template-controls:last-child {
-  border-radius: 0 0 11px 11px;
-}
-
 .fastviz-stage:focus-visible {
   box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--fv-accent) 65%, transparent);
 }
@@ -365,16 +323,42 @@
   cursor: grab;
 }
 
-.fastviz-plot3d .fastviz-stage:active {
-  cursor: grabbing;
-}
-
 .fastviz-plot .fastviz-stage {
   cursor: crosshair;
 }
 
+.fastviz-plot3d .fastviz-stage:active,
 .fastviz-plot .fastviz-stage:active {
   cursor: grabbing;
+}
+
+/* Finish-specific subtle stage atmosphere for 3D */
+.fastviz-plot3d[data-plot-finish="glass"] .fastviz-stage {
+  background-image:
+    radial-gradient(95% 85% at 22% 14%, rgb(125 211 252 / 11%) 0%, transparent 56%),
+    radial-gradient(90% 80% at 82% 86%, rgb(196 181 253 / 9%) 0%, transparent 58%),
+    var(--fv-stage-tint);
+}
+
+.fastviz-plot3d[data-plot-finish="jelly"] .fastviz-stage {
+  background-image:
+    radial-gradient(100% 90% at 28% 18%, rgb(251 207 232 / 8.5%) 0%, transparent 58%),
+    radial-gradient(95% 85% at 78% 82%, rgb(167 243 208 / 8.5%) 0%, transparent 60%),
+    var(--fv-stage-tint);
+}
+
+.fastviz-plot3d[data-plot-finish="clay"] .fastviz-stage {
+  background-image: radial-gradient(110% 90% at 36% 18%, rgb(254 243 199 / 7%) 0%, transparent 65%);
+}
+
+.fastviz-plot3d[data-plot-finish="editorial"] .fastviz-stage {
+  background-image: linear-gradient(180deg, rgb(254 249 239 / 4.5%) 0%, transparent 100%);
+}
+
+.fastviz-plot3d[data-plot-finish="holo"] .fastviz-stage {
+  background-image:
+    radial-gradient(100% 90% at 50% 50%, color-mix(in srgb, var(--fv-accent) 10%, transparent) 0%, transparent 72%),
+    var(--fv-stage-tint);
 }
 
 .fastviz-static,
@@ -383,11 +367,6 @@
   inset: 0;
   position: absolute;
   width: 100%;
-}
-
-.fastviz-live[hidden],
-.fastviz-static[hidden] {
-  display: none !important;
 }
 
 .fastviz-static canvas,
@@ -480,9 +459,8 @@
 
 .fastviz-gizmo {
   backdrop-filter: blur(14px) saturate(1.25);
-  -webkit-backdrop-filter: blur(14px) saturate(1.25);
   background: var(--fv-glass-bg);
-  border: 1px solid color-mix(in srgb, var(--fv-border) 90%, rgba(255, 255, 255, 0.22));
+  border: 1px solid color-mix(in srgb, var(--fv-border) 90%, rgb(255 255 255 / 22%));
   border-radius: 999px;
   box-shadow: var(--fv-glass-highlight);
   display: block;
@@ -506,7 +484,7 @@
 }
 
 .fastviz-gizmo-label {
-  fill: #ffffff;
+  fill: #fff;
   font-family: var(--font-interface);
   font-size: 7.5px;
   font-weight: 700;
@@ -518,9 +496,8 @@
 .fastviz-hud-2d,
 .fv-viewport-hud {
   backdrop-filter: blur(14px) saturate(1.25);
-  -webkit-backdrop-filter: blur(14px) saturate(1.25);
   background: var(--fv-glass-bg);
-  border: 1px solid color-mix(in srgb, var(--fv-border) 90%, rgba(255, 255, 255, 0.22));
+  border: 1px solid color-mix(in srgb, var(--fv-border) 90%, rgb(255 255 255 / 22%));
   border-radius: 8px;
   box-shadow: var(--fv-glass-highlight);
   display: inline-flex;
@@ -576,9 +553,8 @@
 .fastviz-colorbar {
   align-items: center;
   backdrop-filter: blur(14px) saturate(1.25);
-  -webkit-backdrop-filter: blur(14px) saturate(1.25);
   background: var(--fv-glass-bg);
-  border: 1px solid color-mix(in srgb, var(--fv-border) 90%, rgba(255, 255, 255, 0.22));
+  border: 1px solid color-mix(in srgb, var(--fv-border) 90%, rgb(255 255 255 / 22%));
   border-radius: 999px;
   bottom: 0.6rem;
   box-shadow: var(--fv-glass-highlight);
@@ -594,7 +570,7 @@
 .fastviz-colorbar-bar {
   background: var(--fv-colorbar-gradient, linear-gradient(to right, #38bdf8, #a855f7));
   border-radius: 999px;
-  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.12);
+  box-shadow: inset 0 0 0 1px rgb(15 23 42 / 12%);
   display: inline-block;
   height: 6px;
   width: 52px;
@@ -628,16 +604,11 @@
   top: 2.2rem;
 }
 
-.fastviz-legend[hidden] {
-  display: none !important;
-}
-
 .fastviz-legend-chip {
   align-items: center;
   backdrop-filter: blur(14px) saturate(1.25);
-  -webkit-backdrop-filter: blur(14px) saturate(1.25);
   background: var(--fv-glass-bg);
-  border: 1px solid color-mix(in srgb, var(--fv-border) 90%, rgba(255, 255, 255, 0.22));
+  border: 1px solid color-mix(in srgb, var(--fv-border) 90%, rgb(255 255 255 / 22%));
   border-radius: 999px;
   box-shadow: var(--fv-glass-highlight);
   color: var(--text-normal);
@@ -673,12 +644,11 @@
 .fastviz-readout {
   align-items: center;
   backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
   background: var(--fv-glass-bg);
   border: 1px solid var(--fv-border);
   border-radius: 999px;
   bottom: 0.6rem;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+  box-shadow: 0 2px 8px rgb(15 23 42 / 6%);
   color: var(--text-normal);
   display: inline-flex;
   font-family: var(--font-monospace, monospace);
@@ -692,10 +662,6 @@
   z-index: 3;
 }
 
-.fastviz-readout[hidden] {
-  display: none !important;
-}
-
 .fastviz-readout-dot {
   background: var(--fv-swatch-color, currentColor);
   border-radius: 999px;
@@ -707,7 +673,6 @@
 /* Hints & Diagnostic Badges */
 .fastviz-hint {
   backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   background: var(--fv-glass-bg);
   border: 1px solid var(--fv-border);
   border-radius: 999px;
@@ -729,7 +694,6 @@
 
 .fastviz-badge {
   backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   background: var(--fv-glass-bg);
   border: 1px solid var(--fv-border);
   border-radius: 6px;
@@ -886,8 +850,8 @@
 
 .fastviz-param-input {
   --fv-progress: 50%;
+
   appearance: none;
-  -webkit-appearance: none;
   background: linear-gradient(
     to right,
     var(--fv-accent) 0%,
@@ -905,11 +869,10 @@
 
 .fastviz-param-input::-webkit-slider-thumb {
   appearance: none;
-  -webkit-appearance: none;
-  background: #ffffff;
+  background: #fff;
   border: 2px solid var(--fv-accent);
   border-radius: 50%;
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.22);
+  box-shadow: 0 1px 4px rgb(15 23 42 / 22%);
   height: 15px;
   transition: transform 120ms ease, box-shadow 120ms ease;
   width: 15px;
@@ -981,7 +944,7 @@
   overflow: auto;
   padding: 0.5rem 0.65rem;
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 /* HTML Sandbox */
@@ -1021,12 +984,11 @@
 
 .fastviz-sandbox-resume-pill {
   backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
   background: var(--fv-glass-bg);
   border: 1px solid var(--fv-border);
   border-radius: 999px;
   bottom: 0.75rem;
-  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.12);
+  box-shadow: 0 2px 10px rgb(15 23 42 / 12%);
   color: var(--text-normal);
   font-size: 0.76rem;
   font-weight: 600;
@@ -1076,7 +1038,7 @@
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
-  min-height: var(--fv-min-height, 0px);
+  min-height: var(--fv-min-height, 0);
   padding: 0.65rem 0.85rem 0.85rem;
 }
 
@@ -1225,25 +1187,20 @@
 
 .fastviz-pipeline-tooltip {
   backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
   background: var(--fv-glass-bg);
   border: 1px solid var(--fv-border);
   border-radius: 8px;
-  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.12);
+  box-shadow: 0 4px 14px rgb(15 23 42 / 12%);
   color: var(--text-normal);
   font-size: 0.78rem;
   font-variant-numeric: tabular-nums;
-  left: var(--fv-tooltip-x, 0px);
+  left: var(--fv-tooltip-x, 0);
   max-width: min(28rem, 88%);
   padding: 0.32rem 0.55rem;
   pointer-events: none;
   position: absolute;
-  top: var(--fv-tooltip-y, 0px);
+  top: var(--fv-tooltip-y, 0);
   z-index: 4;
-}
-
-.fastviz-pipeline-tooltip[hidden] {
-  display: none !important;
 }
 
 .fastviz-pipeline-controls {
@@ -1283,6 +1240,7 @@
 
 .fastviz-pipeline-time-slider {
   --fv-progress: 0%;
+
   flex: 1 1 10rem;
   min-width: 7rem;
 }
@@ -1304,10 +1262,6 @@
   font-size: 0.85rem;
   margin-top: 0.2rem;
   padding: 0.5rem 0.7rem;
-}
-
-.fastviz-pipeline-step-label[hidden] {
-  display: none !important;
 }
 
 .fastviz-pipeline-step-text {
@@ -1418,14 +1372,18 @@
   display: none;
 }
 
+.fastviz > .fastviz-stage:last-child,
+.fastviz > .fastviz-params:last-child,
+.fastviz > .fastviz-readout:last-child,
+.fastviz > .fastviz-readout-bar:last-child,
+.fastviz > .fastviz-template-controls:last-child {
+  border-radius: 0 0 11px 11px;
+}
+
 .fastviz-step-player {
   display: flex;
   flex-direction: column;
   gap: 0.42rem;
-}
-
-.fastviz-step-player[hidden] {
-  display: none !important;
 }
 
 .fastviz-step-bar {
@@ -1465,6 +1423,7 @@
 
 .fastviz-step-slider {
   --fv-progress: 0%;
+
   flex: 1 1 8rem;
   min-width: 6rem;
 }
@@ -1499,8 +1458,17 @@
   margin-top: 0.16rem;
 }
 
-.fastviz-step-caption-text[hidden] {
-  display: none !important;
+/* Scoped [hidden] rules (specificity 0,3,0 beats 0,2,0 layout rules cleanly) */
+.fastviz .fastviz-appearance-popover[hidden],
+.fastviz .fastviz-live[hidden],
+.fastviz .fastviz-static[hidden],
+.fastviz .fastviz-legend[hidden],
+.fastviz .fastviz-readout[hidden],
+.fastviz .fastviz-pipeline-tooltip[hidden],
+.fastviz .fastviz-pipeline-step-label[hidden],
+.fastviz .fastviz-step-player[hidden],
+.fastviz .fastviz-step-caption-text[hidden] {
+  display: none;
 }
 
 /* 2D Advanced Plot Primitives (Fill, Riemann, Vector Field, Streamlines) */
@@ -1691,7 +1659,7 @@
 .fv-ds-tape-char.is-active {
   background: var(--fv-accent);
   border-color: var(--fv-accent);
-  color: #ffffff;
+  color: #fff;
   font-weight: 700;
 }
 
@@ -1843,7 +1811,7 @@
 }
 
 /* Mobile & Narrow Viewport Responsive Adaptations */
-@media (max-width: 560px) {
+@media (width <= 560px) {
   .fastviz-header {
     gap: 0.35rem;
     padding: 0.35rem 0.5rem;
@@ -1912,16 +1880,16 @@
 @media print {
   .fastviz {
     box-shadow: none;
-    break-inside: avoid;
     display: inline-block;
     page-break-inside: avoid;
     vertical-align: top;
     width: 100%;
   }
 
-  .fastviz-stage {
-    background-image: none !important;
-    break-inside: avoid;
+  .fastviz.fastviz .fastviz-stage {
+    --fv-stage-tint: none;
+
+    background-image: none;
     overflow: visible;
     page-break-inside: avoid;
   }
@@ -1929,57 +1897,57 @@
   .fastviz-readout-bar:not([hidden]) {
     background: transparent;
     border-top: 1px solid var(--background-modifier-border);
-    break-inside: avoid;
     page-break-inside: avoid;
   }
 
-  .fastviz-live,
-  .fastviz-toolbar,
-  .fastviz-hud-3d,
-  .fastviz-hud-2d,
-  .fv-viewport-hud,
-  .fastviz-colorbar,
-  .fastviz-legend,
-  .fastviz-readout,
-  .fastviz-badge,
-  .fastviz-sandbox-resume-pill,
-  .fastviz-pipeline-controls,
-  .fastviz-pipeline-timeline-header,
-  .fastviz-pipeline-tooltip,
-  .fastviz-template-controls,
-  .fastviz-step-player,
-  .fastviz-params,
-  .fastviz-hint {
-    display: none !important;
+  .fastviz.fastviz .fastviz-live,
+  .fastviz.fastviz .fastviz-toolbar,
+  .fastviz.fastviz .fastviz-hud-3d,
+  .fastviz.fastviz .fastviz-hud-2d,
+  .fastviz.fastviz .fv-viewport-hud,
+  .fastviz.fastviz .fastviz-colorbar,
+  .fastviz.fastviz .fastviz-legend,
+  .fastviz.fastviz .fastviz-readout,
+  .fastviz.fastviz .fastviz-badge,
+  .fastviz.fastviz .fastviz-sandbox-resume-pill,
+  .fastviz.fastviz .fastviz-pipeline-controls,
+  .fastviz.fastviz .fastviz-pipeline-timeline-header,
+  .fastviz.fastviz .fastviz-pipeline-tooltip,
+  .fastviz.fastviz .fastviz-template-controls,
+  .fastviz.fastviz .fastviz-step-player,
+  .fastviz.fastviz .fastviz-params,
+  .fastviz.fastviz .fastviz-hint {
+    display: none;
   }
 
-  .fastviz-static,
-  .fastviz-static[hidden] {
-    display: block !important;
+  .fastviz.fastviz:not(.fastviz-sandbox) .fastviz-static,
+  .fastviz.fastviz:not(.fastviz-sandbox) .fastviz-static[hidden] {
+    display: block;
     position: static;
   }
 
-  .fastviz-sandbox-stage {
-    position: relative !important;
+  .fastviz.fastviz.fastviz-sandbox .fastviz-sandbox-stage {
+    position: relative;
   }
 
-  .fastviz-sandbox.is-loaded iframe {
-    display: block !important;
+  .fastviz.fastviz.fastviz-sandbox.is-loaded iframe {
+    display: block;
     height: 100%;
-    position: static !important;
+    position: static;
     width: 100%;
   }
 
-  .fastviz-sandbox.is-loaded .fastviz-static,
-  .fastviz-sandbox.is-loaded .fastviz-static[hidden] {
-    display: none !important;
+  .fastviz.fastviz.fastviz-sandbox.is-loaded .fastviz-static,
+  .fastviz.fastviz.fastviz-sandbox.is-loaded .fastviz-static[hidden] {
+    display: none;
   }
 
-  .fastviz-sandbox:not(.is-loaded) iframe {
-    display: none !important;
+  .fastviz.fastviz.fastviz-sandbox:not(.is-loaded) iframe {
+    display: none;
   }
 
-  .fastviz-sandbox:not(.is-loaded) .fastviz-static {
-    display: block !important;
+  .fastviz.fastviz.fastviz-sandbox:not(.is-loaded) .fastviz-static,
+  .fastviz.fastviz.fastviz-sandbox:not(.is-loaded) .fastviz-static[hidden] {
+    display: block;
   }
 }

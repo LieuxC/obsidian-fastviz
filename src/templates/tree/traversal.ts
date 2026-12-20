@@ -51,11 +51,11 @@ function collectVisitEvents(
         const kids = node.children ?? [];
         const split = Math.ceil(kids.length / 2);
         for (let i = 0; i < split; i += 1) {
-          dfs(kids[i]!, node.id);
+          dfs(kids[i], node.id);
         }
         events.push({ node, parentId });
         for (let i = split; i < kids.length; i += 1) {
-          dfs(kids[i]!, node.id);
+          dfs(kids[i], node.id);
         }
       }
     };
