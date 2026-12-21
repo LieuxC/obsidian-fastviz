@@ -358,4 +358,81 @@ describe("Plot2DView mobile gestures, pinch zoom, path pooling, and vector-field
     expect(diagnostics.snapshot().listeners).toBe(0);
     expect(diagnostics.snapshot().timers).toBe(0);
   });
+
+  it("S4.4a: preserves panned target across static drag, shortcuts, keyboard/pinch zoom, resize, and off-screen release/reactivation", async () => {
+    const { host } = createMockDom();
+    const { services, flushRaf, setVisible, diagnostics } = createMockServices({ autoActivate: false }, { isMobile: false });
+    const model = makePlot3DModel();
+    const initialTarget: [number, number, number] = [0.45, -0.3, 0.2];
+    model.view = { yaw: -45, pitch: 30, distance: 2.6, target: [...initialTarget] };
+
+    const elements = createPlotContainer(host, {
+      kind: "plot3d",
+      height: 270,
+      title: null,
+      ariaLabel: "Pan sync test",
+    });
+    const drawStatic = vi.fn();
+    const controller = new Plot3DController({
+      model,
+      elements,
+      services,
+      drawStatic,
+    });
+
+    const stageMock = elements.stage as unknown as MockElement;
+
+    // 1. Static drag rotates yaw/pitch while preserving target
+    stageMock.dispatchEvent({ type: "pointerdown", pointerType: "mouse", button: 0, pointerId: 1, clientX: 200, clientY: 150 });
+    stageMock.dispatchEvent({ type: "pointermove", pointerType: "mouse", pointerId: 1, clientX: 240, clientY: 130 });
+    stageMock.dispatchEvent({ type: "pointerup", pointerType: "mouse", pointerId: 1, clientX: 240, clientY: 130 });
+    flushRaf();
+    expect(model.view.target).toEqual(initialTarget);
+
+    // 2. Keyboard orbit, extreme pitch/zoom clamping, and HUD shortcuts preserve target
+    for (let k = 0; k < 30; k += 1) {
+      stageMock.dispatchEvent({ type: "keydown", key: "ArrowUp", preventDefault: () => {} });
+    }
+    expect(model.view.pitch).toBe(89);
+    expect(model.view.target).toEqual(initialTarget);
+
+    for (let k = 0; k < 30; k += 1) {
+      stageMock.dispatchEvent({ type: "keydown", key: "+", preventDefault: () => {} });
+    }
+    expect(model.view.distance).toBe(1.2);
+    expect(model.view.target).toEqual(initialTarget);
+
+    for (let k = 0; k < 40; k += 1) {
+      stageMock.dispatchEvent({ type: "keydown", key: "-", preventDefault: () => {} });
+    }
+    expect(model.view.distance).toBe(10);
+    expect(model.view.target).toEqual(initialTarget);
+
+    // XY shortcut button preserves target
+    const hudButtons = stageMock.querySelectorAll(".fastviz-hud-btn");
+    const xyBtn = hudButtons.find((btn) => btn.textContent === "XY");
+    expect(xyBtn).toBeDefined();
+    xyBtn?.dispatchEvent({ type: "click", stopPropagation: () => {} });
+    expect(model.view.yaw).toBe(-90);
+    expect(model.view.pitch).toBe(88);
+    expect(model.view.target).toEqual(initialTarget);
+
+    // 3. Scroll off-screen -> release -> scroll back: target stays intact (not zeroed!)
+    setVisible(elements.stage, false);
+    expect(controller.currentState).toBe("STATIC");
+    expect(model.view.target).toEqual(initialTarget);
+    setVisible(elements.stage, true);
+    expect(model.view.target).toEqual(initialTarget);
+
+    // 4. Reset view (key "0") restores original spec composition (origin target)
+    stageMock.dispatchEvent({ type: "keydown", key: "0", preventDefault: () => {} });
+    expect(model.view.target).toBeUndefined();
+    expect(model.view.yaw).toBe(model.compiled.spec.view.yaw);
+    expect(model.view.pitch).toBe(model.compiled.spec.view.pitch);
+    expect(model.view.distance).toBe(model.compiled.spec.view.distance);
+
+    controller.dispose();
+    expect(diagnostics.snapshot().listeners).toBe(0);
+    expect(diagnostics.snapshot().timers).toBe(0);
+  });
 });

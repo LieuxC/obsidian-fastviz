@@ -1,6 +1,6 @@
 {
   "name": "obsidian-fastviz",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "type": "module",
   "description": "Interactive scientific visualization and technical teaching in Obsidian.",

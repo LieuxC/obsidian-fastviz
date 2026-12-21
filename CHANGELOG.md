@@ -1,15 +1,25 @@
 # Changelog
 
-## Unreleased
+## 0.1.4
 
 - **Safe Save-to-Block & Original Formatting Preservation**:
   - Separated persistence precision from display tick rounding in `plot` / `plot3d` serialization (`[0, 0.00001]`, `step: 0.00001`, tiny non-zero `iso`, negative values, and `pi` expressions survive repeated saves without truncation; non-finite values fail with explicit field paths).
   - Preserved explicit `colormap` (including explicit defaults) and three-state style/finish override semantics across camera-only and style-change saves.
   - Added pre-save candidate re-parse & field-level semantic validation, byte-preserving atomic section replacement with concurrent-edit conflict protection, protected Venn write-back, offset-based safe partial YAML editing, and an interactive conversion preview dialog (confirm/cancel/copy) for L1-to-L2 or complex YAML blocks.
 - **Offline-by-Default HTML Sandbox & Migration Notes**:
-  - Changed `sandboxDefaultNetwork` default on fresh installs and missing/invalid settings from `"cdn"` to `"none"` (offline).
-  - Existing users with a previously persisted `"cdn"` or `"none"` setting retain their saved preference on upgrade (because previously persisted `"cdn"` cannot be distinguished from an explicit user choice; switch it to `"none"` in Settings if you prefer offline-by-default). Inline HTML blocks inherit the default setting, while file-backed `fastviz-html` blocks can override per block using `network: none` or `network: cdn`.
+  - Changed `sandboxDefaultNetwork` default on fresh installs and missing/invalid settings from `"cdn"` to `"none"` (offline). Existing users with a previously persisted `"cdn"` or `"none"` setting retain their saved preference on upgrade.
   - Fixed `README.md` and `README.zh-CN.md` `fastviz-html` parameter examples to valid object syntax (`freq: {min: 1, max: 8, value: 3, step: 0.5}`, `damping: {type: boolean, value: true}`).
+- **Numerical, Geometry & Visual Correctness (S3–S9)**:
+  - Fixed axis tick formatting, adaptive Simpson Riemann reference integrals (discontinuity/pole/budget diagnostics), scale-invariant 2×2 matrix rank/eigenvalue analysis, per-block heatmap scales with ≥ 4.5:1 text contrast, and Euler atomic-region area honesty notices with region tables.
+  - Added residual-verified implicit edge root finding (2D Marching Squares & 3D Marching Tetrahedra), eliminated Canvas 2D gap bridging on undefined domains, unified camera pitch/distance/target handling, and fixed instance isolation (`compileKey` vs `instanceId` vs versioned frame commits), off-screen playback pausing, incremental FSM simulation, and byte-budgeted shared caching.
+  - Polished responsive layouts across 2D, 3D, and all built-in templates (adaptive bitfield row wrapping, external 2D/3D legend bars preventing `z`-axis overlap, unified appearance popover & toolbar, and annotated PNG export / print recovery).
+- **Live Host Fix & 3D Scene Rebuild**:
+  - Fixed a deferred-sampling WebGL race where `Plot3DController` could auto-activate `Plot3DScene` before the initial Worker sample populated `model.data`, leaving only empty axes (`geometries: 2`). `Plot3DController` now defers auto-activation until initial data arrives, and `Plot3DScene.updateData()` cleanly rebuilds mesh/curve/point/vector entries whenever counts mismatch.
+  - Moved 3D multi-surface legend chips into the external `.fastviz-legend-bar` below the stage (matching 2D plots) so legends never overlap the `z` axis or surface peaks.
+- **Architecture, Engineering & Bundle Budget (S10)**:
+  - Extracted pure shared `compilePlot3DSpec`, narrowed `TemplateServices` (decoupled from `src/main.ts`), relocated the pipeline factory into `src/templates/pipeline/`, unified template metadata & capability catalog (`templateCatalog.ts`), and split pure helpers from `transform2dView` and DS/Tree/Venn parsers.
+  - Removed all `as unknown as Partial<S>` assertions from `TimelineController`, added structured bilingual error keys/templates (`formatErrorMessage`), added owner-window RAF/timer isolation (`FrameScheduler.requestFor` / `disposeWindow` and `ResourceBag` `TimerHost`).
+  - Enabled transitive Worker dependency watching in `esbuild.config.mjs`, unified strict `< 1,536,000`-byte bundle checking across build/CI/release (`scripts/check-bundle-size.mjs`), disabled `passWithNoTests`, added continuous bilingual README & gallery verification tests (`s10ReadmeAndGallery.test.ts`), and reduced production `main.js` size via UTF-8 output + gzip-embedded Worker (`DecompressionStream` decode with safe sync fallback) to **1,521,302 bytes** (14,698 bytes headroom under budget).
 
 ## 0.1.3
 

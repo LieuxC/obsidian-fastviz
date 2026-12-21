@@ -1,9 +1,8 @@
-import { parseImplicitEquation } from "../config/implicitEquation";
-import type { CompiledPlot3D } from "../config/plot3dConfig";
-import { compileExpression } from "../expr";
+import { compilePlot3DSpec, type CompiledPlot3D } from "../config/compilePlot3D";
 import { samplePlot3D, samplePlot3DExtras } from "./plotModel";
 import type {
   Curve3DData,
+  FrameQuality,
   Plot3DSpec,
   Point3DData,
   Range,
@@ -13,11 +12,15 @@ import type {
 
 export interface SamplingWorkerRequest {
   id: number;
-  cacheKey: string;
+  compileKey?: string;
+  /** Legacy alias kept for backward compatibility; prefer compileKey. */
+  cacheKey?: string;
   spec: Plot3DSpec;
   paramValues: number[];
   resolution: number;
   baseZRange: Range | null;
+  quality?: FrameQuality;
+  experimentalSameSignRoots?: boolean;
 }
 
 export type SamplingWorkerResponse =
@@ -42,83 +45,78 @@ interface WorkerGlobalScopeLike {
 
 const MAX_COMPILED_CACHE = 16;
 const compiledCache = new Map<string, CompiledPlot3D>();
+let workerCompileCount = 0;
 
-function compileSpecInWorker(spec: Plot3DSpec): CompiledPlot3D {
-  const paramNames = spec.params.map((param) => param.name);
-
-  let implicitIdx = 0;
-  const surfaces: CompiledPlot3D["surfaces"] = spec.surfaces.map((surface) => {
-    if (surface.type === "explicit") {
-      return {
-        type: "explicit",
-        z: compileExpression(surface.z, ["x", "y", ...paramNames]),
-        ...(surface.resolution !== undefined ? { resolution: surface.resolution } : {}),
-      };
-    }
-    if (surface.type === "implicit") {
-      const parsed = parseImplicitEquation(surface.expr, surface.iso, `implicit[${implicitIdx++}]`);
-      return {
-        type: "implicit",
-        expr: compileExpression(parsed.compileExpr, ["x", "y", "z", ...paramNames]),
-        iso: parsed.iso ?? 0,
-        ...(surface.resolution !== undefined ? { resolution: surface.resolution } : {}),
-      };
-    }
-    const vars = ["u", "v", ...paramNames];
-    return {
-      type: "parametric",
-      x: compileExpression(surface.x, vars),
-      y: compileExpression(surface.y, vars),
-      z: compileExpression(surface.z, vars),
-      u: surface.u,
-      v: surface.v,
-      ...(surface.resolution !== undefined ? { resolution: surface.resolution } : {}),
-    };
-  });
-
-  const curves: CompiledPlot3D["curves"] = (spec.curves ?? []).map((curve) => ({
-    x: compileExpression(curve.x, ["t", ...paramNames]),
-    y: compileExpression(curve.y, ["t", ...paramNames]),
-    z: compileExpression(curve.z, ["t", ...paramNames]),
-    t: curve.t,
+/**
+ * Strips mutable runtime/presentation fields (param values, camera view, style, etc.)
+ * so shared compiled cache entries never hold per-instance mutable state.
+ */
+function createImmutableCompileSpec(spec: Plot3DSpec): Plot3DSpec {
+  const cleanParams = spec.params.map((param) => Object.freeze({
+    name: param.name,
+    min: param.min,
+    max: param.max,
+    value: param.min,
+    step: param.step,
   }));
-
-  const points: CompiledPlot3D["points"] = (spec.points ?? []).map((point) => ({
-    x: compileExpression(point.x, [...paramNames]),
-    y: compileExpression(point.y, [...paramNames]),
-    z: compileExpression(point.z, [...paramNames]),
-  }));
-
-  const vectors: CompiledPlot3D["vectors"] = (spec.vectors ?? []).map((vec) => ({
-    x: compileExpression(vec.x, [...paramNames]),
-    y: compileExpression(vec.y, [...paramNames]),
-    z: compileExpression(vec.z, [...paramNames]),
-    dx: compileExpression(vec.dx, [...paramNames]),
-    dy: compileExpression(vec.dy, [...paramNames]),
-    dz: compileExpression(vec.dz, [...paramNames]),
-  }));
-
-  return {
-    spec,
-    surfaces,
-    curves,
-    points,
-    vectors,
+  const cleanSpec: Plot3DSpec = {
+    kind: "plot3d",
+    title: "",
+    surfaces: spec.surfaces,
+    x: Object.freeze({ min: spec.x.min, max: spec.x.max }),
+    y: Object.freeze({ min: spec.y.min, max: spec.y.max }),
+    z: spec.z === null ? null : Object.freeze({ min: spec.z.min, max: spec.z.max }),
+    params: cleanParams,
+    resolution: spec.resolution,
+    height: spec.height,
+    colormap: spec.colormap,
+    wireframe: false,
+    view: Object.freeze({ yaw: 0, pitch: 0, distance: 3 }),
     readout: [],
-    paramNames,
+    ...(spec.curves !== undefined ? { curves: spec.curves } : {}),
+    ...(spec.points !== undefined ? { points: spec.points } : {}),
+    ...(spec.vectors !== undefined ? { vectors: spec.vectors } : {}),
   };
+  return Object.freeze(cleanSpec);
 }
 
-function getCompiled(cacheKey: string, spec: Plot3DSpec): CompiledPlot3D {
-  const existing = compiledCache.get(cacheKey);
+function compileSpecInWorker(spec: Plot3DSpec): CompiledPlot3D {
+  const cleanSpec = createImmutableCompileSpec(spec);
+  return Object.freeze(compilePlot3DSpec(cleanSpec, { includeReadout: false }));
+}
+
+function getCompiled(compileKey: string, spec: Plot3DSpec): CompiledPlot3D {
+  const existing = compiledCache.get(compileKey);
   if (existing !== undefined) return existing;
+  workerCompileCount += 1;
   const compiled = compileSpecInWorker(spec);
   if (compiledCache.size >= MAX_COMPILED_CACHE) {
     const oldest = compiledCache.keys().next().value;
     if (oldest !== undefined) compiledCache.delete(oldest);
   }
-  compiledCache.set(cacheKey, compiled);
+  compiledCache.set(compileKey, compiled);
   return compiled;
+}
+
+export function clearWorkerCompiledCache(): void {
+  compiledCache.clear();
+  workerCompileCount = 0;
+}
+
+export function getWorkerCompiledCacheStats(): {
+  size: number;
+  keys: string[];
+  compileCount: number;
+} {
+  return {
+    size: compiledCache.size,
+    keys: [...compiledCache.keys()],
+    compileCount: workerCompileCount,
+  };
+}
+
+export function getWorkerCompiledCacheEntry(compileKey: string): CompiledPlot3D | undefined {
+  return compiledCache.get(compileKey);
 }
 
 function collectTransferables(data: readonly SurfaceData[], curvesData: readonly Curve3DData[]): Transferable[] {
@@ -141,17 +139,26 @@ function collectTransferables(data: readonly SurfaceData[], curvesData: readonly
   return [...buffers];
 }
 
-const scope = self as unknown as WorkerGlobalScopeLike;
-
-scope.addEventListener("message", (event) => {
-  const req = event.data;
+export function handleSamplingWorkerRequest(
+  req: SamplingWorkerRequest,
+): { response: SamplingWorkerResponse; transfer: Transferable[] } {
   try {
-    const compiled = getCompiled(req.cacheKey, req.spec);
-    const data = samplePlot3D(compiled, req.paramValues, req.resolution, req.baseZRange);
+    const compileKey = req.compileKey ?? req.cacheKey ?? "";
+    const compiled = getCompiled(compileKey, req.spec);
+    const data = samplePlot3D(
+      compiled,
+      req.paramValues,
+      req.resolution,
+      req.baseZRange,
+      {
+        ...(req.experimentalSameSignRoots === true ? { experimentalSameSignRoots: true } : {}),
+        ...(req.quality !== undefined ? { quality: req.quality } : {}),
+      },
+    );
     const extras = samplePlot3DExtras(compiled, req.paramValues);
     const transfer = collectTransferables(data, extras.curves);
-    scope.postMessage(
-      {
+    return {
+      response: {
         id: req.id,
         ok: true,
         data,
@@ -160,9 +167,20 @@ scope.addEventListener("message", (event) => {
         vectorsData: extras.vectors,
       },
       transfer,
-    );
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    scope.postMessage({ id: req.id, ok: false, message }, []);
+    return {
+      response: { id: req.id, ok: false, message },
+      transfer: [],
+    };
   }
-});
+}
+
+if (typeof self !== "undefined" && typeof (self as unknown as Partial<WorkerGlobalScopeLike>).addEventListener === "function") {
+  const scope = self as unknown as WorkerGlobalScopeLike;
+  scope.addEventListener("message", (event) => {
+    const { response, transfer } = handleSamplingWorkerRequest(event.data);
+    scope.postMessage(response, transfer);
+  });
+}

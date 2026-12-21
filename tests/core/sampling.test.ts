@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 import { FastVizError } from "../../src/core/errors";
 import { compileExpression } from "../../src/core/expr";
 import { autoRange, finalizeSurfaces } from "../../src/core/sampling/autoRange";
-import { sampleFunction2D, samplePoint2D, sampleVector2D } from "../../src/core/sampling/curve2d";
+import {
+  computeAdaptiveReferenceIntegral,
+  sampleFunction2D,
+  samplePoint2D,
+  sampleVector2D,
+} from "../../src/core/sampling/curve2d";
 import { sampleExplicit, sampleParametric, sampleVector3D } from "../../src/core/sampling/surface";
 
 describe("3D surface sampling", () => {
@@ -237,5 +242,23 @@ describe("vector and point sampling", () => {
       [0],
     );
     expect(ptBad.valid).toBe(false);
+  });
+
+  it("S3.2b: adaptive reference integral respects tight evaluation budgets and detects off-grid poles", () => {
+    const smooth = computeAdaptiveReferenceIntegral((x) => Math.exp(-x * x), 0, 1);
+    expect(smooth.status).toBe("estimated");
+    expect(Math.abs((smooth.estimate ?? 0) - 0.746824132812427)).toBeLessThan(1e-6);
+    expect(smooth.estimatedError).not.toBeNull();
+    expect(smooth.estimatedError!).toBeLessThan(1e-6);
+
+    const offGridPole = computeAdaptiveReferenceIntegral((x) => 1 / (x - 0.137), -1, 1);
+    expect(offGridPole.status).toBe("suspected-discontinuity");
+    expect(offGridPole.estimate).toBeNull();
+
+    const tightBudget = computeAdaptiveReferenceIntegral((x) => Math.sin(300 * x), 0, 10, {
+      maxEvaluations: 64,
+    });
+    expect(tightBudget.status).toBe("budget-exhausted");
+    expect(tightBudget.evaluations).toBeLessThanOrEqual(64);
   });
 });

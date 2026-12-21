@@ -1,7 +1,12 @@
 import type { ResourceBag } from "../../core/runtime/resourceBag";
 import type { SandboxPalette } from "../../render/styles";
-import { createSvgElement, setSvgAttributes } from "../../render/svg/svgUtil";
-import type { GraphLayoutResult, PositionedGraphEdge, PositionedGraphNode } from "./graphLayout";
+import { appendSvg, createSvgElement, setSvgAttributes } from "../../render/svg/svgUtil";
+import {
+  computeGraphEdgeGeometry,
+  type GraphLayoutResult,
+  type PositionedGraphEdge,
+  type PositionedGraphNode,
+} from "./graphLayout";
 import type { DsStepSpec, FsmDsSpec, GraphDsSpec } from "./schema";
 
 let nextGraphUid = 1;
@@ -12,29 +17,36 @@ export interface GraphNodeDomRef {
   haloEl: SVGCircleElement;
   outerEl: SVGCircleElement;
   innerRingEl: SVGCircleElement | null;
+  labelEl: SVGTextElement;
 }
 
 export interface GraphEdgeDomRef {
   edge: PositionedGraphEdge;
+  group: SVGGElement;
   pathEl: SVGPathElement;
   labelEl: SVGTextElement | null;
+  siblingIdx: number;
+  siblingCount: number;
+  hasReverse: boolean;
+  selfLoopIdx: number;
 }
 
 export interface GraphFsmSvgRefs {
   svg: SVGSVGElement;
   layout: GraphLayoutResult;
   uid: string;
+  edgesGroup: SVGGElement;
+  activeEdgesGroup: SVGGElement;
+  startArrowEl: SVGLineElement | null;
   nodeRefs: Map<string, GraphNodeDomRef>;
   edgeRefs: GraphEdgeDomRef[];
-  verdictGroup: SVGGElement | null;
-  verdictPill: SVGRectElement | null;
-  verdictText: SVGTextElement | null;
 }
 
 export interface GraphFsmCallbacks {
   onHoverNode?: (node: PositionedGraphNode) => void;
   onLeaveNode?: () => void;
   onInspectNode?: (node: PositionedGraphNode) => void;
+  clientToLogical?: (clientX: number, clientY: number) => { x: number; y: number } | null;
   resources?: ResourceBag;
 }
 
@@ -58,152 +70,83 @@ export function buildGraphFsmSvg(options: {
     "font-family": palette.font,
   });
 
-  const defs = createSvgElement("defs");
+  const defs = appendSvg(svg, "defs");
   const addMarker = (id: string, fill: string): void => {
-    const m = createSvgElement("marker");
-    setSvgAttributes(m, {
-      id,
-      viewBox: "0 0 10 10",
-      refX: 8.5,
-      refY: 5,
-      markerWidth: 6.5,
-      markerHeight: 6.5,
-      orient: "auto-start-reverse",
-    });
-    const p = createSvgElement("path");
-    setSvgAttributes(p, { d: "M 0 1.5 L 8.5 5 L 0 8.5 z", fill });
-    m.append(p);
-    defs.append(m);
+    const m = appendSvg(defs, "marker", { id, viewBox: "0 0 10 10", refX: 8.5, refY: 5, markerWidth: 6.5, markerHeight: 6.5, orient: "auto-start-reverse" });
+    appendSvg(m, "path", { d: "M 0 1.5 L 8.5 5 L 0 8.5 z", fill });
   };
   addMarker(`${uid}-arrow`, palette.muted);
   addMarker(`${uid}-arrow-active`, palette.c4);
   addMarker(`${uid}-arrow-start`, palette.accent);
-  svg.append(defs);
 
-  // FSM entry arrow pointing into startState
+  let startArrowEl: SVGLineElement | null = null;
   if (isFsm) {
     const startNode = layout.nodeById.get(spec.startState);
     if (startNode !== undefined) {
-      const entryArrow = createSvgElement("line");
-      setSvgAttributes(entryArrow, {
-        class: "fv-fsm-start-arrow",
-        x1: startNode.x - startNode.radius - 32,
-        y1: startNode.y,
-        x2: startNode.x - startNode.radius - 4,
-        y2: startNode.y,
-        stroke: palette.accent,
-        "stroke-width": 2.4,
-        "marker-end": `url(#${uid}-arrow-start)`,
+      startArrowEl = appendSvg(svg, "line", {
+        class: "fv-fsm-start-arrow", x1: startNode.x - startNode.radius - 32, y1: startNode.y, x2: startNode.x - startNode.radius - 4, y2: startNode.y,
+        stroke: palette.accent, "stroke-width": 2.4, "marker-end": `url(#${uid}-arrow-start)`,
       });
-      svg.append(entryArrow);
     }
   }
 
-  // Edges layer
-  const edgesGroup = createSvgElement("g");
-  setSvgAttributes(edgesGroup, { class: "fv-ds-graph-edges" });
+  const edgesGroup = appendSvg(svg, "g", { class: "fv-ds-graph-edges" });
+  const activeEdgesGroup = appendSvg(svg, "g", { class: "fv-ds-graph-active-edges" });
   const edgeRefs: GraphEdgeDomRef[] = [];
 
-  for (const edge of layout.edges) {
-    const path = createSvgElement("path");
-    setSvgAttributes(path, {
-      class: `fv-ds-graph-edge${edge.isSelfLoop ? " is-self-loop" : ""}`,
-      d: edge.pathD,
-      fill: "none",
-      stroke: palette.muted,
-      "stroke-width": 1.8,
-      "stroke-linecap": "round",
-      ...(edge.directed ? { "marker-end": `url(#${uid}-arrow)` } : {}),
-      "data-from": edge.from,
-      "data-to": edge.to,
-    });
-    edgesGroup.append(path);
-
-    let labelEl: SVGTextElement | null = null;
-    if (edge.label !== undefined && edge.label.length > 0) {
-      const lbl = createSvgElement("text");
-      setSvgAttributes(lbl, {
-        class: "fv-ds-edge-label",
-        x: edge.labelX,
-        y: edge.labelY,
-        fill: palette.text,
-        "font-size": 12,
-        "font-weight": 600,
-        "font-family": "monospace",
-        "text-anchor": "middle",
-        "dominant-baseline": "central",
-        stroke: palette.surface,
-        "stroke-width": 4,
-        "paint-order": "stroke",
-      });
-      lbl.textContent = edge.label;
-      edgesGroup.append(lbl);
-      labelEl = lbl;
-    }
-
-    edgeRefs.push({ edge, pathEl: path, labelEl });
+  const pairGroups = new Map<string, PositionedGraphEdge[]>();
+  const dirSet = new Set<string>();
+  const selfCounts = new Map<string, number>();
+  for (const e of layout.edges) {
+    if (e.isSelfLoop) continue;
+    dirSet.add(`${e.from}->${e.to}`);
+    const canon = e.from < e.to ? `${e.from}|${e.to}` : `${e.to}|${e.from}`;
+    const list = pairGroups.get(canon) ?? [];
+    list.push(e);
+    pairGroups.set(canon, list);
   }
-  svg.append(edgesGroup);
 
-  // Nodes layer
-  const nodesGroup = createSvgElement("g");
-  setSvgAttributes(nodesGroup, { class: "fv-ds-graph-nodes" });
+  for (const edge of layout.edges) {
+    const edgeG = appendSvg(edgesGroup, "g");
+    const path = appendSvg(edgeG, "path", {
+      class: `fv-ds-graph-edge${edge.isSelfLoop ? " is-self-loop" : ""}`, d: edge.pathD, fill: "none", stroke: palette.muted,
+      "stroke-width": 1.8, "stroke-linecap": "round", ...(edge.directed ? { "marker-end": `url(#${uid}-arrow)` } : {}), "data-from": edge.from, "data-to": edge.to,
+    });
+    const labelEl = edge.label
+      ? appendSvg(edgeG, "text", {
+        class: "fv-ds-edge-label", x: edge.labelX, y: edge.labelY, fill: palette.text, "font-size": 12, "font-weight": 600, "font-family": "monospace",
+        "text-anchor": "middle", "dominant-baseline": "central", stroke: palette.surface, "stroke-width": 4, "paint-order": "stroke",
+      }, edge.label)
+      : null;
+
+    let selfLoopIdx = 0;
+    let siblingIdx = 0;
+    let siblingCount = 1;
+    let hasReverse = false;
+    if (edge.isSelfLoop) {
+      selfLoopIdx = selfCounts.get(edge.from) ?? 0;
+      selfCounts.set(edge.from, selfLoopIdx + 1);
+    } else {
+      const canon = edge.from < edge.to ? `${edge.from}|${edge.to}` : `${edge.to}|${edge.from}`;
+      const sibs = pairGroups.get(canon) ?? [edge];
+      siblingIdx = Math.max(0, sibs.indexOf(edge));
+      siblingCount = sibs.length;
+      hasReverse = dirSet.has(`${edge.to}->${edge.from}`);
+    }
+    edgeRefs.push({ edge, group: edgeG, pathEl: path, labelEl, siblingIdx, siblingCount, hasReverse, selfLoopIdx });
+  }
+
+  const nodesGroup = appendSvg(svg, "g", { class: "fv-ds-graph-nodes" });
   const nodeRefs = new Map<string, GraphNodeDomRef>();
-
   for (const node of layout.nodes) {
     const isAccept = node.accept === true;
-
-    const g = createSvgElement("g");
-    setSvgAttributes(g, {
-      class: [
-        "fv-ds-graph-node",
-        isAccept ? "is-accept" : "",
-        node.start ? "is-start" : "",
-      ].filter(Boolean).join(" "),
+    const g = appendSvg(nodesGroup, "g", {
+      class: ["fv-ds-graph-node", isAccept ? "is-accept" : "", node.start ? "is-start" : ""].filter(Boolean).join(" "),
       "data-node-id": node.id,
     });
-
-    // Pre-allocated active halo (toggled in-place without rebuilding DOM)
-    const haloEl = createSvgElement("circle");
-    setSvgAttributes(haloEl, {
-      class: "fv-ds-node-halo-slot",
-      cx: node.x,
-      cy: node.y,
-      r: node.radius + 6,
-      fill: "none",
-      stroke: palette.c4,
-      "stroke-width": 2.4,
-      opacity: 0,
-      visibility: "hidden",
-    });
-    g.append(haloEl);
-
-    const outerEl = createSvgElement("circle");
-    setSvgAttributes(outerEl, {
-      cx: node.x,
-      cy: node.y,
-      r: node.radius,
-      fill: palette.panel,
-      stroke: palette.c1,
-      "stroke-width": 2,
-    });
-    g.append(outerEl);
-
-    let innerRingEl: SVGCircleElement | null = null;
-    if (isAccept) {
-      const inner = createSvgElement("circle");
-      setSvgAttributes(inner, {
-        class: "fv-fsm-accept-ring",
-        cx: node.x,
-        cy: node.y,
-        r: node.radius - 4.5,
-        fill: "none",
-        stroke: palette.c1,
-        "stroke-width": 1.6,
-      });
-      g.append(inner);
-      innerRingEl = inner;
-    }
+    const haloEl = appendSvg(g, "circle", { class: "fv-ds-node-halo-slot", cx: node.x, cy: node.y, r: node.radius + 6, fill: "none", stroke: palette.c4, "stroke-width": 2.4, opacity: 0, visibility: "hidden" });
+    const outerEl = appendSvg(g, "circle", { cx: node.x, cy: node.y, r: node.radius, fill: palette.panel, stroke: palette.c1, "stroke-width": 2 });
+    const innerRingEl = isAccept ? appendSvg(g, "circle", { class: "fv-fsm-accept-ring", cx: node.x, cy: node.y, r: node.radius - 4.5, fill: "none", stroke: palette.c1, "stroke-width": 1.6 }) : null;
 
     const labelEl = createSvgElement("text");
     setSvgAttributes(labelEl, {
@@ -219,6 +162,98 @@ export function buildGraphFsmSvg(options: {
     labelEl.textContent = node.label;
     g.append(labelEl);
 
+    const syncConnectedEdges = (movedNode: PositionedGraphNode): void => {
+      for (const ref of edgeRefs) {
+        if (ref.edge.from !== movedNode.id && ref.edge.to !== movedNode.id) continue;
+        const u = layout.nodeById.get(ref.edge.from);
+        const v = layout.nodeById.get(ref.edge.to);
+        if (u === undefined || v === undefined) continue;
+        const nextGeom = computeGraphEdgeGeometry({
+          edge: ref.edge,
+          u,
+          v,
+          siblingIdx: ref.siblingIdx,
+          siblingCount: ref.siblingCount,
+          hasReverse: ref.hasReverse,
+          selfLoopIdx: ref.selfLoopIdx,
+        });
+        ref.edge.pathD = nextGeom.pathD;
+        ref.edge.labelX = nextGeom.labelX;
+        ref.edge.labelY = nextGeom.labelY;
+        ref.pathEl.setAttribute("d", nextGeom.pathD);
+        if (ref.labelEl !== null) {
+          ref.labelEl.setAttribute("x", String(nextGeom.labelX));
+          ref.labelEl.setAttribute("y", String(nextGeom.labelY));
+        }
+      }
+      if (isFsm && startArrowEl !== null && movedNode.id === spec.startState) {
+        setSvgAttributes(startArrowEl, {
+          x1: movedNode.x - movedNode.radius - 32,
+          y1: movedNode.y,
+          x2: movedNode.x - movedNode.radius - 4,
+          y2: movedNode.y,
+        });
+      }
+    };
+
+    let dragging = false;
+    let dragMoved = false;
+    let dragStartX = 0;
+    let dragStartY = 0;
+    let nodeStartX = node.x;
+    let nodeStartY = node.y;
+
+    const onPointerDown = (ev: Event): void => {
+      const pe = ev as PointerEvent;
+      if (pe.button !== undefined && pe.button !== 0) return;
+      pe.stopPropagation();
+      const pt = callbacks.clientToLogical?.(pe.clientX, pe.clientY) ?? { x: pe.clientX, y: pe.clientY };
+      dragging = true;
+      dragMoved = false;
+      dragStartX = pt.x;
+      dragStartY = pt.y;
+      nodeStartX = node.x;
+      nodeStartY = node.y;
+      try {
+        (g as unknown as { setPointerCapture?: (id: number) => void }).setPointerCapture?.(pe.pointerId ?? 1);
+      } catch {
+        // ignore unsupported capture
+      }
+    };
+    const onPointerMove = (ev: Event): void => {
+      if (!dragging) return;
+      const pe = ev as PointerEvent;
+      pe.stopPropagation();
+      const pt = callbacks.clientToLogical?.(pe.clientX, pe.clientY) ?? { x: pe.clientX, y: pe.clientY };
+      const dx = pt.x - dragStartX;
+      const dy = pt.y - dragStartY;
+      if (!dragMoved && Math.hypot(dx, dy) < 3) return;
+      dragMoved = true;
+      node.x = Math.round((nodeStartX + dx) * 100) / 100;
+      node.y = Math.round((nodeStartY + dy) * 100) / 100;
+      haloEl.setAttribute("cx", String(node.x));
+      haloEl.setAttribute("cy", String(node.y));
+      outerEl.setAttribute("cx", String(node.x));
+      outerEl.setAttribute("cy", String(node.y));
+      if (innerRingEl !== null) {
+        innerRingEl.setAttribute("cx", String(node.x));
+        innerRingEl.setAttribute("cy", String(node.y));
+      }
+      labelEl.setAttribute("x", String(node.x));
+      labelEl.setAttribute("y", String(node.y));
+      syncConnectedEdges(node);
+    };
+    const onPointerUp = (ev: Event): void => {
+      if (!dragging) return;
+      const pe = ev as PointerEvent;
+      dragging = false;
+      try {
+        (g as unknown as { releasePointerCapture?: (id: number) => void }).releasePointerCapture?.(pe.pointerId ?? 1);
+      } catch {
+        // ignore
+      }
+    };
+
     const onEnter = (): void => {
       callbacks.onHoverNode?.(node);
     };
@@ -227,6 +262,10 @@ export function buildGraphFsmSvg(options: {
     };
     const onClick = (ev: Event): void => {
       ev.stopPropagation();
+      if (dragMoved) {
+        dragMoved = false;
+        return;
+      }
       if (callbacks.onInspectNode !== undefined) {
         callbacks.onInspectNode(node);
       } else {
@@ -234,71 +273,35 @@ export function buildGraphFsmSvg(options: {
       }
     };
     if (callbacks.resources !== undefined) {
+      callbacks.resources.listen(g, "pointerdown", onPointerDown);
+      callbacks.resources.listen(g, "pointermove", onPointerMove);
+      callbacks.resources.listen(g, "pointerup", onPointerUp);
+      callbacks.resources.listen(g, "pointercancel", onPointerUp);
       callbacks.resources.listen(g, "mouseenter", onEnter);
       callbacks.resources.listen(g, "mouseleave", onLeave);
       callbacks.resources.listen(g, "click", onClick);
     } else {
+      g.addEventListener("pointerdown", onPointerDown);
+      g.addEventListener("pointermove", onPointerMove);
+      g.addEventListener("pointerup", onPointerUp);
       g.addEventListener("mouseenter", onEnter);
       g.addEventListener("mouseleave", onLeave);
       g.addEventListener("click", onClick);
     }
 
-    nodesGroup.append(g);
-    nodeRefs.set(node.id, { node, group: g, haloEl, outerEl, innerRingEl });
+    nodeRefs.set(node.id, { node, group: g, haloEl, outerEl, innerRingEl, labelEl });
   }
   svg.append(nodesGroup);
-
-  // Pre-allocated FSM Verdict Badge (top-right corner, toggled in-place on final step)
-  let verdictGroup: SVGGElement | null = null;
-  let verdictPill: SVGRectElement | null = null;
-  let verdictText: SVGTextElement | null = null;
-  if (isFsm) {
-    const bw = 92;
-    const bh = 24;
-    const bx = layout.width - bw - 14;
-    const by = 12;
-
-    verdictGroup = createSvgElement("g");
-    setSvgAttributes(verdictGroup, {
-      class: "fv-fsm-verdict-slot",
-      visibility: "hidden",
-    });
-
-    verdictPill = createSvgElement("rect");
-    setSvgAttributes(verdictPill, {
-      x: bx,
-      y: by,
-      width: bw,
-      height: bh,
-      rx: 12,
-      fill: "#10b981",
-    });
-    verdictGroup.append(verdictPill);
-
-    verdictText = createSvgElement("text");
-    setSvgAttributes(verdictText, {
-      x: bx + bw / 2,
-      y: by + bh / 2,
-      fill: "#ffffff",
-      "font-size": 11,
-      "font-weight": 700,
-      "font-family": "monospace",
-      "text-anchor": "middle",
-      "dominant-baseline": "central",
-    });
-    verdictGroup.append(verdictText);
-    svg.append(verdictGroup);
-  }
 
   return {
     svg,
     layout,
     uid,
+    edgesGroup,
+    activeEdgesGroup,
+    startArrowEl,
     nodeRefs,
     edgeRefs,
-    verdictGroup,
-    verdictPill,
-    verdictText,
   };
 }
 
@@ -309,7 +312,6 @@ export function updateGraphFsmVisuals(options: {
   palette: SandboxPalette;
 }): void {
   const { refs, spec, step, palette } = options;
-  const isFsm = spec.type === "fsm";
 
   const activeNodes = new Set<string>(
     step?.highlight !== undefined
@@ -322,11 +324,16 @@ export function updateGraphFsmVisuals(options: {
       .map(([u, v]) => `${u}->${v}`),
   );
 
-  // 1. Update edges in-place
+  // 1. Update edges in-place (inactive in edgesGroup, active promoted to activeEdgesGroup with extra dash style)
   for (const ref of refs.edgeRefs) {
-    const { edge, pathEl, labelEl } = ref;
+    const { edge, group, pathEl, labelEl } = ref;
     const isEdgeActive = activeEdges.has(`${edge.from}->${edge.to}`)
       || (!edge.directed && activeEdges.has(`${edge.to}->${edge.from}`));
+
+    const targetParent = isEdgeActive ? refs.activeEdgesGroup : refs.edgesGroup;
+    if (group.parentNode !== targetParent) {
+      targetParent.append(group);
+    }
 
     pathEl.setAttribute(
       "class",
@@ -334,6 +341,11 @@ export function updateGraphFsmVisuals(options: {
     );
     pathEl.setAttribute("stroke", isEdgeActive ? palette.c4 : palette.muted);
     pathEl.setAttribute("stroke-width", isEdgeActive ? "2.8" : "1.8");
+    if (isEdgeActive) {
+      pathEl.setAttribute("stroke-dasharray", "8 3");
+    } else {
+      pathEl.removeAttribute("stroke-dasharray");
+    }
     if (edge.directed) {
       pathEl.setAttribute(
         "marker-end",
@@ -386,23 +398,6 @@ export function updateGraphFsmVisuals(options: {
 
     if (innerRingEl !== null) {
       innerRingEl.setAttribute("stroke", stroke);
-    }
-  }
-
-  // 3. Update FSM Verdict Badge in-place
-  if (isFsm && refs.verdictGroup !== null && refs.verdictPill !== null && refs.verdictText !== null) {
-    if (step !== null && (step.verdict === "accepted" || step.verdict === "rejected")) {
-      const accepted = step.verdict === "accepted";
-      refs.verdictGroup.setAttribute("class", `fv-fsm-verdict ${accepted ? "is-accepted" : "is-rejected"}`);
-      refs.verdictGroup.setAttribute("data-verdict", step.verdict);
-      refs.verdictGroup.setAttribute("visibility", "visible");
-      refs.verdictPill.setAttribute("fill", accepted ? "#10b981" : "#f43f5e");
-      refs.verdictText.textContent = accepted ? "ACCEPTED" : "REJECTED";
-    } else {
-      refs.verdictGroup.setAttribute("class", "fv-fsm-verdict-slot");
-      refs.verdictGroup.removeAttribute("data-verdict");
-      refs.verdictGroup.setAttribute("visibility", "hidden");
-      refs.verdictText.textContent = "";
     }
   }
 }

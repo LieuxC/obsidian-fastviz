@@ -2,11 +2,12 @@ import { getActiveLocale } from "../../core/i18n";
 import { ResourceBag } from "../../core/runtime/resourceBag";
 import type { PlotStyle, ReadoutValue } from "../../core/types";
 import { getSandboxStylePalette } from "../../render/styles";
+import { isPrintContext } from "../../render/ui/printContext";
 import type { TemplateInstance, TemplateIO } from "../index";
 import { createStepPlayer, type StepItem, type StepPlayerHandle } from "../shared/stepPlayer";
 import { createTemplateFrame, type TemplateFrameElements } from "../shared/templateFrame";
 import { buildArrayView, buildStackQueueView, type LinearSvgOutput } from "./arrayStackView";
-import { simulateFsm, type FsmSimulationResult } from "./fsmSimulator";
+import { simulateFsmIncremental, type FsmSimulationResult } from "./fsmSimulator";
 import {
   buildGraphFsmSvg,
   updateGraphFsmVisuals,
@@ -33,149 +34,213 @@ const DS_SUBTITLES: Readonly<Record<DsSpec["type"], { zh: string; en: string }>>
   fsm: { zh: "有限状态自动机 (DFA / NFA)", en: "Finite State Automaton" },
 };
 
-export class DsTemplateInstance implements TemplateInstance {
-  private readonly resources: ResourceBag;
-  private svgResources: ResourceBag | null = null;
-  private frame: TemplateFrameElements | null = null;
-  private stepPlayer: StepPlayerHandle | null = null;
-  private graphFsmRefs: GraphFsmSvgRefs | null = null;
-  private style: PlotStyle;
-  private activeSteps: DsStepSpec[] = [];
-  private currentStepIndex = 0;
-  private fsmInput = "";
-  private fsmSim: FsmSimulationResult | null = null;
-  private fsmTapeEl: HTMLDivElement | null = null;
-  private fsmInputEl: HTMLInputElement | null = null;
-  private cachedGraphLayout: GraphLayoutResult | null = null;
-  private pinnedReadout: ReadoutValue[] | null = null;
-  private mounted = false;
+export interface FsmTapeWindow {
+  readonly start: number;
+  readonly end: number;
+  readonly hiddenBefore: number;
+  readonly hiddenAfter: number;
+  readonly total: number;
+  readonly windowed: boolean;
+}
 
-  constructor(
-    private readonly spec: DsSpec,
-    private readonly io: TemplateIO,
-  ) {
-    this.resources = new ResourceBag(io.services.diagnostics);
-    this.style = spec.style ?? io.services.settings().defaultPlotStyle;
+/** S9.4c: Computes the visible character window + overscan for long FSM input tapes. */
+export function computeFsmTapeWindow(
+  totalChars: number,
+  focusIndex: number,
+  containerWidthPx: number,
+  cellWidthPx = 28,
+  overscan = 4,
+): FsmTapeWindow {
+  const safeTotal = Math.max(0, Math.floor(totalChars));
+  const safeCell = Math.max(16, cellWidthPx);
+  const safeWidth = containerWidthPx > 0 ? containerWidthPx : 520;
+  const visibleCells = Math.max(8, Math.min(40, Math.floor(safeWidth / safeCell)));
+  const windowSize = visibleCells + overscan * 2;
+  if (safeTotal <= windowSize) {
+    return {
+      start: 0,
+      end: safeTotal,
+      hiddenBefore: 0,
+      hiddenAfter: 0,
+      total: safeTotal,
+      windowed: false,
+    };
+  }
+  const target = focusIndex >= 0 ? Math.min(safeTotal - 1, focusIndex) : 0;
+  const half = Math.floor(windowSize / 2);
+  const start = Math.max(0, Math.min(safeTotal - windowSize, target - half));
+  const end = Math.min(safeTotal, start + windowSize);
+  return {
+    start,
+    end,
+    hiddenBefore: start,
+    hiddenAfter: safeTotal - end,
+    total: safeTotal,
+    windowed: true,
+  };
+}
+
+export class DsTemplateInstance implements TemplateInstance {
+  private readonly _a: ResourceBag;
+  private _b: ResourceBag | null = null;
+  private _c: TemplateFrameElements | null = null;
+  private _d: StepPlayerHandle | null = null;
+  private _e: GraphFsmSvgRefs | null = null;
+  private _f: PlotStyle;
+  private _g: DsStepSpec[] = [];
+  private _h = 0;
+  private _i = "";
+  private _j: FsmSimulationResult | null = null;
+  private _k: HTMLDivElement | null = null;
+  private _l: HTMLInputElement | null = null;
+  private _m: HTMLSpanElement | null = null;
+  private _n: GraphLayoutResult | null = null;
+  private _o: ReadoutValue[] | null = null;
+  private _p = false;
+
+  private readonly _0: DsSpec;
+  private readonly _1: TemplateIO;
+  private readonly _2: TemplateIO["services"];
+  constructor(spec: DsSpec, io: TemplateIO) {
+    this._0 = spec;
+    this._1 = io;
+    this._2 = io.services;
+    this._a = new ResourceBag(this._2.diagnostics);
+    this._f = spec.style ?? this._2.settings().defaultPlotStyle;
     if (spec.type === "fsm") {
-      this.fsmInput = spec.input;
+      this._i = spec.input;
     }
   }
 
   mount(host: HTMLElement): void {
-    this.mounted = true;
+    this._p = true;
     const locale = getActiveLocale();
-    const defaultSubtitle = DS_SUBTITLES[this.spec.type][locale];
+    const defaultSubtitle = DS_SUBTITLES[this._0.type][locale];
 
     const frame = createTemplateFrame(host, {
       kind: "ds",
-      title: this.spec.title,
-      subtitle: this.spec.subtitle ?? defaultSubtitle,
-      ariaLabel: this.spec.title ?? defaultSubtitle,
-      height: this.spec.height,
+      title: this._0.title,
+      subtitle: this._0.subtitle ?? defaultSubtitle,
+      ariaLabel: this._0.title ?? defaultSubtitle,
+      height: this._0.height,
       minHeight: 190,
       maxHeight: 560,
-      style: this.style,
-      diagnostics: this.io.services.diagnostics,
-      scheduler: this.io.services.scheduler,
-      visibility: this.io.services.visibility,
-      isMobile: Boolean(this.io.services.isMobile),
+      style: this._f,
+      diagnostics: this._2.diagnostics,
+      scheduler: this._2.scheduler,
+      visibility: this._2.visibility,
+      isMobile: Boolean(this._2.isMobile),
       onStyleChange: (nextStyle) => {
-        this.style = nextStyle;
-        this.rebuildSvg(true);
+        this._f = nextStyle;
+        this._y(true);
       },
       onReset: () => {
-        this.pinnedReadout = null;
-        if (this.spec.type === "fsm") {
-          this.fsmInput = this.spec.input;
-          if (this.fsmInputEl !== null) this.fsmInputEl.value = this.fsmInput;
-          this.runFsmSimulation(0);
+        this._o = null;
+        if (this._0.type === "fsm") {
+          this._i = this._0.input;
+          if (this._l !== null) this._l.value = this._i;
+          this._s(0);
         } else {
-          this.currentStepIndex = 0;
-          this.stepPlayer?.goTo(0);
-          this.updateForStep(false);
-          this.updateDefaultReadouts();
+          this._h = 0;
+          this._d?.goTo(0);
+          this._x(false);
+          this._A();
         }
       },
-      onCopyPng: this.io.onCopyPng !== undefined
+      onCopyPng: this._1.onCopyPng !== undefined
         ? () => {
-          void this.io.onCopyPng?.(frame.staticLayer);
+          void this._1.onCopyPng?.(frame.staticLayer);
         }
         : undefined,
-      onExportPng: this.io.onExportPng !== undefined
-        ? () => {
-          void this.io.onExportPng?.(frame.staticLayer, this.spec.type);
+      onExportPng: this._1.onExportPng !== undefined
+        ? (opts) => {
+          void this._1.onExportPng?.(frame.staticLayer, this._0.type, opts);
         }
         : undefined,
     });
-    this.frame = frame;
+    this._c = frame;
 
     // Clicking empty stage clears pinned mobile tap-to-inspect readout
-    this.resources.listen(frame.stage, "click", () => {
-      if (this.pinnedReadout !== null) {
-        this.pinnedReadout = null;
-        this.updateDefaultReadouts();
+    this._a.listen(frame.stage, "click", () => {
+      if (this._o !== null) {
+        this._o = null;
+        this._A();
       }
     });
 
-    if (this.spec.type === "fsm") {
-      this.buildFsmInputBar(frame.controls);
+    if (this._0.type === "fsm") {
+      this._q(frame.controls);
+      const win = frame.root.ownerDocument?.defaultView as (Window & { ResizeObserver?: typeof ResizeObserver }) | null;
+      if (win?.ResizeObserver !== undefined) {
+        let lastTapeW = -1;
+        const ro = new win.ResizeObserver(() => {
+          const w = Math.round(frame.root.clientWidth);
+          if (w > 0 && w !== lastTapeW) {
+            lastTapeW = w;
+            this._t();
+          }
+        });
+        ro.observe(frame.root);
+        this._a.observe(ro);
+      }
     }
 
     const stepHost = frame.controls.createDiv({ cls: "fv-ds-step-host" });
-    this.stepPlayer = createStepPlayer(stepHost, {
+    this._d = createStepPlayer(stepHost, {
       steps: [],
       observeElement: frame.root,
       keyboardTarget: frame.stage,
-      visibility: this.io.services.visibility,
-      diagnostics: this.io.services.diagnostics,
+      visibility: this._2.visibility,
+      diagnostics: this._2.diagnostics,
       onStepChange: (idx) => {
-        this.currentStepIndex = idx;
-        this.pinnedReadout = null;
-        this.syncFsmTape();
-        this.updateForStep(true);
-        this.updateDefaultReadouts();
+        this._h = idx;
+        this._o = null;
+        this._t();
+        this._x(true);
+        this._A();
       },
     });
-    this.resources.add(() => {
-      this.stepPlayer?.dispose();
-      this.stepPlayer = null;
+    this._a.add(() => {
+      this._d?.dispose();
+      this._d = null;
     });
 
-    if (this.spec.type === "fsm" && this.spec.steps.length === 0) {
-      this.runFsmSimulation(this.currentStepIndex);
-    } else if (this.spec.steps.length > 0) {
-      this.activeSteps = this.spec.steps;
-      this.syncStepPlayer(this.currentStepIndex);
+    if (this._0.type === "fsm" && this._0.steps.length === 0) {
+      this._s(this._h);
+    } else if (this._0.steps.length > 0) {
+      this._g = this._0.steps;
+      this._u(this._h);
     }
 
-    this.resources.add(
-      this.io.services.theme.subscribe(() => {
-        this.rebuildSvg(true);
+    this._a.add(
+      this._2.theme.subscribe(() => {
+        this._y(true);
       }),
     );
 
-    this.rebuildSvg(false);
-    this.updateDefaultReadouts();
+    this._y(false);
+    this._A();
   }
 
   dispose(): void {
-    this.mounted = false;
-    this.fsmTapeEl = null;
-    this.fsmInputEl = null;
-    this.graphFsmRefs = null;
-    this.pinnedReadout = null;
-    this.svgResources?.dispose();
-    this.svgResources = null;
-    this.resources.dispose();
-    this.frame?.dispose();
-    this.frame = null;
+    this._p = false;
+    this._k = null;
+    this._l = null;
+    this._m = null;
+    this._e = null;
+    this._o = null;
+    this._b?.dispose();
+    this._b = null;
+    this._a.dispose();
+    this._c?.dispose();
+    this._c = null;
   }
 
   snapshot(): DsSnapshot {
     return {
-      style: this.style,
-      stepIndex: this.stepPlayer?.getIndex() ?? this.currentStepIndex,
-      ...(this.spec.type === "fsm" ? { fsmInput: this.fsmInput } : {}),
+      style: this._f,
+      stepIndex: this._d?.getIndex() ?? this._h,
+      ...(this._0.type === "fsm" ? { fsmInput: this._i } : {}),
     };
   }
 
@@ -184,31 +249,31 @@ export class DsTemplateInstance implements TemplateInstance {
     const snap = snapshot as Partial<DsSnapshot>;
     let styleChanged = false;
     if (typeof snap.style === "string") {
-      styleChanged = snap.style !== this.style;
-      this.style = snap.style;
-      this.frame?.setStyle(this.style);
+      styleChanged = snap.style !== this._f;
+      this._f = snap.style;
+      this._c?.setStyle(this._f);
     }
     if (typeof snap.stepIndex === "number" && Number.isFinite(snap.stepIndex)) {
-      this.currentStepIndex = Math.max(0, Math.trunc(snap.stepIndex));
+      this._h = Math.max(0, Math.trunc(snap.stepIndex));
     }
-    if (this.spec.type === "fsm" && typeof snap.fsmInput === "string") {
-      this.fsmInput = snap.fsmInput;
-      if (this.fsmInputEl !== null) this.fsmInputEl.value = this.fsmInput;
-      if (this.mounted) {
-        if (styleChanged) this.rebuildSvg(true);
-        this.runFsmSimulation(this.currentStepIndex);
+    if (this._0.type === "fsm" && typeof snap.fsmInput === "string") {
+      this._i = snap.fsmInput;
+      if (this._l !== null) this._l.value = this._i;
+      if (this._p) {
+        if (styleChanged) this._y(true);
+        this._s(this._h);
       }
-    } else if (this.mounted) {
-      this.stepPlayer?.goTo(this.currentStepIndex);
+    } else if (this._p) {
+      this._d?.goTo(this._h);
       if (styleChanged) {
-        this.rebuildSvg(true);
+        this._y(true);
       } else {
-        this.updateForStep(true);
+        this._x(true);
       }
     }
   }
 
-  private buildFsmInputBar(parent: HTMLElement): void {
+  private _q(parent: HTMLElement): void {
     const isEn = getActiveLocale() === "en";
     const row = parent.createDiv({ cls: "fv-ds-fsm-bar" });
 
@@ -220,117 +285,217 @@ export class DsTemplateInstance implements TemplateInstance {
     const inputEl = row.createEl("input", {
       cls: "fv-ds-fsm-input",
       type: "text",
-      value: this.fsmInput,
+      value: this._i,
       attr: {
         placeholder: isEn ? "Enter input string..." : "输入测试字符串…",
         "aria-label": isEn ? "FSM test input string" : "有限状态自动机测试输入串",
       },
     });
-    this.fsmInputEl = inputEl;
+    this._l = inputEl;
+
+    const verdictEl = row.createSpan({
+      cls: "fv-fsm-verdict is-running",
+      text: isEn ? "RUNNING" : "未完成",
+      attr: { "data-verdict": "running", role: "status" },
+    });
+    this._m = verdictEl;
 
     const tapeEl = row.createDiv({ cls: "fv-ds-fsm-tape" });
-    this.fsmTapeEl = tapeEl;
+    this._k = tapeEl;
 
-    this.resources.listen(inputEl, "input", () => {
-      this.fsmInput = inputEl.value;
-      this.runFsmSimulation(0);
+    this._a.listen(inputEl, "input", () => {
+      this._i = inputEl.value;
+      this._s(0);
     });
   }
 
-  private runFsmSimulation(initialIndex: number): void {
-    if (this.spec.type !== "fsm") return;
-    const sim = simulateFsm(this.spec, this.fsmInput, getActiveLocale());
-    this.fsmSim = sim;
-    this.activeSteps = sim.steps;
-    const clampedIdx = Math.min(initialIndex, Math.max(0, sim.steps.length - 1));
-    this.currentStepIndex = clampedIdx;
-    this.syncStepPlayer(clampedIdx);
-    this.syncFsmTape();
-    this.updateForStep(true);
-    this.updateDefaultReadouts();
+  private _r(): void {
+    if (this._m === null || this._0.type !== "fsm") return;
+    const isEn = getActiveLocale() === "en";
+    const step = this._v();
+    const verdict = step?.verdict ?? "running";
+    const cls = verdict === "accepted"
+      ? "fv-fsm-verdict is-accepted"
+      : verdict === "rejected"
+        ? "fv-fsm-verdict is-rejected"
+        : "fv-fsm-verdict is-running";
+    this._m.className = cls;
+    this._m.setAttribute("data-verdict", verdict);
+    this._m.textContent = verdict === "accepted"
+      ? (isEn ? "ACCEPTED" : "已接受")
+      : verdict === "rejected"
+        ? (isEn ? "REJECTED" : "已拒绝")
+        : (isEn ? "RUNNING" : "未完成");
   }
 
-  private syncFsmTape(): void {
-    if (this.fsmTapeEl === null || this.spec.type !== "fsm") return;
-    this.fsmTapeEl.replaceChildren();
-    const step = this.activeStep();
-    const activeCharIdx = step?.charIndex ?? -1;
-    const chars = [...this.fsmInput];
-    if (chars.length === 0) {
-      this.fsmTapeEl.createSpan({ cls: "fv-ds-tape-char is-empty", text: "ε" });
-      return;
-    }
+  private _s(initialIndex: number): void {
+    if (this._0.type !== "fsm") return;
+    const sim = simulateFsmIncremental(this._0, this._i, this._j, getActiveLocale());
+    this._j = sim;
+    this._g = sim.steps;
+    const clampedIdx = Math.min(initialIndex, Math.max(0, sim.steps.length - 1));
+    this._h = clampedIdx;
+    this._u(clampedIdx);
+    this._t();
+    this._r();
+    this._x(true);
+    this._A();
+  }
 
-    for (let i = 0; i < chars.length; i += 1) {
-      const status = i < activeCharIdx ? "is-consumed" : i === activeCharIdx ? "is-active" : "is-pending";
-      this.fsmTapeEl.createSpan({
-        cls: `fv-ds-tape-char ${status}`,
-        text: chars[i] ?? "",
+  private _t(): void {
+    if (this._k === null || this._0.type !== "fsm") return;
+    this._k.replaceChildren();
+    const isEn = getActiveLocale() === "en";
+    const step = this._v();
+    const activeCharIdx = step?.charIndex ?? -1;
+    const isRejectedStep = step?.verdict === "rejected";
+    const chars = this._j?.chars ?? Array.from(this._i);
+    const total = chars.length;
+
+    const setTapeBounds = (t: number, s: number, e: number): void => {
+      this._k?.setAttribute("data-tape-total", String(t));
+      this._k?.setAttribute("data-tape-start", String(s));
+      this._k?.setAttribute("data-tape-end", String(e));
+    };
+
+    if (total === 0) {
+      setTapeBounds(0, 0, 0);
+      this._k.createSpan({
+        cls: `fv-ds-tape-char is-empty${isRejectedStep ? " is-rejected" : ""}`,
+        text: isEn ? "ε (empty)" : "ε (空串)",
+      });
+    } else {
+      const rejectFocusIdx = isRejectedStep && activeCharIdx < 0 ? total - 1 : activeCharIdx;
+      const printFull = isPrintContext(this._k);
+      const containerW = this._k.clientWidth || this._c?.root.clientWidth || 520;
+      const win = printFull
+        ? { start: 0, end: total, hiddenBefore: 0, hiddenAfter: 0, total, windowed: false }
+        : computeFsmTapeWindow(total, rejectFocusIdx, containerW);
+
+      setTapeBounds(total, win.start, win.end);
+
+      if (win.hiddenBefore > 0) {
+        this._k.createSpan({
+          cls: "fv-ds-tape-ellipsis",
+          text: `… +${win.hiddenBefore}`,
+          attr: {
+            "data-ellipsis": "before",
+            title: isEn ? `Skipped ${win.hiddenBefore} earlier characters (0..${win.start - 1})` : `前略 ${win.hiddenBefore} 个字符 (0..${win.start - 1})`,
+          },
+        });
+      }
+
+      for (let i = win.start; i < win.end; i += 1) {
+        const isRejectPos = isRejectedStep && (i === activeCharIdx || (activeCharIdx < 0 && i === total - 1));
+        const status = isRejectPos
+          ? "is-rejected"
+          : i < activeCharIdx
+            ? "is-consumed"
+            : i === activeCharIdx
+              ? "is-active"
+              : "is-pending";
+        this._k.createSpan({
+          cls: `fv-ds-tape-char ${status}`,
+          text: chars[i] ?? "",
+          attr: { "data-char-index": String(i) },
+        });
+      }
+
+      if (win.hiddenAfter > 0) {
+        this._k.createSpan({
+          cls: "fv-ds-tape-ellipsis",
+          text: `+${win.hiddenAfter} …`,
+          attr: {
+            "data-ellipsis": "after",
+            title: isEn ? `Skipped ${win.hiddenAfter} remaining characters (${win.end}..${total - 1})` : `后略 ${win.hiddenAfter} 个字符 (${win.end}..${total - 1})`,
+          },
+        });
+      }
+
+      if (win.windowed) {
+        const displayPos = activeCharIdx >= 0 ? activeCharIdx + 1 : 0;
+        this._k.createSpan({
+          cls: "fv-ds-tape-meta",
+          text: `${displayPos}/${total}`,
+          attr: { "data-tape-pos": String(displayPos) },
+        });
+      }
+    }
+    if (step?.activeSymbol === "ε") {
+      this._k.createSpan({
+        cls: "fv-ds-tape-char is-epsilon",
+        text: "ε-closure",
       });
     }
+    this._r();
   }
 
-  private syncStepPlayer(initialIdx: number): void {
-    const items: StepItem[] = this.activeSteps.map((s, i) => ({
+  private _u(initialIdx: number): void {
+    if (this._0.type === "fsm" && this._j !== null) {
+      // S9.4b: pass lazy FsmStepFrame items directly without eagerly materializing all captions.
+      this._d?.setSteps(this._j.steps as unknown as StepItem[], initialIdx);
+      return;
+    }
+    const items: StepItem[] = this._g.map((s, i) => ({
       id: s.id ?? `step-${i}`,
       title: s.title ?? "",
       caption: s.caption,
     }));
-    this.stepPlayer?.setSteps(items, initialIdx);
+    this._d?.setSteps(items, initialIdx);
   }
 
-  private activeStep(): DsStepSpec | null {
-    if (this.activeSteps.length === 0) return null;
-    return this.activeSteps[this.currentStepIndex] ?? null;
+  private _v(): DsStepSpec | null {
+    if (this._g.length === 0) return null;
+    return this._g[this._h] ?? null;
   }
 
-  private isGraphOrFsm(): boolean {
-    return this.spec.type === "graph" || this.spec.type === "fsm";
+  private _w(): boolean {
+    return this._0.type === "graph" || this._0.type === "fsm";
   }
 
   /**
    * Fast path for stepping: Graph & FSM update existing SVG refs in-place with zero DOM rebuild;
    * linear views rebuild only when their structure/window/pointers change.
    */
-  private updateForStep(preserveCamera: boolean): void {
-    if (this.frame === null) return;
-    if (this.isGraphOrFsm() && this.graphFsmRefs !== null) {
-      const palette = getSandboxStylePalette(this.style, this.io.services.theme.current);
+  private _x(preserveCamera: boolean): void {
+    if (this._c === null) return;
+    if (this._w() && this._e !== null) {
+      const palette = getSandboxStylePalette(this._f, this._2.theme.current);
       updateGraphFsmVisuals({
-        refs: this.graphFsmRefs,
-        spec: this.spec as GraphDsSpec | FsmDsSpec,
-        step: this.activeStep(),
+        refs: this._e,
+        spec: this._0 as GraphDsSpec | FsmDsSpec,
+        step: this._v(),
         palette,
       });
       return;
     }
-    this.rebuildSvg(preserveCamera);
+    this._y(preserveCamera);
   }
 
-  private rebuildSvg(preserveCamera: boolean): void {
-    if (this.frame === null) return;
-    const theme = this.io.services.theme.current;
-    const palette = getSandboxStylePalette(this.style, theme);
-    const step = this.activeStep();
+  private _y(preserveCamera: boolean): void {
+    if (this._c === null) return;
+    const theme = this._2.theme.current;
+    const palette = getSandboxStylePalette(this._f, theme);
+    const step = this._v();
 
-    this.svgResources?.dispose();
-    const svgBag = new ResourceBag(this.io.services.diagnostics);
-    this.svgResources = svgBag;
+    this._b?.dispose();
+    const svgBag = new ResourceBag(this._2.diagnostics);
+    this._b = svgBag;
 
-    if (this.spec.type === "graph" || this.spec.type === "fsm") {
-      const isFsm = this.spec.type === "fsm";
-      if (this.cachedGraphLayout === null) {
-        this.cachedGraphLayout = layoutGraph({
-          nodes: this.spec.nodes,
-          edges: this.spec.edges,
-          directed: isFsm ? true : this.spec.directed,
+    if (this._0.type === "graph" || this._0.type === "fsm") {
+      const isFsm = this._0.type === "fsm";
+      if (this._n === null) {
+        this._n = layoutGraph({
+          nodes: this._0.nodes,
+          edges: this._0.edges,
+          directed: isFsm ? true : this._0.directed,
           isFsm,
-          startState: isFsm ? this.spec.startState : undefined,
-          mode: this.spec.layout,
+          startState: isFsm ? this._0.startState : undefined,
+          mode: this._0.layout,
         });
       }
-      const layout = this.cachedGraphLayout;
-      const spec = this.spec;
+      const layout = this._n;
+      const spec = this._0;
       const refs = buildGraphFsmSvg({
         spec,
         layout,
@@ -338,20 +503,21 @@ export class DsTemplateInstance implements TemplateInstance {
         ariaLabel: spec.title ?? DS_SUBTITLES[spec.type][getActiveLocale()],
         callbacks: {
           resources: svgBag,
-          onHoverNode: (node) => this.showGraphNodeReadout(node, spec, false),
+          clientToLogical: (cx, cy) => this._c?.viewport.clientToLogical(cx, cy) ?? null,
+          onHoverNode: (node) => this._z(node, spec, false),
           onLeaveNode: () => {
-            if (this.pinnedReadout !== null) {
-              this.frame?.setReadouts(this.pinnedReadout);
+            if (this._o !== null) {
+              this._c?.setReadouts(this._o);
             } else {
-              this.updateDefaultReadouts();
+              this._A();
             }
           },
-          onInspectNode: (node) => this.showGraphNodeReadout(node, spec, true),
+          onInspectNode: (node) => this._z(node, spec, true),
         },
       });
-      this.graphFsmRefs = refs;
+      this._e = refs;
       updateGraphFsmVisuals({ refs, spec, step, palette });
-      this.frame.mountSvg(
+      this._c.mountSvg(
         refs.svg,
         { x: 0, y: 0, width: layout.width, height: layout.height, padding: 14 },
         preserveCamera,
@@ -359,61 +525,61 @@ export class DsTemplateInstance implements TemplateInstance {
       return;
     }
 
-    this.graphFsmRefs = null;
+    this._e = null;
     const callbacks = {
       resources: svgBag,
       onHoverItem: (label: string, detail: string) => {
-        this.frame?.setReadouts([
+        this._c?.setReadouts([
           { label, value: Number(detail) || 0, formatted: detail },
         ]);
       },
       onLeaveItem: () => {
-        if (this.pinnedReadout !== null) {
-          this.frame?.setReadouts(this.pinnedReadout);
+        if (this._o !== null) {
+          this._c?.setReadouts(this._o);
         } else {
-          this.updateDefaultReadouts();
+          this._A();
         }
       },
       onInspectItem: (label: string, detail: string) => {
         const items: ReadoutValue[] = [
           { label, value: Number(detail) || 0, formatted: detail },
         ];
-        this.pinnedReadout = items;
-        this.frame?.setReadouts(items);
+        this._o = items;
+        this._c?.setReadouts(items);
       },
     };
 
     let output: LinearSvgOutput;
-    switch (this.spec.type) {
+    switch (this._0.type) {
       case "array":
-        output = buildArrayView(this.spec, step, palette, callbacks);
+        output = buildArrayView(this._0, step, palette, callbacks);
         break;
       case "linked-list":
-        output = buildLinkedListView(this.spec, step, palette, callbacks);
+        output = buildLinkedListView(this._0, step, palette, callbacks);
         break;
       case "stack":
       case "queue":
       case "deque":
-        output = buildStackQueueView(this.spec, step, palette, callbacks);
+        output = buildStackQueueView(this._0, step, palette, callbacks);
         break;
       case "hash-table":
-        output = buildHashTableView(this.spec, step, palette, callbacks);
+        output = buildHashTableView(this._0, step, palette, callbacks);
         break;
     }
 
-    this.frame.mountSvg(
+    this._c.mountSvg(
       output.svg,
       { x: 0, y: 0, width: output.width, height: output.height, padding: 14 },
       preserveCamera,
     );
   }
 
-  private showGraphNodeReadout(
+  private _z(
     node: PositionedGraphNode,
     spec: GraphDsSpec | FsmDsSpec,
     pin: boolean,
   ): void {
-    if (this.frame === null) return;
+    if (this._c === null) return;
     const isEn = getActiveLocale() === "en";
     const outgoing = spec.edges.filter((e) => e.from === node.id || (!e.directed && e.to === node.id));
     const incoming = spec.edges.filter((e) => e.to === node.id && e.directed);
@@ -433,61 +599,56 @@ export class DsTemplateInstance implements TemplateInstance {
       }
     }
     if (pin) {
-      this.pinnedReadout = items;
+      this._o = items;
     }
-    this.frame.setReadouts(items);
+    this._c.setReadouts(items);
   }
 
-  private updateDefaultReadouts(): void {
-    if (this.frame === null) return;
+  private _A(): void {
+    if (this._c === null) return;
     const isEn = getActiveLocale() === "en";
     const items: ReadoutValue[] = [];
 
-    if (this.spec.type === "fsm") {
-      if (this.fsmSim !== null) {
-        const step = this.activeStep();
+    if (this._0.type === "fsm") {
+      if (this._j !== null) {
+        const step = this._v();
         const active = (step?.highlight ?? []).map(String);
         items.push({
           label: isEn ? "Input" : "输入串",
-          value: this.fsmInput.length,
-          formatted: `"${this.fsmInput}"`,
+          value: this._i.length,
+          formatted: this._i.length === 0 ? "ε" : `"${this._i}"`,
         });
         items.push({
           label: isEn ? "Active" : "当前状态集",
           value: active.length,
           formatted: active.length > 0 ? `{${active.join(", ")}}` : "∅",
         });
-        items.push({
-          label: isEn ? "Verdict" : "判定",
-          value: this.fsmSim.accepted ? 1 : 0,
-          formatted: this.fsmSim.accepted ? "ACCEPTED" : "REJECTED",
-        });
       }
-    } else if (this.spec.type === "graph") {
-      items.push({ label: "|V|", value: this.spec.nodes.length, formatted: String(this.spec.nodes.length) });
-      items.push({ label: "|E|", value: this.spec.edges.length, formatted: String(this.spec.edges.length) });
-    } else if (this.spec.type === "hash-table") {
-      const totalEntries = this.spec.buckets.reduce((acc, b) => acc + b.length, 0);
-      const loadFactor = totalEntries / Math.max(1, this.spec.size);
-      items.push({ label: isEn ? "Buckets" : "桶数", value: this.spec.size, formatted: String(this.spec.size) });
+    } else if (this._0.type === "graph") {
+      items.push({ label: "|V|", value: this._0.nodes.length, formatted: String(this._0.nodes.length) });
+      items.push({ label: "|E|", value: this._0.edges.length, formatted: String(this._0.edges.length) });
+    } else if (this._0.type === "hash-table") {
+      const totalEntries = this._0.buckets.reduce((acc, b) => acc + b.length, 0);
+      const loadFactor = totalEntries / Math.max(1, this._0.size);
+      items.push({ label: isEn ? "Buckets" : "桶数", value: this._0.size, formatted: String(this._0.size) });
       items.push({ label: isEn ? "Entries" : "元素数", value: totalEntries, formatted: String(totalEntries) });
       items.push({ label: "α", value: loadFactor, formatted: loadFactor.toFixed(2) });
-    } else if (this.spec.type === "array") {
-      const len = this.spec.matrix ? this.spec.matrix.length * (this.spec.matrix[0]?.length ?? 0) : this.spec.values.length;
+    } else if (this._0.type === "array") {
+      const len = this._0.matrix ? this._0.matrix.length * (this._0.matrix[0]?.length ?? 0) : this._0.values.length;
       items.push({ label: isEn ? "Length" : "长度", value: len, formatted: String(len) });
-      const win = this.activeStep()?.window ?? this.spec.window;
+      const win = this._v()?.window ?? this._0.window;
       if (win !== null) {
         items.push({ label: isEn ? "Window" : "窗口", value: win[1] - win[0] + 1, formatted: `[${win[0]}, ${win[1]}]` });
       }
-    } else if (this.spec.type === "linked-list") {
-      items.push({ label: isEn ? "Nodes" : "节点数", value: this.spec.nodes.length, formatted: String(this.spec.nodes.length) });
-      if (this.spec.cycleTo !== null) {
-        items.push({ label: isEn ? "Cycle" : "环入口", value: this.spec.cycleTo, formatted: `#${this.spec.cycleTo}` });
+    } else if (this._0.type === "linked-list") {
+      items.push({ label: isEn ? "Nodes" : "节点数", value: this._0.nodes.length, formatted: String(this._0.nodes.length) });
+      if (this._0.cycleTo !== null) {
+        items.push({ label: isEn ? "Cycle" : "环入口", value: this._0.cycleTo, formatted: `#${this._0.cycleTo}` });
       }
     } else {
-      items.push({ label: isEn ? "Size" : "元素数", value: this.spec.items.length, formatted: String(this.spec.items.length) });
+      items.push({ label: isEn ? "Size" : "元素数", value: this._0.items.length, formatted: String(this._0.items.length) });
     }
 
-    this.frame.setReadouts(items);
+    this._c.setReadouts(items);
   }
 }

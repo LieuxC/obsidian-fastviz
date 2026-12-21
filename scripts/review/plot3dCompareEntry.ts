@@ -12,7 +12,7 @@ import yaml from "js-yaml";
 import * as THREE from "three";
 import { setActiveLocale } from "../../src/core/i18n";
 import { parsePlot3D } from "../../src/core/config/plot3dConfig";
-import { cameraPosition } from "../../src/core/math";
+import { computePlot3DFraming, DEFAULT_FOV_3D } from "../../src/core/math";
 import { ContextPool } from "../../src/core/runtime/contextPool";
 import { Diagnostics } from "../../src/core/runtime/diagnostics";
 import { FrameScheduler } from "../../src/core/runtime/frameScheduler";
@@ -320,6 +320,11 @@ function renderCanvas2DCell(
   canvas.style.width = `${widthCss}px`;
   canvas.style.height = `${heightCss}px`;
 
+  const framing = computePlot3DFraming(model.view, widthCss, heightCss, {
+    fovDeg: DEFAULT_FOV_3D,
+    radius: BOX_RADIUS,
+    autoFrame: model.autoFrame,
+  });
   const ctx = canvas.getContext("2d");
   if (!ctx) {
     return {
@@ -333,12 +338,12 @@ function renderCanvas2DCell(
         shaderErrors: [],
         glError: null,
         camera: {
-          yaw: model.view.yaw,
-          pitch: model.view.pitch,
-          distance: model.view.distance,
-          fov: 35,
-          position: cameraPosition(model.view, BOX_RADIUS),
-          target: [0, 0, 0],
+          yaw: framing.view.yaw,
+          pitch: framing.view.pitch,
+          distance: framing.view.distance,
+          fov: DEFAULT_FOV_3D,
+          position: framing.cameraPosition,
+          target: framing.target,
         },
         widthCss,
         heightCss,
@@ -392,12 +397,12 @@ function renderCanvas2DCell(
       shaderErrors: [],
       glError: null,
       camera: {
-        yaw: model.view.yaw,
-        pitch: model.view.pitch,
-        distance: model.view.distance,
-        fov: 35,
-        position: cameraPosition(model.view, BOX_RADIUS).map((v) => Number(v.toFixed(6))) as [number, number, number],
-        target: [0, 0, 0],
+        yaw: framing.view.yaw,
+        pitch: framing.view.pitch,
+        distance: framing.view.distance,
+        fov: DEFAULT_FOV_3D,
+        position: framing.cameraPosition.map((v) => Number(v.toFixed(6))) as [number, number, number],
+        target: framing.target.map((v) => Number(v.toFixed(6))) as [number, number, number],
       },
       widthCss,
       heightCss,
@@ -419,14 +424,19 @@ function renderWebGLCell(
   const activeStyle = resolvePlot3DStyle(model, "fresh");
   const activeFinish = resolvePlot3DFinish(model, "standard");
   const activeColormap = resolvePlot3DColormap(model, "fresh");
-  const camPos = cameraPosition(model.view, BOX_RADIUS);
+  const framing = computePlot3DFraming(model.view, widthCss, heightCss, {
+    fovDeg: DEFAULT_FOV_3D,
+    radius: BOX_RADIUS,
+    autoFrame: model.autoFrame,
+  });
+  const camPos = framing.cameraPosition;
   const baseCamera = {
-    yaw: model.view.yaw,
-    pitch: model.view.pitch,
-    distance: model.view.distance,
-    fov: 35,
+    yaw: framing.view.yaw,
+    pitch: framing.view.pitch,
+    distance: framing.view.distance,
+    fov: DEFAULT_FOV_3D,
     position: camPos.map((v) => Number(v.toFixed(6))) as [number, number, number],
-    target: [0, 0, 0] as [number, number, number],
+    target: framing.target.map((v) => Number(v.toFixed(6))) as [number, number, number],
   };
 
   if (forceDisableWebGL) {
@@ -495,10 +505,10 @@ function renderWebGLCell(
     renderer.setSize(widthCss, heightCss, false);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(35, widthCss / heightCss, 0.01, 100);
+    const camera = new THREE.PerspectiveCamera(DEFAULT_FOV_3D, widthCss / heightCss, 0.01, 100);
     camera.up.set(0, 0, 1);
     camera.position.fromArray(camPos);
-    camera.lookAt(0, 0, 0);
+    camera.lookAt(framing.target[0], framing.target[1], framing.target[2]);
 
     scene.add(new THREE.HemisphereLight(0xffffff, 0x334155, 0.94));
     const keyLight = new THREE.DirectionalLight(0xffffff, 0.64);
@@ -524,6 +534,13 @@ function renderWebGLCell(
       getZRange: () => ranges.z,
     });
 
+    sceneManager.syncAxesLayout(
+      [camera.position.x, camera.position.y, camera.position.z],
+      [framing.target[0], framing.target[1], framing.target[2]],
+      widthCss,
+      heightCss,
+      camera.fov,
+    );
     renderer.render(scene, camera);
 
     const glError = gl.getError();
@@ -545,16 +562,16 @@ function renderWebGLCell(
         shaderErrors,
         glError,
         camera: {
-          yaw: model.view.yaw,
-          pitch: model.view.pitch,
-          distance: model.view.distance,
-          fov: camera.fov,
+          yaw: framing.view.yaw,
+          pitch: framing.view.pitch,
+          distance: framing.view.distance,
+          fov: DEFAULT_FOV_3D,
           position: [
             Number(camera.position.x.toFixed(6)),
             Number(camera.position.y.toFixed(6)),
             Number(camera.position.z.toFixed(6)),
           ],
-          target: [0, 0, 0],
+          target: framing.target.map((v) => Number(v.toFixed(6))) as [number, number, number],
         },
         widthCss,
         heightCss,

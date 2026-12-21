@@ -270,6 +270,48 @@ describe("plot3d config", () => {
       params: { a: [0, 1, 0], presets: { bad: { a: true } } },
     }, "CONFIG_INVALID");
   });
+
+  it("S4.4b: parses, validates, and round-trips optional view.target while keeping legacy zero-target blocks unchanged", () => {
+    // 1. Valid non-zero target
+    const parsed = parsePlot3D("z: sin(x)*cos(y)\nview:\n  yaw: -45\n  pitch: 30\n  distance: 2.6\n  target: [0.45, -0.3, 0.2]", parseYamlStub({
+      z: "sin(x)*cos(y)",
+      view: { yaw: -45, pitch: 30, distance: 2.6, target: [0.45, -0.3, 0.2] },
+    }));
+    expect(parsed.spec.view.target).toEqual([0.45, -0.3, 0.2]);
+
+    // 2. Round-trip serialize twice -> identical non-zero target
+    const yamlObj1 = plot3dToYamlObject(parsed.spec);
+    expect((yamlObj1.view as Record<string, unknown>).target).toEqual([0.45, -0.3, 0.2]);
+    const reparsed1 = parsePlot3D("z: sin(x)*cos(y)", parseYamlStub(yamlObj1));
+    expect(reparsed1.spec.view.target).toEqual([0.45, -0.3, 0.2]);
+    const yamlObj2 = plot3dToYamlObject(reparsed1.spec);
+    expect(yamlObj2).toEqual(yamlObj1);
+
+    // 3. Legacy block without target or with [0, 0, 0] omits target completely
+    const legacy = parsePlot3D("z: sin(x)*cos(y)", parseYamlStub({ z: "sin(x)*cos(y)" }));
+    expect(legacy.spec.view.target).toBeUndefined();
+    expect(plot3dToYamlObject(legacy.spec).view).toBeUndefined();
+
+    const originTarget = parsePlot3D("z: sin(x)*cos(y)", parseYamlStub({
+      z: "sin(x)*cos(y)",
+      view: { yaw: -45, pitch: 30, distance: 2.6, target: [0, 0, 0] },
+    }));
+    expect(originTarget.spec.view.target).toBeUndefined();
+    expect(plot3dToYamlObject(originTarget.spec).view).toBeUndefined();
+
+    // 4. Rejects wrong length, non-array, and non-finite target values in both parse and serialize
+    expectConfigError("z: x", { z: "x", view: { target: [0.1, 0.2] } }, "CONFIG_INVALID");
+    expectConfigError("z: x", { z: "x", view: { target: [0.1, 0.2, 0.3, 0.4] } }, "CONFIG_INVALID");
+    expectConfigError("z: x", { z: "x", view: { target: [Number.NaN, 0, 0] } }, "CONFIG_INVALID");
+    expectConfigError("z: x", { z: "x", view: { target: [0, Number.POSITIVE_INFINITY, 0] } }, "CONFIG_INVALID");
+    expectConfigError("z: x", { z: "x", view: { target: "0,0,0" } }, "CONFIG_INVALID");
+    expect(() => plot3dToYamlObject(legacy.spec, {
+      view: { yaw: -45, pitch: 30, distance: 2.6, target: [Number.NaN, 0, 0] },
+    })).toThrow();
+    expect(() => plot3dToYamlObject(legacy.spec, {
+      view: { yaw: -45, pitch: 30, distance: 2.6, target: [0.1, 0.2] as unknown as [number, number, number] },
+    })).toThrow();
+  });
 });
 
 describe("plot2d config", () => {

@@ -53,6 +53,9 @@ jobs:
           npm run lint
           npm run build
 
+      - name: Enforce bundle size budget
+        run: node scripts/check-bundle-size.mjs main.js
+
       - name: Verify release assets
         run: |
           test -s main.js

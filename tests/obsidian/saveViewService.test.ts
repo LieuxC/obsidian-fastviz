@@ -4,6 +4,12 @@ import { TFile, type App, type MarkdownSectionInformation } from "obsidian";
 const mockNotices = vi.hoisted(() => [] as string[]);
 
 vi.mock("obsidian", () => ({
+  MarkdownRenderChild: class {
+    containerEl: HTMLElement;
+    constructor(el: HTMLElement) {
+      this.containerEl = el;
+    }
+  },
   Notice: class {
     constructor(message: string) {
       mockNotices.push(message);
@@ -11,6 +17,30 @@ vi.mock("obsidian", () => ({
   },
   TFile: class {},
 }));
+
+import {
+  ExportActionLock,
+  ExportTargetCancelledError,
+  exportStaticPngToVault,
+} from "../../obsidian/exportService";
+import {
+  buildPlot3DAllowedChanges,
+  buildPlot3DSaveOverrides,
+  resolvePlot3DLockedTargetData,
+} from "../../obsidian/plotChild";
+import {
+  computeStablePlot3DZRange,
+  samplePlot3D,
+  samplePlot3DExtras,
+  type Plot3DModel,
+} from "../../src/core/runtime/plotModel";
+import {
+  handleSamplingWorkerRequest,
+  type SamplingWorkerRequest,
+  type SamplingWorkerResponse,
+} from "../../src/core/runtime/samplingWorkerEntry";
+import { SamplingWorkerPool, type WorkerLike } from "../../src/core/runtime/samplingWorkerPool";
+import type { Plot3DLockedTarget } from "../../src/render/three/plot3dView";
 
 import {
   analyzeSavePreviewDiff,
@@ -586,5 +616,406 @@ describe("saveViewToBlock", () => {
     modal.onClose();
     expect(modalDecision).toBe("cancel");
     expect(focusRestored).toBe(true);
+  });
+
+  it("S4.4b: round-trips panned view.target twice via planPlot3DSave + saveViewToBlock, preserves comments, and blocks invalid/concurrent writes", async () => {
+    const { parseYaml, stringifyYaml } = await createRealYamlHelpers();
+    const { planPlot3DSave } = await import("../../src/core/config/yamlPatch");
+    const { cameraPosition, resolveViewTarget } = await import("../../src/core/math");
+    const { makeProjector } = await import("../../src/render/software/softwareAxes");
+
+    const origBody = [
+      "# surface note",
+      "z: sin(x)*cos(y)",
+      "x: [-3, 3]",
+      "y: [-3, 3]",
+      "zRange: [-1.25, 1.25]",
+      "view:",
+      "  yaw: -45",
+      "  pitch: 30",
+      "  distance: 2.6",
+    ].join("\n");
+
+    const parsed0 = parsePlot3D(origBody, parseYaml);
+    expect(parsed0.spec.view.target).toBeUndefined();
+
+    // 1. Save panned target [0.45, -0.3, 0.2] in-place preserving comments
+    const pannedView = { yaw: -45, pitch: 30, distance: 2.6, target: [0.45, -0.3, 0.2] as [number, number, number] };
+    const fullCand1 = stringifyYaml(plot3dToYamlObject(parsed0.spec, { view: pannedView })).trimEnd();
+    const plan1 = planPlot3DSave(origBody, { view: pannedView }, fullCand1, parseYaml);
+    expect(plan1.mode).toBe("in-place");
+    expect(plan1.candidateBody).toContain("# surface note");
+    expect(plan1.candidateBody).toContain("target: [0.45, -0.3, 0.2]");
+
+    const file = Object.create(TFile.prototype) as TFile;
+    let doc = `\`\`\`plot3d\n${origBody}\n\`\`\`\n`;
+    const app = {
+      vault: {
+        getAbstractFileByPath: vi.fn(() => file),
+        process: vi.fn(async (_t: TFile, fn: (c: string) => string) => { doc = fn(doc); }),
+      },
+    } as unknown as App;
+
+    const saved1 = await saveViewToBlock(
+      app,
+      "pan.md",
+      () => ({ text: "", lineStart: 0, lineEnd: origBody.split("\n").length + 1 }),
+      origBody,
+      plan1.candidateBody,
+      "plot3d",
+      { validateCandidate: (cand) => validatePlot3DCandidate(origBody, cand, parseYaml, { view: pannedView }) },
+    );
+    expect(saved1).toBe(true);
+
+    // 2. Re-open and round-trip a second time -> identical projection & cameraPosition
+    const reopenedBody1 = doc.replace(/^```plot3d\n/, "").replace(/\n```\n$/, "");
+    const parsed1 = parsePlot3D(reopenedBody1, parseYaml);
+    expect(parsed1.spec.view.target).toEqual([0.45, -0.3, 0.2]);
+
+    const fullCand2 = stringifyYaml(plot3dToYamlObject(parsed1.spec, { view: parsed1.spec.view })).trimEnd();
+    const plan2 = planPlot3DSave(reopenedBody1, { view: parsed1.spec.view }, fullCand2, parseYaml);
+    expect(plan2.mode).toBe("in-place");
+    const parsed2 = parsePlot3D(plan2.candidateBody, parseYaml);
+    expect(parsed2.spec.view).toEqual(parsed1.spec.view);
+
+    const cam0 = cameraPosition(pannedView);
+    const cam2 = cameraPosition(parsed2.spec.view);
+    expect(cam2).toEqual(cam0);
+    const proj0 = makeProjector(cam0, 448, 270, resolveViewTarget(pannedView))([0.2, 0.1, 0.3]);
+    const proj2 = makeProjector(cam2, 448, 270, resolveViewTarget(parsed2.spec.view))([0.2, 0.1, 0.3]);
+    expect(proj2).toEqual(proj0);
+
+    // 3. Invalid candidate (wrong target length) fails semantic validation and never writes
+    const docSnapshot = doc;
+    const badCand = `${origBody}\n  target: [0.1, 0.2]`;
+    const badSaved = await saveViewToBlock(
+      app,
+      "pan.md",
+      () => ({ text: "", lineStart: 0, lineEnd: reopenedBody1.split("\n").length + 1 }),
+      reopenedBody1,
+      badCand,
+      "plot3d",
+      { validateCandidate: (cand) => validatePlot3DCandidate(reopenedBody1, cand, parseYaml, { view: pannedView }) },
+    );
+    expect(badSaved).toBe(false);
+    expect(doc).toBe(docSnapshot);
+
+    // 4. Concurrent modification refuses write
+    const staleSaved = await saveViewToBlock(
+      app,
+      "pan.md",
+      () => ({ text: "", lineStart: 0, lineEnd: reopenedBody1.split("\n").length + 1 }),
+      origBody, // stale expected body != current doc body
+      plan2.candidateBody,
+      "plot3d",
+    );
+    expect(staleSaved).toBe(false);
+    expect(doc).toBe(docSnapshot);
+  });
+});
+
+describe("S5.3b locked target version for export & save", () => {
+  class ControllableExportWorker implements WorkerLike {
+    readonly sent: SamplingWorkerRequest[] = [];
+    terminated = false;
+    private msgListeners: Array<(e: { data: SamplingWorkerResponse }) => void> = [];
+    private errListeners: Array<(e: unknown) => void> = [];
+
+    postMessage(message: SamplingWorkerRequest): void {
+      this.sent.push(message);
+    }
+
+    terminate(): void {
+      this.terminated = true;
+    }
+
+    addEventListener(
+      type: "message" | "error",
+      listener: ((event: { data: SamplingWorkerResponse }) => void) | ((event: unknown) => void),
+    ): void {
+      if (type === "message") {
+        this.msgListeners.push(listener as (e: { data: SamplingWorkerResponse }) => void);
+      } else {
+        this.errListeners.push(listener as (e: unknown) => void);
+      }
+    }
+
+    emitMessage(response: SamplingWorkerResponse): void {
+      for (const fn of this.msgListeners) fn({ data: response });
+    }
+
+    emitError(): void {
+      for (const fn of this.errListeners) fn(new Error("worker error"));
+    }
+  }
+
+  it("locks click-time params, view, and layers even when user continues dragging before final render finishes", async () => {
+    const compiled = parsePlot3D("z: a * sin(x) * cos(y)\nparams:\n  a: [0, 2, 0.1]", () => ({
+      z: "a * sin(x) * cos(y)",
+      params: { a: [0, 2, 0.1] },
+      resolution: 14,
+    }));
+    const baseZRange = computeStablePlot3DZRange(compiled);
+    const extras0 = samplePlot3DExtras(compiled, [0.1]);
+    const model: Plot3DModel = {
+      kind: "plot3d",
+      key: "s53b",
+      sourceHash: "h53b",
+      compiled,
+      paramValues: [0.1],
+      targetParamValues: [0.4],
+      mountGeneration: 1,
+      targetRevision: 2,
+      frameRevision: 0,
+      presentedQuality: "preview",
+      needsRecompute: true,
+      view: { yaw: 50, pitch: 25, distance: 3 },
+      wireframe: true,
+      contours: true,
+      floorProjection: false,
+      styleOverride: "ocean",
+      finishOverride: null,
+      hiddenSurfaces: new Set([0]),
+      baseZRange,
+      data: samplePlot3D(compiled, [0.1], 10, baseZRange),
+      curvesData: extras0.curves,
+      pointsData: extras0.points,
+      vectorsData: extras0.vectors,
+      dataResolution: 10,
+      liveSnapshot: null,
+    };
+
+    const lockedTarget: Plot3DLockedTarget = {
+      paramValues: Object.freeze([0.4]),
+      view: { yaw: 50, pitch: 25, distance: 3 },
+      wireframe: true,
+      contours: true,
+      floorProjection: false,
+      styleOverride: "ocean",
+      styleReset: false,
+      finishOverride: null,
+      finishReset: false,
+      colormapReset: false,
+      hiddenSurfaces: new Set([0]),
+      revision: 2,
+      generation: 1,
+      resolution: 14,
+    };
+
+    const worker = new ControllableExportWorker();
+    const pool = new SamplingWorkerPool({ createWorker: () => worker });
+
+    const pendingResolve = resolvePlot3DLockedTargetData(model, lockedTarget, {
+      workerPool: pool,
+      isAborted: () => false,
+      timeoutMs: 5_000,
+    });
+
+    // User keeps dragging AFTER clicking export/save!
+    model.paramValues = [1.7];
+    model.targetParamValues = [1.7];
+    model.view = { yaw: 140, pitch: 10, distance: 4.5 };
+    model.wireframe = false;
+
+    expect(worker.sent).toHaveLength(1);
+    expect(worker.sent[0]?.paramValues).toEqual([0.4]);
+    expect(worker.sent[0]?.resolution).toBe(14);
+    worker.emitMessage(handleSamplingWorkerRequest(worker.sent[0]!).response);
+
+    const resolved = await pendingResolve;
+    const expected = samplePlot3D(compiled, [0.4], 14, baseZRange);
+    expect(Array.from(resolved.data[0]!.positions)).toEqual(Array.from(expected[0]!.positions));
+
+    // Save overrides & allowedChanges lock strictly to click-time state (NOT later 1.7 / yaw 140)
+    const overrides = buildPlot3DSaveOverrides(model, lockedTarget);
+    const allowed = buildPlot3DAllowedChanges(model, lockedTarget);
+    expect(overrides.paramValues).toEqual({ a: 0.4 });
+    expect(overrides.view).toEqual({ yaw: 50, pitch: 25, distance: 3 });
+    expect(overrides.wireframe).toBe(true);
+    expect(allowed.paramValues).toEqual({ a: 0.4 });
+    expect(allowed.view).toEqual({ yaw: 50, pitch: 25, distance: 3 });
+    expect(allowed.wireframe).toBe(true);
+
+    pool.dispose();
+  });
+
+  it("handles timeout, unload abort, worker failure fallback, and concurrent clicks without duplicate files, stale success notices, or stuck locks", async () => {
+    const compiled = parsePlot3D("z: a * x", () => ({
+      z: "a * x",
+      params: { a: [0, 2, 0.2] },
+      resolution: 12,
+    }));
+    const baseZRange = computeStablePlot3DZRange(compiled);
+    const model: Plot3DModel = {
+      kind: "plot3d",
+      key: "s53b-fail",
+      sourceHash: "hfail",
+      compiled,
+      paramValues: [0.2],
+      targetParamValues: [0.9],
+      mountGeneration: 1,
+      targetRevision: 1,
+      frameRevision: 0,
+      presentedQuality: "preview",
+      view: { ...compiled.spec.view },
+      wireframe: false,
+      contours: false,
+      floorProjection: false,
+      styleOverride: null,
+      finishOverride: null,
+      hiddenSurfaces: new Set(),
+      baseZRange,
+      data: samplePlot3D(compiled, [0.2], 10, baseZRange),
+      curvesData: [],
+      pointsData: [],
+      vectorsData: [],
+      dataResolution: 10,
+      liveSnapshot: null,
+    };
+    const target: Plot3DLockedTarget = {
+      paramValues: Object.freeze([0.9]),
+      view: { ...compiled.spec.view },
+      wireframe: false,
+      contours: false,
+      floorProjection: false,
+      styleOverride: null,
+      styleReset: false,
+      finishOverride: null,
+      finishReset: false,
+      colormapReset: false,
+      hiddenSurfaces: new Set(),
+      revision: 1,
+      generation: 1,
+      resolution: 12,
+    };
+
+    // 1. Timeout cancels worker export job cleanly -> NO attachment created, NO success notice
+    mockNotices.length = 0;
+    const slowWorker = new ControllableExportWorker();
+    const slowPool = new SamplingWorkerPool({ createWorker: () => slowWorker });
+    const createBinary = vi.fn(async () => undefined);
+    const fakeApp = {
+      fileManager: { getAvailablePathForAttachment: vi.fn(async (name: string) => `attachments/${name}`) },
+      vault: { createBinary },
+    } as unknown as App;
+
+    const scheduledTimers = new Map<number, () => void>();
+    let nextTimerId = 1;
+    const fakeSetTimeout = (cb: () => void): number => {
+      const id = nextTimerId++;
+      scheduledTimers.set(id, cb);
+      return id;
+    };
+    const fakeClearTimeout = (id: number): void => {
+      scheduledTimers.delete(id);
+    };
+
+    const timeoutPromise = exportStaticPngToVault({
+      app: fakeApp,
+      sourcePath: "note.md",
+      sourceHash: "12345678",
+      layer: {} as HTMLDivElement,
+      getBlob: async () => {
+        await resolvePlot3DLockedTargetData(model, target, {
+          workerPool: slowPool,
+          isAborted: () => false,
+          timeoutMs: 25,
+          setTimeout: fakeSetTimeout,
+          clearTimeout: fakeClearTimeout,
+        });
+        return new Blob(["ok"], { type: "image/png" });
+      },
+      timeoutMs: 200,
+      setTimeout: fakeSetTimeout,
+      clearTimeout: fakeClearTimeout,
+    });
+    // Explicitly fire the inner export timeout deterministically (no wall-clock sleep)
+    for (const [, fire] of [...scheduledTimers]) fire();
+    const timeoutResult = await timeoutPromise;
+    expect(timeoutResult).toBeNull();
+    expect(createBinary).not.toHaveBeenCalled();
+    expect(slowPool.activeCount).toBe(0);
+    expect(mockNotices.some((n) => n.includes("超时") || n.includes("Timed out"))).toBe(true);
+    expect(mockNotices.some((n) => n.includes("已导出"))).toBe(false);
+
+    // 2. Unload abort cancels waiting Promise immediately and settles cleanly
+    mockNotices.length = 0;
+    const abortWaiters: Array<() => void> = [];
+    let unloaded = false;
+    const unloadPromise = resolvePlot3DLockedTargetData(model, target, {
+      workerPool: slowPool,
+      isAborted: () => unloaded,
+      registerAbort: (fn) => {
+        abortWaiters.push(fn);
+        return () => {
+          const idx = abortWaiters.indexOf(fn);
+          if (idx >= 0) abortWaiters.splice(idx, 1);
+        };
+      },
+      timeoutMs: 5_000,
+    });
+    unloaded = true;
+    for (const fn of [...abortWaiters]) fn();
+    await expect(unloadPromise).rejects.toBeInstanceOf(ExportTargetCancelledError);
+    expect(slowPool.activeCount).toBe(0);
+    slowPool.dispose();
+
+    // 3. Worker failure falls back to sync final sampling for the EXACT locked target [0.9]
+    const crashWorker = new ControllableExportWorker();
+    const crashPool = new SamplingWorkerPool({ createWorker: () => crashWorker });
+    const fallbackPromise = resolvePlot3DLockedTargetData(model, target, {
+      workerPool: crashPool,
+      isAborted: () => false,
+      timeoutMs: 5_000,
+    });
+    crashWorker.emitError();
+    const fallbackData = await fallbackPromise;
+    expect(Array.from(fallbackData.data[0]!.positions)).toEqual(
+      Array.from(samplePlot3D(compiled, [0.9], 12, baseZRange)[0]!.positions),
+    );
+    crashPool.dispose();
+
+    // 4. ExportActionLock blocks concurrent clicks and always restores buttons & lock even on error
+    const lock = new ExportActionLock();
+    const rootStub = { dataset: {} as Record<string, string> } as unknown as HTMLElement;
+    const btnStub = {
+      disabled: false,
+      attrs: new Map<string, string>(),
+      setAttribute(k: string, v: string) { this.attrs.set(k, v); },
+      removeAttribute(k: string) { this.attrs.delete(k); },
+    };
+    const toolbarStub = { querySelectorAll: () => [btnStub] } as unknown as HTMLElement;
+
+    let releaseFirst!: () => void;
+    let runCount = 0;
+    const first = lock.run(async () => {
+      runCount += 1;
+      expect(btnStub.disabled).toBe(true);
+      expect(btnStub.attrs.get("aria-busy")).toBe("true");
+      expect(rootStub.dataset.actionBusy).toBe("true");
+      await new Promise<void>((r) => { releaseFirst = r; });
+      return "done";
+    }, { root: rootStub, toolbar: toolbarStub });
+
+    const duplicate = await lock.run(async () => {
+      runCount += 1;
+      return "duplicate";
+    }, { root: rootStub, toolbar: toolbarStub });
+
+    expect(duplicate).toBeUndefined();
+    expect(runCount).toBe(1);
+    releaseFirst();
+    expect(await first).toBe("done");
+    expect(lock.isLocked).toBe(false);
+    expect(btnStub.disabled).toBe(false);
+    expect(btnStub.attrs.has("aria-busy")).toBe(false);
+    expect(rootStub.dataset.actionBusy).toBeUndefined();
+
+    // Even if task throws, lock & buttons are guaranteed to restore
+    await expect(lock.run(async () => {
+      throw new Error("boom");
+    }, { root: rootStub, toolbar: toolbarStub })).rejects.toThrow("boom");
+    expect(lock.isLocked).toBe(false);
+    expect(btnStub.disabled).toBe(false);
   });
 });

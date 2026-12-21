@@ -258,3 +258,99 @@ export function computeDeformedGridSegments(
   }
   return segments;
 }
+
+export interface LabelPlacementInput {
+  readonly id: string;
+  readonly ax: number;
+  readonly ay: number;
+  readonly width: number;
+  readonly height: number;
+  readonly ox: number;
+  readonly oy: number;
+}
+
+export interface LabelPlacementResult {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly anchor: "start" | "end";
+  readonly needsLeader: boolean;
+  readonly boxX: number;
+  readonly boxY: number;
+}
+
+/**
+ * Places vector/eigen labels around their screen endpoints across 4 quadrants
+ * (with progressive radial offsets on collision) and emits leader-line flags when displaced.
+ */
+export function placeQuadrantLabels(
+  items: readonly LabelPlacementInput[],
+  stageW: number,
+  stageH: number,
+): LabelPlacementResult[] {
+  const placed: Array<{ x1: number; y1: number; x2: number; y2: number }> = [
+    // Keep clear of bottom-right zoom HUD
+    { x1: stageW - 92, y1: stageH - 46, x2: stageW, y2: stageH },
+  ];
+  const pad = 6;
+  const results: LabelPlacementResult[] = [];
+
+  for (const item of items) {
+    const dirX = item.ax >= item.ox ? 1 : -1;
+    const dirY = item.ay <= item.oy ? -1 : 1;
+    const quadrants: Array<[number, number]> = [
+      [dirX, dirY],
+      [dirX, -dirY],
+      [-dirX, dirY],
+      [-dirX, -dirY],
+    ];
+    const radii = [10, 26, 44, 62];
+    let best: LabelPlacementResult | null = null;
+    let bestBox: { x1: number; y1: number; x2: number; y2: number } | null = null;
+    let bestPenalty = Number.POSITIVE_INFINITY;
+
+    for (const r of radii) {
+      for (const [qx, qy] of quadrants) {
+        const anchor: "start" | "end" = qx >= 0 ? "start" : "end";
+        const rawX = item.ax + qx * r;
+        const rawY = item.ay + qy * (r * 0.72 + (qy > 0 ? item.height * 0.65 : 2));
+        const boxLeft = anchor === "start" ? rawX : rawX - item.width;
+        const clampedLeft = Math.min(Math.max(pad, boxLeft), Math.max(pad, stageW - item.width - pad));
+        const boxTop = Math.min(Math.max(pad, rawY - item.height + 3), Math.max(pad, stageH - item.height - pad));
+        const x = anchor === "start" ? clampedLeft : clampedLeft + item.width;
+        const y = boxTop + item.height - 3;
+        const box = { x1: clampedLeft - 2, y1: boxTop - 2, x2: clampedLeft + item.width + 2, y2: boxTop + item.height + 2 };
+
+        let overlap = 0;
+        for (const p of placed) {
+          const oxOverlap = Math.min(box.x2, p.x2) - Math.max(box.x1, p.x1);
+          const oyOverlap = Math.min(box.y2, p.y2) - Math.max(box.y1, p.y1);
+          if (oxOverlap > 0 && oyOverlap > 0) overlap += oxOverlap * oyOverlap;
+        }
+        const dist = Math.hypot((box.x1 + box.x2) * 0.5 - item.ax, (box.y1 + box.y2) * 0.5 - item.ay);
+        const penalty = overlap * 100 + dist * 0.25 + (r > 10 ? 8 : 0);
+        if (penalty < bestPenalty) {
+          bestPenalty = penalty;
+          bestBox = box;
+          best = {
+            id: item.id,
+            x,
+            y,
+            anchor,
+            needsLeader: r > 10 || Math.hypot(x - item.ax, y - item.ay) > 22,
+            boxX: clampedLeft + item.width * 0.5,
+            boxY: boxTop + item.height * 0.5,
+          };
+        }
+        if (overlap === 0 && r === 10) break;
+      }
+      if (bestPenalty < 25) break;
+    }
+
+    if (best !== null && bestBox !== null) {
+      placed.push(bestBox);
+      results.push(best);
+    }
+  }
+  return results;
+}

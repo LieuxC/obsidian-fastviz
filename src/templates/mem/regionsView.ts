@@ -3,7 +3,7 @@ import type { Diagnostics } from "../../core/runtime/diagnostics";
 import { ResourceBag } from "../../core/runtime/resourceBag";
 import type { PlotStyle, ThemeInfo } from "../../core/types";
 import { getPlotStylePreset, getSandboxStylePalette } from "../../render/styles";
-import { createSvgElement, setSvgAttributes } from "../../render/svg/svgUtil";
+import { appendSvg, createSvgElement, setSvgAttributes } from "../../render/svg/svgUtil";
 import type { TemplateFrameElements } from "../shared/templateFrame";
 import { computeRegionsLayout } from "./memoryLayout";
 import type { MemorySlotSpec, RegionsMemorySpec } from "./schema";
@@ -29,6 +29,18 @@ function truncateText(text: string, maxChars: number): string {
   if (maxChars <= 1) return text.slice(0, 1);
   if (text.length <= maxChars) return text;
   return `${text.slice(0, maxChars - 1)}…`;
+}
+
+function classifySlotKind(slot: MemorySlotSpec): "free" | "padding" | "field" {
+  const lower = `${slot.label} ${slot.tag ?? ""}`.toLowerCase();
+  if (/\b(pad|padding)\b|填充/.test(lower)) return "padding";
+  if (/\b(free|unused|empty|unallocated|guard)\b|空闲|未分配/.test(lower)) return "free";
+  return "field";
+}
+
+function compactAddress(addr: string, maxChars: number): string {
+  if (addr.length <= maxChars) return addr;
+  return `${addr.slice(0, 4)}…${addr.slice(-Math.max(4, maxChars - 5))}`;
 }
 
 export class RegionsSubView {
@@ -122,26 +134,14 @@ export class RegionsSubView {
       "aria-label": spec.title ?? "Stack and Heap memory diagram",
     });
 
-    const defs = createSvgElement("defs");
+    const defs = appendSvg(svg, "defs");
     const markerId = `${this.uid}-ptr-arrow`;
-    const marker = createSvgElement("marker");
-    setSvgAttributes(marker, {
-      id: markerId,
-      viewBox: "0 0 10 10",
-      refX: 8.5,
-      refY: 5,
-      markerWidth: 6.5,
-      markerHeight: 6.5,
-      orient: "auto-start-reverse",
-    });
-    const arrowPath = createSvgElement("path");
-    setSvgAttributes(arrowPath, {
-      d: "M 0 1 L 9 5 L 0 9 z",
-      fill: palette.accent,
-    });
-    marker.append(arrowPath);
-    defs.append(marker);
-    svg.append(defs);
+    const marker = appendSvg(defs, "marker", { id: markerId, viewBox: "0 0 10 10", refX: 8.5, refY: 5, markerWidth: 6.5, markerHeight: 6.5, orient: "auto-start-reverse" });
+    appendSvg(marker, "path", { d: "M 0 1 L 9 5 L 0 9 z", fill: palette.accent });
+    const padHatchId = `${this.uid}-region-pad-hatch`;
+    const pat = appendSvg(defs, "pattern", { id: padHatchId, width: 8, height: 8, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" });
+    appendSvg(pat, "rect", { width: 8, height: 8, fill: palette.surface });
+    appendSvg(pat, "line", { x1: 0, y1: 0, x2: 0, y2: 8, stroke: palette.muted, "stroke-opacity": 0.3, "stroke-width": 2 });
 
     const regionColorByKind = (kind: "stack" | "heap" | "static" | "code", idx: number): string => {
       switch (kind) {
@@ -160,150 +160,38 @@ export class RegionsSubView {
 
     layout.regions.forEach((rg, rIdx) => {
       const accent = regionColorByKind(rg.region.kind, rIdx);
-
-      const box = createSvgElement("rect");
-      setSvgAttributes(box, {
-        x: rg.x,
-        y: rg.y,
-        width: rg.width,
-        height: rg.height,
-        rx: 8,
-        fill: palette.panel,
-        stroke: palette.border,
-        "stroke-width": 1.25,
-      });
-      svg.append(box);
-
-      const headerRect = createSvgElement("rect");
-      setSvgAttributes(headerRect, {
-        x: rg.x,
-        y: rg.y,
-        width: rg.width,
-        height: rg.headerHeight,
-        rx: 8,
-        fill: accent,
-        "fill-opacity": isDark ? 0.25 : 0.14,
-        stroke: accent,
-        "stroke-width": 1.2,
-      });
-      svg.append(headerRect);
-
-      const headerTitle = createSvgElement("text");
-      setSvgAttributes(headerTitle, {
-        x: rg.x + rg.width / 2,
-        y: rg.y + rg.headerHeight / 2,
-        fill: palette.text,
-        "font-family": uiFont,
-        "font-size": 12.5,
-        "font-weight": 700,
-        "text-anchor": "middle",
-        "dominant-baseline": "central",
-      });
-      headerTitle.textContent = rg.region.title;
-      svg.append(headerTitle);
+      appendSvg(svg, "rect", { x: rg.x, y: rg.y, width: rg.width, height: rg.height, rx: 8, fill: palette.panel, stroke: palette.border, "stroke-width": 1.25 });
+      appendSvg(svg, "rect", { x: rg.x, y: rg.y, width: rg.width, height: rg.headerHeight, rx: 8, fill: accent, "fill-opacity": isDark ? 0.25 : 0.14, stroke: accent, "stroke-width": 1.2 });
+      appendSvg(svg, "text", { x: rg.x + rg.width / 2, y: rg.y + rg.headerHeight / 2, fill: palette.text, "font-family": uiFont, "font-size": 12.5, "font-weight": 700, "text-anchor": "middle", "dominant-baseline": "central" }, rg.region.title);
 
       rg.slots.forEach((sg, sIdx) => {
         const slot = rg.region.slots[sIdx];
         if (slot === undefined) return;
         const slotAccent = slot.color ?? accent;
-
-        const slotGroup = createSvgElement("g");
-        setSvgAttributes(slotGroup, {
-          class: "fv-mem-slot fv-svg-interactive",
-          "data-slot-id": slot.id,
+        const slotKind = classifySlotKind(slot);
+        const slotGroup = appendSvg(svg, "g", {
+          class: "fv-mem-slot fv-svg-interactive", "data-slot-id": slot.id, "data-slot-kind": slotKind, role: "button", tabindex: 0,
+          "aria-label": `${rg.region.title}: ${slot.label}${slot.address ? ` @ ${slot.address}` : ""}`,
         });
-
-        const slotRect = createSvgElement("rect");
-        setSvgAttributes(slotRect, {
-          x: sg.x,
-          y: sg.y,
-          width: sg.width,
-          height: sg.height,
-          rx: 5,
-          fill: palette.surface,
-          "fill-opacity": 1,
-          stroke: palette.border,
-          "stroke-width": 1,
-          "data-highlighted": "false",
+        const slotRect = appendSvg(slotGroup, "rect", {
+          x: sg.x, y: sg.y, width: sg.width, height: sg.height, rx: 5,
+          fill: slotKind === "padding" ? `url(#${padHatchId})` : (slotKind === "free" ? palette.panel : palette.surface),
+          "fill-opacity": slotKind === "free" ? 0.55 : 1, stroke: palette.border, "stroke-width": 1,
+          ...(slotKind !== "field" ? { "stroke-dasharray": "4 2" } : {}), "data-highlighted": "false",
         });
-        slotGroup.append(slotRect);
+        this.slotRefs.set(slot.id, { rect: slotRect, accent: slotAccent, regionTitle: rg.region.title, slot });
 
-        this.slotRefs.set(slot.id, {
-          rect: slotRect,
-          accent: slotAccent,
-          regionTitle: rg.region.title,
-          slot,
-        });
-
-        if (slot.address !== undefined && slot.address.length > 0) {
-          const addrText = createSvgElement("text");
-          setSvgAttributes(addrText, {
-            x: sg.x + 8,
-            y: sg.y + 11,
-            fill: palette.muted,
-            "font-family": monoFont,
-            "font-size": 9,
-          });
-          addrText.textContent = slot.address;
-          slotGroup.append(addrText);
+        if (slot.address) {
+          appendSvg(slotGroup, "text", { class: "fv-mem-slot-addr", x: sg.x + 8, y: sg.y + 11, fill: palette.muted, "font-family": monoFont, "font-size": 9.5 }, compactAddress(slot.address, Math.max(12, Math.floor((sg.width - 16) / 6))));
         }
-
-        const labelText = createSvgElement("text");
-        setSvgAttributes(labelText, {
-          x: sg.x + 8,
-          y: slot.address ? sg.y + 26 : sg.y + sg.height / 2,
-          fill: palette.text,
-          "font-family": uiFont,
-          "font-size": 11.5,
-          "font-weight": 600,
-          "dominant-baseline": "central",
-        });
-        labelText.textContent = truncateText(slot.label, 14);
-        slotGroup.append(labelText);
-
+        appendSvg(slotGroup, "text", { x: sg.x + 8, y: slot.address ? sg.y + 26 : sg.y + sg.height / 2, fill: palette.text, "font-family": uiFont, "font-size": 11.5, "font-weight": 600, "dominant-baseline": "central" }, truncateText(slot.label, 14));
         if (slot.value.length > 0) {
-          const valText = createSvgElement("text");
-          setSvgAttributes(valText, {
-            x: sg.x + sg.width - 8,
-            y: sg.y + sg.height / 2,
-            fill: slot.ref ? slotAccent : palette.muted,
-            "font-family": monoFont,
-            "font-size": 11,
-            "font-weight": slot.ref ? 600 : 500,
-            "text-anchor": "end",
-            "dominant-baseline": "central",
-          });
-          valText.textContent = truncateText(slot.value, 14);
-          slotGroup.append(valText);
+          appendSvg(slotGroup, "text", { x: sg.x + sg.width - 8, y: sg.y + sg.height / 2, fill: slot.ref ? slotAccent : palette.muted, "font-family": monoFont, "font-size": 11, "font-weight": slot.ref ? 600 : 500, "text-anchor": "end", "dominant-baseline": "central" }, truncateText(slot.value, 14));
         }
-
-        if (slot.tag !== undefined && slot.tag.length > 0) {
+        if (slot.tag) {
           const badgeW = Math.max(28, slot.tag.length * 6.5 + 10);
-          const badge = createSvgElement("rect");
-          setSvgAttributes(badge, {
-            x: sg.x - badgeW - 6,
-            y: sg.y + (sg.height - 18) / 2,
-            width: badgeW,
-            height: 18,
-            rx: 9,
-            fill: slotAccent,
-            "fill-opacity": 0.2,
-            stroke: slotAccent,
-            "stroke-width": 1,
-          });
-          const badgeText = createSvgElement("text");
-          setSvgAttributes(badgeText, {
-            x: sg.x - badgeW / 2 - 6,
-            y: sg.y + sg.height / 2,
-            fill: palette.text,
-            "font-family": monoFont,
-            "font-size": 9.5,
-            "font-weight": 700,
-            "text-anchor": "middle",
-            "dominant-baseline": "central",
-          });
-          badgeText.textContent = slot.tag;
-          slotGroup.append(badge, badgeText);
+          appendSvg(slotGroup, "rect", { x: sg.x - badgeW - 6, y: sg.y + (sg.height - 18) / 2, width: badgeW, height: 18, rx: 9, fill: slotAccent, "fill-opacity": 0.2, stroke: slotAccent, "stroke-width": 1 });
+          appendSvg(slotGroup, "text", { x: sg.x - badgeW / 2 - 6, y: sg.y + sg.height / 2, fill: palette.text, "font-family": monoFont, "font-size": 9.5, "font-weight": 700, "text-anchor": "middle", "dominant-baseline": "central" }, slot.tag);
         }
 
         svgRes.listen(slotGroup, "pointerenter", ((ev: PointerEvent) => {
@@ -320,8 +208,8 @@ export class RegionsSubView {
           }
         }) as EventListener);
 
-        // Mobile tap & desktop click toggles slot pin in-place
-        svgRes.listen(slotGroup, "click", () => {
+        // Mobile tap, desktop click, and keyboard toggle slot pin by stable slotId
+        const togglePin = (): void => {
           if (this.pinnedSlotId === slot.id) {
             this.pinnedSlotId = null;
             if (this.hoveredSlotId === slot.id) {
@@ -331,46 +219,27 @@ export class RegionsSubView {
             this.pinnedSlotId = slot.id;
           }
           this.syncActiveSlot(frame);
-        });
+        };
+        svgRes.listen(slotGroup, "click", togglePin);
+        svgRes.listen(slotGroup, "keydown", ((ev: KeyboardEvent) => {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            togglePin();
+          }
+        }) as EventListener);
 
-        svg.append(slotGroup);
       });
     });
 
     for (const curve of layout.curves) {
       const stroke = curve.pointer.color ?? palette.accent;
-      const path = createSvgElement("path");
-      setSvgAttributes(path, {
-        class: "fv-mem-pointer-curve",
-        "data-from": curve.pointer.from,
-        "data-to": curve.pointer.to,
-        d: curve.pathD,
-        fill: "none",
-        stroke,
-        "stroke-width": 2,
-        "stroke-opacity": 0.9,
-        "marker-end": `url(#${markerId})`,
+      const path = appendSvg(svg, "path", {
+        class: "fv-mem-pointer-curve", "data-from": curve.pointer.from, "data-to": curve.pointer.to,
+        d: curve.pathD, fill: "none", stroke, "stroke-width": 2, "stroke-opacity": 0.9, "marker-end": `url(#${markerId})`,
       });
-      svg.append(path);
-      this.curveRefs.push({
-        path,
-        from: curve.source.slotId,
-        to: curve.target.slotId,
-      });
-
-      if (curve.pointer.label !== undefined && curve.pointer.label.length > 0) {
-        const ptrLabel = createSvgElement("text");
-        setSvgAttributes(ptrLabel, {
-          x: curve.labelX,
-          y: curve.labelY,
-          fill: stroke,
-          "font-family": monoFont,
-          "font-size": 10,
-          "font-weight": 600,
-          "text-anchor": "middle",
-        });
-        ptrLabel.textContent = curve.pointer.label;
-        svg.append(ptrLabel);
+      this.curveRefs.push({ path, from: curve.source.slotId, to: curve.target.slotId });
+      if (curve.pointer.label) {
+        appendSvg(svg, "text", { x: curve.labelX, y: curve.labelY, fill: stroke, "font-family": monoFont, "font-size": 10, "font-weight": 600, "text-anchor": "middle" }, curve.pointer.label);
       }
     }
 

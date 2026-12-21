@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ContextPool, type LeaseHolder } from "../../src/core/runtime/contextPool";
+import { Diagnostics } from "../../src/core/runtime/diagnostics";
 
 function holder(id: string, onRevoke: () => void = () => undefined): LeaseHolder {
   return { id, onRevoke };
@@ -81,5 +82,27 @@ describe("ContextPool", () => {
     pool.dispose();
     expect(pool.liveCount).toBe(0);
     expect(pool.request(holder("B"), "user")).toBeNull();
+  });
+
+  it("S9.1a: tracks activeLeases peak, leaseHits, leaseRevocations, and zero underflows on repeated release/dispose", () => {
+    let time = 0;
+    const diag = new Diagnostics({ devMode: true });
+    const pool = new ContextPool("webgl", 2, () => time++, diag);
+    const leaseA = pool.request(holder("A"), "auto")!;
+    const leaseB = pool.request(holder("B"), "auto")!;
+    expect(pool.request(holder("A"), "auto")).toBe(leaseA);
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const leaseC = pool.request(holder("C"), "user")!;
+    expect(diag.peaksSnapshot().activeLeases).toBe(2);
+    expect(diag.snapshot().leaseHits).toBe(1);
+    expect(diag.snapshot().leaseRevocations).toBe(1);
+    pool.release(leaseA);
+    pool.release(leaseA);
+    pool.release(leaseB);
+    pool.release(leaseC);
+    pool.dispose();
+    expect(diag.snapshot().activeLeases).toBe(0);
+    expect(diag.getUnderflows()).toHaveLength(0);
+    warning.mockRestore();
   });
 });

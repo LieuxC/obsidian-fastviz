@@ -141,4 +141,190 @@ describe("implicit 3D isosurface (Kuhn marching tetrahedra) & config", () => {
       () => ({ implicit: "x^2 + y^2 + z^2 - 1", params: { z: [0, 1, 0.5] } }),
     )).toThrow(/冲突/);
   });
+
+  it("S4.1c: eliminates 6272 fake triangles on 1/(x-0.03)=0 while preserving scaled planes and rational roots", () => {
+    const unit = { min: -1, max: 1 };
+
+    // 1. Pole: 1/(x - 0.03) = 0 -> 0 triangles, status = unresolved
+    const pole = sampleImplicit(compileExpression("1/(x - 0.03)", ["x", "y", "z"]), unit, unit, unit, 0, 28, []);
+    expect(pole.indices?.length).toBe(0);
+    expect(pole.positions.length).toBe(0);
+    expect(pole.implicitMeta?.status).toBe("unresolved");
+    expect(pole.implicitMeta?.unresolvedEdges).toBeGreaterThan(0);
+
+    // 2. True plane x - 0.03 = 0 and 1e-16 / 1e16 scaled copies -> identical geometry, |x - 0.03| <= 1e-6
+    const base = sampleImplicit(compileExpression("x - 0.03", ["x", "y", "z"]), unit, unit, unit, 0, 28, []);
+    const tiny = sampleImplicit(compileExpression("1e-16*(x - 0.03)", ["x", "y", "z"]), unit, unit, unit, 0, 28, []);
+    const huge = sampleImplicit(compileExpression("1e16*(x - 0.03)", ["x", "y", "z"]), unit, unit, unit, 0, 28, []);
+
+    for (const mesh of [base, tiny, huge]) {
+      const triCount = (mesh.indices?.length ?? 0) / 3;
+      expect(triCount).toBeGreaterThan(1000);
+      expect(mesh.implicitMeta?.status).toBe("detected");
+      expect(mesh.implicitMeta?.unresolvedEdges).toBe(0);
+      const vCount = mesh.valid.length;
+      for (let v = 0; v < vCount; v += 1) {
+        expect(Math.abs(mesh.positions[v * 3]! - 0.03)).toBeLessThan(1e-6);
+        expect(mesh.normals![v * 3]!).toBeCloseTo(1, 3);
+      }
+    }
+    expect(tiny.indices?.length).toBe(base.indices?.length);
+    expect(huge.indices?.length).toBe(base.indices?.length);
+
+    // 3. Rational (x - 0.2)/(x - 0.03) = 0 -> keeps ONLY x = 0.2, excludes pole at 0.03
+    const rational = sampleImplicit(
+      compileExpression("(x - 0.2)/(x - 0.03)", ["x", "y", "z"]),
+      unit,
+      unit,
+      unit,
+      0,
+      28,
+      [],
+    );
+    expect((rational.indices?.length ?? 0) / 3).toBeGreaterThan(1000);
+    expect(rational.implicitMeta?.status).toBe("partial");
+    expect(rational.implicitMeta?.unresolvedEdges).toBeGreaterThan(0);
+    for (let v = 0; v < rational.valid.length; v += 1) {
+      expect(Math.abs(rational.positions[v * 3]! - 0.2)).toBeLessThan(1e-6);
+    }
+
+    // 4. Even-multiplicity (x - 0.03)^2 = 0 -> empty, not falsely asserted
+    const even = sampleImplicit(compileExpression("(x - 0.03)^2", ["x", "y", "z"]), unit, unit, unit, 0, 28, []);
+    expect(even.indices?.length).toBe(0);
+    expect(even.implicitMeta?.status).toBe("empty");
+  });
+
+  it("S4.1c: keeps sphere watertight with zero cracks and valid indices at resolutions 28 and 48", () => {
+    const unit = { min: -1, max: 1 };
+    const expr = compileExpression("x^2 + y^2 + z^2 - 0.5", ["x", "y", "z"]);
+
+    for (const res of [28, 48]) {
+      const mesh = sampleImplicit(expr, unit, unit, unit, 0, res, []);
+      const vCount = mesh.valid.length;
+      const indices = mesh.indices!;
+      expect(indices.length % 3).toBe(0);
+      expect(indices.length / 3).toBeGreaterThan(1000);
+      expect(mesh.implicitMeta?.status).toBe("detected");
+      expect(mesh.implicitMeta?.unresolvedEdges).toBe(0);
+
+      // Verify all indices are in bounds, non-degenerate, and form a closed watertight 2-manifold
+      const edgeCounts = new Map<number, number>();
+      const addEdge = (a: number, b: number): void => {
+        const lo = a < b ? a : b;
+        const hi = a < b ? b : a;
+        const key = lo * (vCount + 1) + hi;
+        edgeCounts.set(key, (edgeCounts.get(key) ?? 0) + 1);
+      };
+
+      for (let t = 0; t < indices.length; t += 3) {
+        const i0 = indices[t]!;
+        const i1 = indices[t + 1]!;
+        const i2 = indices[t + 2]!;
+        expect(i0).toBeLessThan(vCount);
+        expect(i1).toBeLessThan(vCount);
+        expect(i2).toBeLessThan(vCount);
+        expect(i0 !== i1 && i1 !== i2 && i0 !== i2).toBe(true);
+        addEdge(i0, i1);
+        addEdge(i1, i2);
+        addEdge(i2, i0);
+      }
+
+      let boundaryEdges = 0;
+      for (const count of edgeCounts.values()) {
+        if (count !== 2) boundaryEdges += 1;
+      }
+      expect(boundaryEdges).toBe(0);
+
+      for (let v = 0; v < vCount; v += 1) {
+        const o = v * 3;
+        const r = Math.hypot(mesh.positions[o]!, mesh.positions[o + 1]!, mesh.positions[o + 2]!);
+        expect(Math.abs(r - Math.SQRT1_2)).toBeLessThan(1e-5);
+      }
+    }
+  });
+
+  it("S4.2b: isolated 3D same-sign experiment extracts single-layer squared planes/spheres and rejects positive offset, poles, and zero field", () => {
+    const unit = { min: -1, max: 1 };
+    const expOpts = { experimentalSameSignRoots: true } as const;
+
+    // 1. Default stable path stays untouched (does not auto-enable experimental path)
+    const defaultSq = sampleImplicit(compileExpression("(x - 0.03)^2", ["x", "y", "z"]), unit, unit, unit, 0, 28, []);
+    expect(defaultSq.indices?.length).toBe(0);
+    expect(defaultSq.implicitMeta?.status).toBe("empty");
+
+    // 2. Squared plane (x - 0.03)^2 = 0 has EXACTLY one layer matching linear x - 0.03 = 0
+    const linearPlane = sampleImplicit(compileExpression("x - 0.03", ["x", "y", "z"]), unit, unit, unit, 0, 28, []);
+    const sqPlane = sampleImplicit(compileExpression("(x - 0.03)^2", ["x", "y", "z"]), unit, unit, unit, 0, 28, [], expOpts);
+    expect(sqPlane.indices?.length).toBe(linearPlane.indices?.length);
+    expect(sqPlane.valid.length).toBe(linearPlane.valid.length);
+    for (let v = 0; v < sqPlane.valid.length; v += 1) {
+      expect(Math.abs(sqPlane.positions[v * 3]! - 0.03)).toBeLessThan(1e-6);
+    }
+
+    // 3. Positive offset (x - 0.03)^2 + 1e-6 = 0 produces ZERO triangles
+    const offsetPlane = sampleImplicit(
+      compileExpression("(x - 0.03)^2 + 1e-6", ["x", "y", "z"]),
+      unit,
+      unit,
+      unit,
+      0,
+      28,
+      [],
+      expOpts,
+    );
+    expect(offsetPlane.indices?.length).toBe(0);
+
+    // 4. Oblique squared plane (x + 0.5*y - 0.3*z - 0.07)^2 = 0: single layer, accurate residual
+    const oblique = sampleImplicit(
+      compileExpression("(x + 0.5*y - 0.3*z - 0.07)^2", ["x", "y", "z"]),
+      unit,
+      unit,
+      unit,
+      0,
+      28,
+      [],
+      expOpts,
+    );
+    expect((oblique.indices?.length ?? 0) / 3).toBeGreaterThan(2000);
+    for (let v = 0; v < oblique.valid.length; v += 1) {
+      const o = v * 3;
+      const resid = Math.abs(oblique.positions[o]! + 0.5 * oblique.positions[o + 1]! - 0.3 * oblique.positions[o + 2]! - 0.07);
+      expect(resid).toBeLessThan(1e-5);
+    }
+
+    // 5. Squared sphere (x^2 + y^2 + z^2 - 0.501)^2 = 0: single shell, no duplicate sheets, valid indices
+    const sqSphere = sampleImplicit(
+      compileExpression("(x^2 + y^2 + z^2 - 0.501)^2", ["x", "y", "z"]),
+      unit,
+      unit,
+      unit,
+      0,
+      28,
+      [],
+      expOpts,
+    );
+    const triCount = (sqSphere.indices?.length ?? 0) / 3;
+    expect(triCount).toBeGreaterThan(4000);
+    expect(triCount).toBeLessThan(13000); // Single layer (NOT ~22k double sheet)
+    const vCount = sqSphere.valid.length;
+    for (let t = 0; t < (sqSphere.indices?.length ?? 0); t += 3) {
+      const i0 = sqSphere.indices![t]!;
+      const i1 = sqSphere.indices![t + 1]!;
+      const i2 = sqSphere.indices![t + 2]!;
+      expect(i0).toBeLessThan(vCount);
+      expect(i1).toBeLessThan(vCount);
+      expect(i2).toBeLessThan(vCount);
+      expect(i0 !== i1 && i1 !== i2 && i0 !== i2).toBe(true);
+    }
+    for (let v = 0; v < vCount; v += 1) {
+      const o = v * 3;
+      const r = Math.hypot(sqSphere.positions[o]!, sqSphere.positions[o + 1]!, sqSphere.positions[o + 2]!);
+      expect(Math.abs(r - Math.sqrt(0.501))).toBeLessThan(1e-4);
+    }
+
+    // 6. Near-pole 1/(x - 0.03)^2 = 0, opposite-sign pole 1/(x - 0.03) = 0, and constant zero 0 = 0 -> 0 triangles
+    expect(sampleImplicit(compileExpression("1/(x - 0.03)^2", ["x", "y", "z"]), unit, unit, unit, 0, 28, [], expOpts).indices?.length).toBe(0);
+    expect(sampleImplicit(compileExpression("1/(x - 0.03)", ["x", "y", "z"]), unit, unit, unit, 0, 28, [], expOpts).indices?.length).toBe(0);
+    expect(sampleImplicit(compileExpression("0", ["x", "y", "z"]), unit, unit, unit, 0, 28, [], expOpts).indices?.length).toBe(0);
+  });
 });

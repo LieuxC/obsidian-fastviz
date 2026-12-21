@@ -7,7 +7,10 @@ import { hashString } from "../src/core/hash";
 import { ResourceBag } from "../src/core/runtime/resourceBag";
 import type { Services } from "../src/main";
 import { renderErrorCard, toFastVizError } from "../src/render/ui/errorCard";
+import { isPrintContext, registerPrintLifecycle } from "../src/render/ui/printContext";
 import {
+  canTemplateSaveSource,
+  getTemplateCapabilities,
   getTemplateFactory,
   loadTemplateFromContext,
   parseTemplateSource,
@@ -15,8 +18,9 @@ import {
   type TemplateInstance,
   type TemplateIO,
   type TemplateSaveOptions,
+  type TemplateServices,
 } from "../src/templates";
-import { copyStaticPngWithFallback, exportStaticPngToVault } from "./exportService";
+import { buildAnnotatedExportConfig, copyStaticPngWithFallback, exportStaticPngToVault } from "./exportService";
 import { saveViewToBlock, saveViewWithPreview } from "./saveView";
 import { readVaultTextFile, watchVaultFileModify } from "./vaultFiles";
 
@@ -43,6 +47,15 @@ export class TemplateChild extends MarkdownRenderChild {
   private sourceHash = "";
   private cacheKey = "";
   private instance: TemplateInstance | null = null;
+  private loadPromise: Promise<void> | null = null;
+  private printMode = false;
+  private readonly unloadWaiters = new Set<() => void>();
+  private savedPrintState: {
+    scrollLeft: number;
+    scrollTop: number;
+    snapshot: unknown;
+    activeEl: HTMLElement | null;
+  } | null = null;
 
   constructor(containerEl: HTMLElement, private readonly options: TemplateChildOptions) {
     super(containerEl);
@@ -52,13 +65,66 @@ export class TemplateChild extends MarkdownRenderChild {
   override onload(): void {
     this.options.services.diagnostics.inc("instances");
     this.counted = true;
-    void this.loadInitial();
+    this.printMode = isPrintContext(this.containerEl);
+    const win = this.containerEl.ownerDocument?.defaultView ?? null;
+    if (!this.printMode && win !== null) {
+      this.resources.add(registerPrintLifecycle(win, {
+        onBeforePrint: () => this.capturePrePrintState(),
+        onAfterPrint: () => this.restorePrePrintState(),
+      }));
+    }
+    this.loadPromise = this.loadInitial();
+  }
+
+  async waitForPrintReady(timeoutMs = 3000): Promise<"ready" | "error" | "timeout" | "unloaded"> {
+    if (this.disposed) return "unloaded";
+    const pending = this.loadPromise;
+    if (pending === null) return this.failed ? "error" : "ready";
+    let timerId: number | null = null;
+    let onUnload: (() => void) | null = null;
+    try {
+      const outcome = await new Promise<"settled" | "timeout" | "unloaded">((resolve) => {
+        let done = false;
+        const finish = (status: "settled" | "timeout" | "unloaded"): void => {
+          if (done) return;
+          done = true;
+          resolve(status);
+        };
+        onUnload = () => finish("unloaded");
+        this.unloadWaiters.add(onUnload);
+        void pending.then(() => finish("settled"), () => finish("settled"));
+        if (timeoutMs >= 0 && Number.isFinite(timeoutMs)) {
+          timerId = this.resources.timeout(() => {
+            timerId = null;
+            finish("timeout");
+          }, timeoutMs);
+        }
+      });
+      if (this.disposed || outcome === "unloaded") return "unloaded";
+      if (outcome === "timeout") {
+        // Invalidate in-flight slow load so it cannot overwrite the print placeholder later.
+        this.revision += 1;
+        this.renderPrintTimeoutPlaceholder();
+        return "timeout";
+      }
+      return this.failed ? "error" : "ready";
+    } finally {
+      if (timerId !== null) {
+        this.resources.clearTimeout(timerId);
+      }
+      if (onUnload !== null) {
+        this.unloadWaiters.delete(onUnload);
+      }
+    }
   }
 
   override onunload(): void {
+    if (this.disposed) return;
     this.disposed = true;
     this.revision += 1;
-    if (!this.failed && this.cacheKey.length > 0 && this.instance?.snapshot !== undefined) {
+    for (const waiter of [...this.unloadWaiters]) waiter();
+    this.unloadWaiters.clear();
+    if (!this.failed && !this.printMode && this.cacheKey.length > 0 && this.instance?.snapshot !== undefined) {
       try {
         const snapshot = this.instance.snapshot();
         if (snapshot !== undefined) {
@@ -110,12 +176,25 @@ export class TemplateChild extends MarkdownRenderChild {
     const parsed = this.parsed;
     if (parsed === null || this.disposed) return;
     const token = ++this.revision;
+    const narrowServices: TemplateServices = {
+      isMobile: this.options.services.isMobile,
+      settings: () => ({ defaultPlotStyle: this.options.services.settings().defaultPlotStyle }),
+      onSettingsChange: this.options.services.onSettingsChange !== undefined
+        ? (listener) => this.options.services.onSettingsChange!(listener)
+        : undefined,
+      scheduler: this.options.services.scheduler,
+      visibility: this.options.services.visibility,
+      diagnostics: this.options.services.diagnostics,
+      theme: this.options.services.theme,
+    };
+    const caps = getTemplateCapabilities(parsed.templateId);
+    const canSave = canTemplateSaveSource(parsed.templateId) && this.options.getSectionInfo !== undefined;
     const io: TemplateIO = {
       readText: (path, maxBytes) => this.readText(path, maxBytes),
-      services: this.options.services,
-      onCopyPng: (layer) => this.copyPng(layer),
-      onExportPng: (layer, suffix) => this.exportPng(layer, suffix),
-      onSaveSource: this.options.getSectionInfo !== undefined && parsed.templateId === "venn"
+      services: narrowServices,
+      onCopyPng: caps?.copyPng === true ? (layer) => this.copyPng(layer) : undefined,
+      onExportPng: caps?.exportPng === true ? (layer, suffix, opts) => this.exportPng(layer, suffix, opts) : undefined,
+      onSaveSource: canSave
         ? (newBody, options) => this.saveSource(newBody, options)
         : undefined,
     };
@@ -185,20 +264,22 @@ export class TemplateChild extends MarkdownRenderChild {
     });
   }
 
-  private async exportPng(layer: HTMLDivElement, suffix?: string): Promise<void> {
+  private async exportPng(layer: HTMLDivElement, suffix?: string, opts?: { annotated?: boolean }): Promise<void> {
+    const theme = this.options.services.theme.current;
     await exportStaticPngToVault({
       app: this.options.app,
       sourcePath: this.options.sourcePath,
       sourceHash: this.sourceHash,
       layer,
-      backgroundColor: this.options.services.theme.current.backgroundColor,
+      backgroundColor: theme.backgroundColor,
       suffix: suffix ?? this.parsed?.templateId ?? "template",
+      annotated: opts?.annotated === true ? buildAnnotatedExportConfig(this.containerEl, theme) : undefined,
       logLabel: "template PNG",
     });
   }
 
   private async saveSource(newBody: string, options?: TemplateSaveOptions): Promise<boolean> {
-    if (this.options.getSectionInfo === undefined || this.parsed?.templateId !== "venn") return false;
+    if (this.options.getSectionInfo === undefined || !canTemplateSaveSource(this.parsed?.templateId)) return false;
     const mode = options?.mode ?? "in-place";
 
     if (mode === "needs-manual") {
@@ -231,6 +312,45 @@ export class TemplateChild extends MarkdownRenderChild {
         }
         : undefined,
     );
+  }
+
+  private capturePrePrintState(): void {
+    if (this.disposed || this.savedPrintState !== null) return;
+    const doc = this.containerEl.ownerDocument;
+    const active = doc?.activeElement;
+    this.savedPrintState = {
+      scrollLeft: this.containerEl.scrollLeft ?? 0,
+      scrollTop: this.containerEl.scrollTop ?? 0,
+      snapshot: this.instance?.snapshot?.(),
+      activeEl: active !== null && typeof (active as HTMLElement).focus === "function"
+        && typeof this.containerEl.contains === "function" && this.containerEl.contains(active)
+        ? (active as HTMLElement)
+        : null,
+    };
+  }
+
+  private restorePrePrintState(): void {
+    const saved = this.savedPrintState;
+    this.savedPrintState = null;
+    if (saved === null || this.disposed) return;
+    if (saved.snapshot !== undefined) {
+      this.instance?.restore?.(saved.snapshot);
+    }
+    this.containerEl.scrollLeft = saved.scrollLeft;
+    this.containerEl.scrollTop = saved.scrollTop;
+    if (saved.activeEl !== null && typeof saved.activeEl.focus === "function") {
+      try { saved.activeEl.focus(); } catch { /* Ignore focus errors after print cancel. */ }
+    }
+  }
+
+  private renderPrintTimeoutPlaceholder(): void {
+    if (this.disposed) return;
+    this.containerEl.replaceChildren();
+    this.containerEl.createDiv({
+      cls: "fastviz fastviz-print-timeout-placeholder",
+      text: "异步可视化数据加载超时，已保留打印占位说明（不影响文档其余内容）。",
+      attr: { role: "status" },
+    });
   }
 
   private showError(error: unknown): void {

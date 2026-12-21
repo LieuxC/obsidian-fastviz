@@ -1,5 +1,5 @@
 import { FastVizError } from "../../core/errors";
-import { getUiStrings } from "../../core/i18n";
+import { formatErrorMessage, getUiStrings } from "../../core/i18n";
 
 function categoryFor(code: string): string {
   const categories = getUiStrings().errorCard.categories;
@@ -16,16 +16,27 @@ export function toFastVizError(error: unknown): FastVizError {
   return new FastVizError("INTERNAL", message);
 }
 
-export function renderErrorCard(parent: HTMLElement, error: FastVizError, source: string): HTMLDivElement {
-  const strings = getUiStrings().errorCard;
+export function renderErrorCard(
+  parent: HTMLElement,
+  error: FastVizError,
+  source: string,
+  locale?: string,
+): HTMLDivElement {
+  const strings = getUiStrings(locale).errorCard;
   parent.replaceChildren();
   const card = parent.createDiv({
     cls: "fastviz-error",
     attr: { role: "alert" },
   });
 
-  card.createEl("strong", { text: `${strings.prefix}${categoryFor(error.code)}` });
-  card.createDiv({ cls: "fastviz-error-message", text: error.message });
+  const header = card.createDiv({ cls: "fastviz-error-header" });
+  header.createSpan({
+    cls: "fastviz-error-badge",
+    text: "!",
+    attr: { "aria-hidden": "true" },
+  });
+  header.createEl("strong", { text: `${strings.prefix}${categoryFor(error.code)}` });
+  card.createDiv({ cls: "fastviz-error-message", text: formatErrorMessage(error, locale) });
 
   const line = error.detail?.line;
   const column = error.detail?.column;

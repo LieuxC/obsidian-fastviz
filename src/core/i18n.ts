@@ -1,4 +1,4 @@
-import type { Plot3DFinish, PlotStyle } from "./types";
+import type { Plot3DFinish, PlotStyle, ReferenceIntegralStatus, RiemannMethod } from "./types";
 
 export type Locale = "zh" | "en";
 
@@ -23,6 +23,7 @@ export interface UiStrings {
     readonly contoursAria: string;
     readonly floorProjection: string;
     readonly floorProjectionAria: string;
+    readonly floorUnavailable: Readonly<Record<"no-surface" | "all-hidden" | "mesh-only" | "flat-surface" | "secondary-solid-only", string>>;
     readonly wireframe: string;
     readonly wireframeAria: string;
     readonly aspect1to1: string;
@@ -33,8 +34,15 @@ export interface UiStrings {
     copyAria(chartLabel: string): string;
     readonly exportPng: string;
     exportPngAria(chartLabel: string): string;
+    readonly exportAnnotatedPng: string;
+    exportAnnotatedPngAria(chartLabel: string): string;
     readonly save: string;
     readonly saveAria: string;
+    readonly more: string;
+    moreAria(chartLabel: string): string;
+    moreMenuAria(chartLabel: string): string;
+    readonly help: string;
+    helpAria(chartLabel: string): string;
   };
   readonly styles: Readonly<Record<PlotStyle, string>>;
   readonly styleShortLabels: Readonly<Record<PlotStyle, string>>;
@@ -77,6 +85,7 @@ export interface UiStrings {
   };
   readonly notices: {
     pngExported(path: string): string;
+    pngExportDowngraded(path: string, scale: string): string;
     pngExportFailed(message: string): string;
     readonly pngCopied: string;
     pngCopyFallbackSaved(path: string): string;
@@ -115,6 +124,28 @@ export interface UiStrings {
       path: string,
     ): string;
   };
+  readonly pipeline: {
+    readonly timelineTitle: string;
+    readonly depLinesOn: string;
+    readonly depLinesOff: string;
+    readonly timelineAria: string;
+    readonly timeSliderAria: string;
+    readonly allDevices: string;
+    readonly noDependencies: string;
+    readonly detailIdle: string;
+    readonly conflictTag: string;
+  };
+  readonly sandbox: {
+    readonly reload: string;
+    reloadAria(title: string): string;
+    readonly retry: string;
+    readonly loading: string;
+    readonly placeholderHint: string;
+    readonly resumePill: string;
+    readonly offlineBadge: string;
+    readonly networkBadge: string;
+    readonly recoveryHint: string;
+  };
   readonly savePreview: {
     readonly title: string;
     readonly subtitleL1: string;
@@ -131,6 +162,45 @@ export interface UiStrings {
     readonly copyFailedNotice: string;
     readonly noPreviewNotice: string;
     readonly semanticInvalidNotice: string;
+  };
+  readonly riemann: {
+    readonly sumLabel: string;
+    readonly referenceLabel: string;
+    readonly diffLabel: string;
+    readonly cellsLabel: string;
+    readonly methods: Readonly<Record<RiemannMethod, string>>;
+    sumInvalidDomain: string;
+    sumInvalidCells(valid: number, total: number): string;
+    referenceUnavailable(status: Exclude<ReferenceIntegralStatus, "estimated">): string;
+    cellsSummary(method: RiemannMethod, valid: number, total: number, domainText: string | null): string;
+  };
+  readonly venn: {
+    eulerExactSubtitle(setCount: number): string;
+    eulerApproxSubtitle(setCount: number): string;
+    eulerSchematicSubtitle(setCount: number): string;
+    eulerEmptySubtitle(setCount: number): string;
+    vennSubtitle(setCount: number, regionCount: number): string;
+    approxNotice(maxErrPct: string): string;
+    readonly schematicNotice: string;
+    readonly switchToSchematic: string;
+    readonly switchToEuler: string;
+    readonly regionTableHeading: string;
+    readonly colRegion: string;
+    readonly colCount: string;
+    readonly colShare: string;
+    readonly notDrawnBadge: string;
+  };
+  readonly implicitSampling: {
+    readonly label2d: string;
+    readonly label3d: string;
+    partial2d(unresolvedEdges: number): string;
+    partial3d(unresolvedEdges: number): string;
+    readonly budgetExhausted2d: string;
+    readonly budgetExhausted3d: string;
+    readonly unresolved2d: string;
+    readonly unresolved3d: string;
+    readonly empty2d: string;
+    readonly empty3d: string;
   };
 }
 
@@ -155,6 +225,13 @@ const ZH_STRINGS: UiStrings = {
     contoursAria: "切换曲面等高线显示",
     floorProjection: "底面投影",
     floorProjectionAria: "切换底部等高线投影显示",
+    floorUnavailable: {
+      "no-surface": "当前无曲面可投影到底面",
+      "all-hidden": "所有曲面已隐藏，恢复曲面后可开启底面投影",
+      "mesh-only": "隐式三角网格暂不支持底面等高线投影",
+      "flat-surface": "当前曲面高度近似常量，无可投影等高线",
+      "secondary-solid-only": "仅剩次要纯色面，无高度色带面可投影",
+    },
     wireframe: "参数网格",
     wireframeAria: "切换曲面参数网格线显示",
     aspect1to1: "1:1",
@@ -165,8 +242,15 @@ const ZH_STRINGS: UiStrings = {
     copyAria: (chartLabel) => `复制${chartLabel} PNG 到剪贴板`,
     exportPng: "导出",
     exportPngAria: (chartLabel) => `导出${chartLabel}为 PNG`,
+    exportAnnotatedPng: "带说明导出",
+    exportAnnotatedPngAria: (chartLabel) => `导出含标题与图例说明的${chartLabel} PNG`,
     save: "保存",
     saveAria: "将当前视图和参数写回代码块",
+    more: "更多",
+    moreAria: (chartLabel) => `${chartLabel}更多操作`,
+    moreMenuAria: (chartLabel) => `${chartLabel}更多操作菜单`,
+    help: "帮助",
+    helpAria: (chartLabel) => `显示${chartLabel}操作提示`,
   },
   styles: {
     fresh: "清新薄荷",
@@ -242,6 +326,7 @@ const ZH_STRINGS: UiStrings = {
   },
   notices: {
     pngExported: (path) => `PNG 已导出：${path}`,
+    pngExportDowngraded: (path, scale) => `PNG 已导出（超出像素预算，已自动降采样至 ${scale}×）：${path}`,
     pngExportFailed: (message) => `PNG 导出失败：${message}`,
     pngCopied: "已复制 PNG 到剪贴板",
     pngCopyFallbackSaved: (path) => `当前环境不支持图片剪贴板，已自动保存 PNG 至：${path}`,
@@ -273,6 +358,28 @@ const ZH_STRINGS: UiStrings = {
     timingIssue: (eventId, depId, predEnd, succStart, overlap, unit, path) =>
       `${eventId} 于 ${succStart} ${unit} 启动，早于前置 ${depId} 结束 ${predEnd} ${unit}（冲突 ${overlap} ${unit}，${path}）`,
   },
+  pipeline: {
+    timelineTitle: "调度时间轴",
+    depLinesOn: "依赖线：开",
+    depLinesOff: "依赖线：关",
+    timelineAria: "流水线事件时间轴；点击事件可跳转，点击后可滚轮缩放，双击重置",
+    timeSliderAria: "流水线当前时间",
+    allDevices: "全部设备",
+    noDependencies: "无依赖",
+    detailIdle: "点击时间轴事件或拓扑设备查看起止、设备与依赖详情",
+    conflictTag: "冲突",
+  },
+  sandbox: {
+    reload: "重新加载",
+    reloadAria: (title) => `重新加载 ${title}`,
+    retry: "重试加载",
+    loading: "正在加载隔离沙箱…",
+    placeholderHint: "交互式 HTML 演示（点击加载）",
+    resumePill: "▶ 点击继续交互",
+    offlineBadge: "离线隔离",
+    networkBadge: "允许联网",
+    recoveryHint: "确认相对路径与文件有效后点击「重试加载」，或保存目标文件自动热更新。",
+  },
   savePreview: {
     title: "确认代码块转换与保存",
     subtitleL1: "原代码块使用简写语法，写回视图需要转换为标准 YAML 格式。",
@@ -289,6 +396,57 @@ const ZH_STRINGS: UiStrings = {
     copyFailedNotice: "自动复制失败，请在下方文本框中手动选择并复制",
     noPreviewNotice: "当前环境无法打开转换预览弹窗，未自动写回。",
     semanticInvalidNotice: "候选配置未通过语义复验，无法确认写回。",
+  },
+  riemann: {
+    sumLabel: "S_n",
+    referenceLabel: "∫f(x)dx",
+    diffLabel: "|误差|",
+    cellsLabel: "分块",
+    methods: {
+      left: "左端",
+      right: "右端",
+      midpoint: "中点",
+      trapezoid: "梯形",
+    },
+    sumInvalidDomain: "区间无效",
+    sumInvalidCells: (valid, total) => `不可用（${valid}/${total} 格有效）`,
+    referenceUnavailable: (status) => {
+      if (status === "suspected-discontinuity") return "未收敛（疑似不连续或奇点）";
+      if (status === "budget-exhausted") return "未收敛（达到求值预算上限）";
+      return "区间无效";
+    },
+    cellsSummary: (method, valid, total, domainText) => {
+      const m = ZH_STRINGS.riemann.methods[method];
+      return domainText !== null ? `${m} · ${valid}/${total} 格 · ${domainText}` : `${m} · ${valid}/${total} 格`;
+    },
+  },
+  venn: {
+    eulerExactSubtitle: (n) => `欧拉图 · ${n} 集合面积比例`,
+    eulerApproxSubtitle: (n) => `欧拉图 · ${n} 集合（面积近似，数值以标签为准）`,
+    eulerSchematicSubtitle: (n) => `示意图 · ${n} 集合（非面积比例，数值以标签为准）`,
+    eulerEmptySubtitle: (n) => `欧拉图 · ${n} 集合（并集为空）`,
+    vennSubtitle: (n, regionCount) => `维恩图 · ${n} 集合 ${regionCount} 分区`,
+    approxNotice: (pct) => `面积近似，数值以标签为准（最大分区占比偏差约 ${pct}%）`,
+    schematicNotice: "当前为示意布局（非面积比例），全部互斥分区均可点击定位",
+    switchToSchematic: "切换示意布局",
+    switchToEuler: "返回欧拉布局",
+    regionTableHeading: "互斥分区计数表",
+    colRegion: "互斥分区",
+    colCount: "计数",
+    colShare: "占并集",
+    notDrawnBadge: "图中无面积",
+  },
+  implicitSampling: {
+    label2d: "隐式采样",
+    label3d: "隐式曲面",
+    partial2d: (n) => `部分区域未确认（跳过 ${n} 条可疑边），可调整范围或分辨率`,
+    partial3d: (n) => `部分区域未确认（跳过 ${n} 条可疑边），可调整范围或分辨率`,
+    budgetExhausted2d: "已达求值预算上限，结果可能不完整，可缩小范围或调整分辨率",
+    budgetExhausted3d: "已达求值预算上限，结果可能不完整，可缩小范围或调整分辨率",
+    unresolved2d: "当前采样未确认有效等值线（存在极点或间断），可调整范围或分辨率",
+    unresolved3d: "当前采样未确认有效等值面（存在极点或间断），可调整范围或分辨率",
+    empty2d: "当前采样未检测到等值线（受有限采样边界限制），可调整范围或分辨率",
+    empty3d: "当前采样未检测到等值面（受有限采样边界限制），可调整范围或分辨率",
   },
 };
 
@@ -313,6 +471,13 @@ const EN_STRINGS: UiStrings = {
     contoursAria: "Toggle surface contours",
     floorProjection: "Floor projection",
     floorProjectionAria: "Toggle floor contour projection",
+    floorUnavailable: {
+      "no-surface": "No surface available for floor projection",
+      "all-hidden": "All surfaces hidden; show a surface to enable floor projection",
+      "mesh-only": "Implicit mesh surfaces do not support floor contour projection",
+      "flat-surface": "Surface height is nearly constant; no contours to project",
+      "secondary-solid-only": "Only secondary solid surfaces visible; no projectable surface",
+    },
     wireframe: "Wireframe",
     wireframeAria: "Toggle wireframe grid",
     aspect1to1: "1:1",
@@ -323,8 +488,15 @@ const EN_STRINGS: UiStrings = {
     copyAria: (chartLabel) => `Copy ${chartLabel} PNG to clipboard`,
     exportPng: "Export",
     exportPngAria: (chartLabel) => `Export ${chartLabel} as PNG`,
+    exportAnnotatedPng: "Export with notes",
+    exportAnnotatedPngAria: (chartLabel) => `Export ${chartLabel} PNG with title, legend, and notes`,
     save: "Save",
     saveAria: "Save current view and parameters to code block",
+    more: "More",
+    moreAria: (chartLabel) => `More ${chartLabel} actions`,
+    moreMenuAria: (chartLabel) => `More ${chartLabel} actions menu`,
+    help: "Help",
+    helpAria: (chartLabel) => `Show ${chartLabel} interaction help`,
   },
   styles: {
     fresh: "Fresh Mint",
@@ -400,6 +572,7 @@ const EN_STRINGS: UiStrings = {
   },
   notices: {
     pngExported: (path) => `PNG exported: ${path}`,
+    pngExportDowngraded: (path, scale) => `PNG exported (pixel budget exceeded, scaled to ${scale}x): ${path}`,
     pngExportFailed: (message) => `PNG export failed: ${message}`,
     pngCopied: "PNG copied to clipboard",
     pngCopyFallbackSaved: (path) => `Image clipboard unavailable; saved PNG to: ${path}`,
@@ -431,6 +604,28 @@ const EN_STRINGS: UiStrings = {
     timingIssue: (eventId, depId, predEnd, succStart, overlap, unit, path) =>
       `${eventId} starts at ${succStart} ${unit} before ${depId} ends at ${predEnd} ${unit} (early by ${overlap} ${unit}, ${path})`,
   },
+  pipeline: {
+    timelineTitle: "Schedule Timeline",
+    depLinesOn: "Dependencies: On",
+    depLinesOff: "Dependencies: Off",
+    timelineAria: "Pipeline event timeline; click an event to inspect, click then scroll to zoom, double-click to reset",
+    timeSliderAria: "Pipeline current time",
+    allDevices: "All devices",
+    noDependencies: "None",
+    detailIdle: "Click a timeline event or topology device to inspect timing, devices, and dependencies",
+    conflictTag: "Conflict",
+  },
+  sandbox: {
+    reload: "Reload",
+    reloadAria: (title) => `Reload ${title}`,
+    retry: "Retry",
+    loading: "Loading isolated sandbox…",
+    placeholderHint: "Interactive HTML demo (click to load)",
+    resumePill: "▶ Click to resume",
+    offlineBadge: "Offline isolated",
+    networkBadge: "Network allowed",
+    recoveryHint: "Verify the relative path and file contents, then click Retry or save the file to hot-reload.",
+  },
   savePreview: {
     title: "Confirm code block conversion & save",
     subtitleL1: "This block uses shorthand syntax; saving converts it to YAML.",
@@ -448,6 +643,57 @@ const EN_STRINGS: UiStrings = {
     noPreviewNotice: "Conversion preview unavailable; block was not saved automatically.",
     semanticInvalidNotice: "Candidate failed semantic validation and cannot be confirmed.",
   },
+  riemann: {
+    sumLabel: "S_n",
+    referenceLabel: "∫f(x)dx",
+    diffLabel: "|error|",
+    cellsLabel: "Cells",
+    methods: {
+      left: "Left",
+      right: "Right",
+      midpoint: "Midpoint",
+      trapezoid: "Trapezoid",
+    },
+    sumInvalidDomain: "Invalid domain",
+    sumInvalidCells: (valid, total) => `Unavailable (${valid}/${total} valid)`,
+    referenceUnavailable: (status) => {
+      if (status === "suspected-discontinuity") return "Not converged (suspected discontinuity)";
+      if (status === "budget-exhausted") return "Not converged (evaluation budget reached)";
+      return "Invalid domain";
+    },
+    cellsSummary: (method, valid, total, domainText) => {
+      const m = EN_STRINGS.riemann.methods[method];
+      return domainText !== null ? `${m} · ${valid}/${total} · ${domainText}` : `${m} · ${valid}/${total}`;
+    },
+  },
+  venn: {
+    eulerExactSubtitle: (n) => `Euler (${n} sets · area-proportional)`,
+    eulerApproxSubtitle: (n) => `Euler (${n} sets · area approximate, use labeled counts)`,
+    eulerSchematicSubtitle: (n) => `Schematic (${n} sets · non-proportional, use labeled counts)`,
+    eulerEmptySubtitle: (n) => `Euler (${n} sets · empty union)`,
+    vennSubtitle: (n, regionCount) => `Venn (${n} sets · ${regionCount} regions)`,
+    approxNotice: (pct) => `Area approximate; use labeled counts (max region share diff ~${pct}%)`,
+    schematicNotice: "Schematic layout (non-proportional): every disjoint region is clickable",
+    switchToSchematic: "Schematic view",
+    switchToEuler: "Euler view",
+    regionTableHeading: "Disjoint region counts",
+    colRegion: "Region",
+    colCount: "Count",
+    colShare: "Union share",
+    notDrawnBadge: "Not drawn",
+  },
+  implicitSampling: {
+    label2d: "Implicit",
+    label3d: "Implicit surface",
+    partial2d: (n) => `Partial contour (${n} unresolved edges skipped); try adjusting range or resolution`,
+    partial3d: (n) => `Partial isosurface (${n} unresolved edges skipped); try adjusting range or resolution`,
+    budgetExhausted2d: "Sampling budget reached; contour may be incomplete — adjust range or resolution",
+    budgetExhausted3d: "Sampling budget reached; isosurface may be incomplete — adjust range or resolution",
+    unresolved2d: "No confirmed contour in current sample (pole or discontinuity); try adjusting range or resolution",
+    unresolved3d: "No confirmed isosurface in current sample (pole or discontinuity); try adjusting range or resolution",
+    empty2d: "No contour detected in current sample (finite-grid limit); try adjusting range or resolution",
+    empty3d: "No isosurface detected in current sample (finite-grid limit); try adjusting range or resolution",
+  },
 };
 
 let activeLocale: Locale = "zh";
@@ -460,7 +706,67 @@ export function setActiveLocale(locale: Locale): void {
   activeLocale = locale;
 }
 
-export function getUiStrings(locale?: Locale): UiStrings {
-  const resolved = locale ?? activeLocale;
+export function resolveLocale(locale?: string): Locale {
+  if (locale === "en" || locale === "zh") return locale;
+  if (typeof locale === "string") {
+    const lower = locale.trim().toLowerCase();
+    if (lower.startsWith("en")) return "en";
+    if (lower.startsWith("zh")) return "zh";
+  }
+  return activeLocale;
+}
+
+export function getUiStrings(locale?: string): UiStrings {
+  const resolved = resolveLocale(locale);
   return resolved === "en" ? EN_STRINGS : ZH_STRINGS;
+}
+
+const STRUCTURED_ERROR_TEMPLATES: Readonly<Record<Locale, Readonly<Record<string, string>>>> = {
+  zh: {
+    "config.unknownKey": "配置包含未知键 “{key}”。",
+    "config.rangeInvalid": "{field} 必须是有限且递增的范围。",
+    "expr.unknownSymbol": "表达式包含未定义符号 “{symbol}”。",
+    "pipeline.cycle": "检测到依赖闭环：{cycle}（字段：{paths}）。",
+    "pipeline.timingViolation": "事件 “{eventId}” 开始时间 {start} {unit} 早于前置 “{dependencyId}” 结束时间 {predEnd} {unit}（提前 {overlap} {unit}，字段：{path}）。",
+  },
+  en: {
+    "config.unknownKey": "Configuration contains unknown key \"{key}\".",
+    "config.rangeInvalid": "{field} must be a finite strictly increasing range.",
+    "expr.unknownSymbol": "Expression references unknown symbol \"{symbol}\".",
+    "pipeline.cycle": "Dependency cycle detected: {cycle} (fields: {paths}).",
+    "pipeline.timingViolation": "Event \"{eventId}\" starts at {start} {unit}, before predecessor \"{dependencyId}\" ends at {predEnd} {unit} (overlap {overlap} {unit}, field: {path}).",
+  },
+};
+
+function interpolateTemplate(template: string, params: Readonly<Record<string, string | number>> | undefined): string {
+  if (params === undefined) return template;
+  return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) => (
+    Object.hasOwn(params, key) ? String(params[key]) : match
+  ));
+}
+
+/**
+ * Formats a FastVizError using structured messageKey/params when available,
+ * falling back to English/Chinese templates and finally the legacy message string.
+ */
+export function formatErrorMessage(
+  error: {
+    readonly message: string;
+    readonly detail?: {
+      readonly messageKey?: string;
+      readonly params?: Readonly<Record<string, string | number>>;
+    };
+  },
+  locale?: string,
+): string {
+  const key = error.detail?.messageKey;
+  if (key !== undefined) {
+    const resolved = resolveLocale(locale);
+    const table = STRUCTURED_ERROR_TEMPLATES[resolved];
+    const template = table[key] ?? STRUCTURED_ERROR_TEMPLATES.en[key] ?? STRUCTURED_ERROR_TEMPLATES.zh[key];
+    if (template !== undefined) {
+      return interpolateTemplate(template, error.detail?.params);
+    }
+  }
+  return error.message;
 }

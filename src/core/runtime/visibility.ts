@@ -27,18 +27,35 @@ type ObserverFactory = (win: Window, cb: IntersectionObserverCallback) => Inters
 type WindowWithIntersectionObserver = Window & { IntersectionObserver: typeof IntersectionObserver };
 
 export class VisibilityManager {
-  private readonly observers = new Map<Window, WindowObserver>();
-  private readonly elements = new Map<HTMLElement, ElementState>();
-  private isDisposed = false;
+  private readonly _a = new Map<Window, WindowObserver>();
+  private readonly _b = new Map<HTMLElement, ElementState>();
+  private readonly _c: ObserverFactory;
+  private readonly _d: boolean;
+  private _e = false;
 
   constructor(
-    private readonly makeObserver: ObserverFactory = (win, callback) =>
-      new (win as WindowWithIntersectionObserver).IntersectionObserver(callback, OBSERVER_OPTIONS),
+    makeObserver?: ObserverFactory,
     private readonly diag?: Diagnostics,
-  ) {}
+  ) {
+    this._d = makeObserver !== undefined;
+    this._c = makeObserver ?? ((win, callback) =>
+      new (win as WindowWithIntersectionObserver).IntersectionObserver(callback, OBSERVER_OPTIONS));
+  }
+
+  canObserve(el: HTMLElement): boolean {
+    if (this._e) return false;
+    const win = el.ownerDocument?.defaultView ?? null;
+    if (win === null) return false;
+    if (this._d) return true;
+    return typeof (win as Partial<WindowWithIntersectionObserver>).IntersectionObserver === "function";
+  }
+
+  isVisible(el: HTMLElement): boolean | undefined {
+    return this._b.get(el)?.visible;
+  }
 
   observe(el: HTMLElement, cb: (visible: boolean) => void): () => void {
-    if (this.isDisposed) {
+    if (this._e) {
       console.warn("[FastViz] VisibilityManager is disposed; observation was ignored.");
       return () => undefined;
     }
@@ -49,40 +66,40 @@ export class VisibilityManager {
       return () => undefined;
     }
 
-    let state = this.elements.get(el);
+    let state = this._b.get(el);
     if (state === undefined) {
-      const windowObserver = this.getObserver(win);
+      const windowObserver = this._f(win);
       state = {
         observer: windowObserver.observer,
         window: win,
         visible: undefined,
         subscriptions: new Set(),
       };
-      this.elements.set(el, state);
+      this._b.set(el, state);
       windowObserver.elements.add(el);
       try {
         windowObserver.observer.observe(el);
       } catch (error) {
-        this.elements.delete(el);
+        this._b.delete(el);
         windowObserver.elements.delete(el);
-        this.disposeObserverIfUnused(win, windowObserver);
+        this._i(win, windowObserver);
         throw error;
       }
     }
 
     const subscription: Subscription = { callback: cb, active: true };
     state.subscriptions.add(subscription);
-    if (state.visible !== undefined) this.notify(subscription, state.visible);
-    return () => this.unsubscribe(el, subscription);
+    if (state.visible !== undefined) this._j(subscription, state.visible);
+    return () => this._h(el, subscription);
   }
 
   dispose(): void {
-    if (this.isDisposed) return;
-    this.isDisposed = true;
-    for (const state of this.elements.values()) {
+    if (this._e) return;
+    this._e = true;
+    for (const state of this._b.values()) {
       for (const subscription of state.subscriptions) subscription.active = false;
     }
-    for (const { observer } of this.observers.values()) {
+    for (const { observer } of this._a.values()) {
       try {
         observer.disconnect();
       } catch (error) {
@@ -91,42 +108,42 @@ export class VisibilityManager {
         this.diag?.dec("observers");
       }
     }
-    this.elements.clear();
-    this.observers.clear();
+    this._b.clear();
+    this._a.clear();
   }
 
-  private getObserver(win: Window): WindowObserver {
-    const existing = this.observers.get(win);
+  private _f(win: Window): WindowObserver {
+    const existing = this._a.get(win);
     if (existing !== undefined) return existing;
 
-    const observer = this.makeObserver(win, (entries) => this.handleEntries(entries));
+    const observer = this._c(win, (entries) => this._g(entries));
     const created = { observer, elements: new Set<HTMLElement>() };
-    this.observers.set(win, created);
+    this._a.set(win, created);
     this.diag?.inc("observers");
     return created;
   }
 
-  private handleEntries(entries: IntersectionObserverEntry[]): void {
+  private _g(entries: IntersectionObserverEntry[]): void {
     for (const entry of entries) {
-      const state = this.elements.get(entry.target as HTMLElement);
+      const state = this._b.get(entry.target as HTMLElement);
       if (state === undefined || state.visible === entry.isIntersecting) continue;
       state.visible = entry.isIntersecting;
       for (const subscription of [...state.subscriptions]) {
-        this.notify(subscription, entry.isIntersecting);
+        this._j(subscription, entry.isIntersecting);
       }
     }
   }
 
-  private unsubscribe(el: HTMLElement, subscription: Subscription): void {
+  private _h(el: HTMLElement, subscription: Subscription): void {
     if (!subscription.active) return;
     subscription.active = false;
-    const state = this.elements.get(el);
+    const state = this._b.get(el);
     if (state === undefined) return;
     state.subscriptions.delete(subscription);
     if (state.subscriptions.size > 0) return;
 
-    this.elements.delete(el);
-    const windowObserver = this.observers.get(state.window);
+    this._b.delete(el);
+    const windowObserver = this._a.get(state.window);
     if (windowObserver === undefined) return;
     windowObserver.elements.delete(el);
     try {
@@ -134,12 +151,12 @@ export class VisibilityManager {
     } catch (error) {
       console.error("[FastViz]", error);
     }
-    this.disposeObserverIfUnused(state.window, windowObserver);
+    this._i(state.window, windowObserver);
   }
 
-  private disposeObserverIfUnused(win: Window, state: WindowObserver): void {
-    if (state.elements.size > 0 || this.observers.get(win) !== state) return;
-    this.observers.delete(win);
+  private _i(win: Window, state: WindowObserver): void {
+    if (state.elements.size > 0 || this._a.get(win) !== state) return;
+    this._a.delete(win);
     try {
       state.observer.disconnect();
     } catch (error) {
@@ -149,8 +166,8 @@ export class VisibilityManager {
     }
   }
 
-  private notify(subscription: Subscription, visible: boolean): void {
-    if (!subscription.active || this.isDisposed) return;
+  private _j(subscription: Subscription, visible: boolean): void {
+    if (!subscription.active || this._e) return;
     try {
       subscription.callback(visible);
     } catch (error) {

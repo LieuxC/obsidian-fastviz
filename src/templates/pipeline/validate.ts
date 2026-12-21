@@ -1,4 +1,5 @@
 import { FastVizError } from "../../core/errors";
+import { getUiStrings } from "../../core/i18n";
 import type {
   NarrativeStep,
   PipelineCycleDiagnostic,
@@ -331,7 +332,7 @@ export function diagnosePipelineSchedule(
           kind: "dependency-cycle",
           cycleIds,
           paths,
-          message: `检测到依赖闭环：${cycleIds.join(" -> ")}（字段：${paths.join("、")}）。`,
+          message: getUiStrings().pipelineDiagnostics.cycleIssue(cycleIds, paths),
         });
       }
     }
@@ -363,7 +364,15 @@ export function diagnosePipelineSchedule(
           predecessorEnd: predEnd,
           successorStart: ev.start,
           overlapAmount: overlap,
-          message: `事件 “${ev.id}” 开始时间 ${formatDiagnosticNumber(ev.start)} ${timeUnit} 早于前置 “${pred.id}” 结束时间 ${formatDiagnosticNumber(predEnd)} ${timeUnit}（提前 ${formatDiagnosticNumber(overlap)} ${timeUnit}，字段：${path}）。`,
+          message: getUiStrings().pipelineDiagnostics.timingIssue(
+            ev.id,
+            pred.id,
+            formatDiagnosticNumber(predEnd),
+            formatDiagnosticNumber(ev.start),
+            formatDiagnosticNumber(overlap),
+            timeUnit,
+            path,
+          ),
         });
       }
     }

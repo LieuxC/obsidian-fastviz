@@ -2,14 +2,14 @@ import { getActiveLocale, getUiStrings } from "../../core/i18n";
 import { formatTick } from "../../core/math";
 import type { Renderable } from "../../core/runtime/frameScheduler";
 import { ResourceBag } from "../../core/runtime/resourceBag";
-import type { PlotStyle, ReadoutValue, ThemeInfo } from "../../core/types";
+import type { PlotStyle, ThemeInfo } from "../../core/types";
 import { getPlotStylePreset, getSandboxStylePalette, type SandboxPalette } from "../../render/styles";
-import { applyCssProps, createSvgElement, setSvgAttributes } from "../../render/svg/svgUtil";
+import { applyCssProps, appendSvg, createSvgElement, setSvgAttributes } from "../../render/svg/svgUtil";
+import { prefersReducedMotion } from "../../render/ui/printContext";
 import type { TemplateInstance, TemplateIO } from "../index";
 import { createTemplateFrame, type TemplateFrameElements } from "../shared/templateFrame";
 import {
   analyzeMat2,
-  applyMat2,
   formatScalar,
   interpolateMat2,
   type Eigen2DAnalysis,
@@ -17,11 +17,25 @@ import {
 } from "./eigen2d";
 import type { Transform2DSpec } from "./schema";
 import {
+  clientDeltaToStageDeltaPure,
+  clientToStagePointPure,
+  computeDefaultTransformCamera,
+  zoomTransformCameraAtAnchor,
+} from "./transformCamera";
+import { buildTransformReadouts } from "./transformReadoutModel";
+import {
+  acquireTransformPoolLine,
+  acquireTransformPoolTick,
+  hideUnusedTransformPool,
+} from "./transformSvgPool";
+import {
   clampTransformCamera,
   clipInfiniteLineToRect,
   computeDeformedGridSegments,
   computeWorldViewport,
   pickNiceStep,
+  placeQuadrantLabels,
+  type LabelPlacementInput,
   type TransformCamera,
   type WorldViewportMetrics,
 } from "./transformGridMath";
@@ -34,10 +48,6 @@ const DRAG_THRESHOLD_PX = 5;
 const WHEEL_ZOOM_STEP = 1.15;
 const HUD_ZOOM_STEP = 1.25;
 const MAX_DEFORMED_LINES_PER_AXIS = 41;
-const BADGE_X = 12;
-const BADGE_Y = 12;
-const BADGE_W = 136;
-const BADGE_H = 54;
 
 // Precomputed unit circle samples to keep 60fps updates allocation-light
 const UNIT_CIRCLE_COS = new Float64Array(UNIT_CIRCLE_SEGS + 1);
@@ -61,6 +71,7 @@ interface CachedEigenSlot {
   readonly spanLine: SVGLineElement;
   readonly arrowLine: SVGLineElement;
   readonly arrowHead: SVGPolygonElement;
+  readonly leaderLine: SVGLineElement;
   readonly label: SVGTextElement;
 }
 
@@ -70,6 +81,7 @@ interface CachedUserVector {
   readonly origLine: SVGLineElement;
   readonly transLine: SVGLineElement;
   readonly arrowHead: SVGPolygonElement;
+  readonly leaderLine: SVGLineElement | null;
   readonly label: SVGTextElement | null;
 }
 
@@ -77,6 +89,7 @@ interface CachedBasisVector {
   readonly name: string;
   readonly line: SVGLineElement;
   readonly arrowHead: SVGPolygonElement;
+  readonly leaderLine: SVGLineElement;
   readonly label: SVGTextElement;
 }
 
@@ -121,11 +134,6 @@ interface TransformStageDom {
   readonly basisI: CachedBasisVector;
   readonly basisJ: CachedBasisVector;
   readonly originDot: SVGCircleElement;
-  readonly badgeTitle: SVGTextElement;
-  readonly badgeM00: SVGTextElement;
-  readonly badgeM01: SVGTextElement;
-  readonly badgeM10: SVGTextElement;
-  readonly badgeM11: SVGTextElement;
   readonly colorI: string;
   readonly colorJ: string;
   readonly colorAccent: string;
@@ -142,38 +150,44 @@ function isZh(): boolean {
   return getActiveLocale() !== "en";
 }
 
+function addLeaderAndLabel(
+  parent: SVGElement,
+  color: string,
+  surface: string,
+  font: string,
+  size: number,
+  cls?: string,
+  text?: string,
+): { leaderLine: SVGLineElement; label: SVGTextElement } {
+  const leaderLine = appendSvg(parent, "line", {
+    class: "fv-transform-leader-line",
+    stroke: color,
+    "stroke-width": 1.1,
+    "stroke-dasharray": "2 2",
+    "stroke-opacity": 0.78,
+    opacity: 0,
+  });
+  const attrs: Record<string, string | number> = {
+    fill: color,
+    stroke: surface,
+    "stroke-width": 3,
+    "paint-order": "stroke",
+    "font-family": font,
+    "font-size": size,
+    "font-weight": 700,
+  };
+  if (cls !== undefined) attrs.class = cls;
+  const label = appendSvg(parent, "text", attrs, text);
+  return { leaderLine, label };
+}
+
 function ownerResizeObserver(win: Window | null): typeof ResizeObserver | null {
   if (win === null) return null;
   return (win as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver ?? null;
 }
 
-function computeViewportExtent(spec: Transform2DSpec, matrix: Mat2): number {
-  if (spec.range !== null) return spec.range;
-  const pts: Array<[number, number]> = [
-    [1, 0],
-    [0, 1],
-    [1, 1],
-    applyMat2(matrix, 1, 0),
-    applyMat2(matrix, 0, 1),
-    applyMat2(matrix, 1, 1),
-  ];
-  for (const v of spec.vectors) {
-    pts.push([v.x, v.y], applyMat2(matrix, v.x, v.y));
-  }
-  let maxCoord = 2.5;
-  for (const [x, y] of pts) {
-    const m = Math.max(Math.abs(x), Math.abs(y));
-    if (Number.isFinite(m) && m > maxCoord) maxCoord = m;
-  }
-  return Math.min(20, Math.ceil(maxCoord * 1.25));
-}
-
 function computeDefaultCamera(spec: Transform2DSpec, matrix: Mat2): TransformCamera {
-  return clampTransformCamera({
-    centerX: 0,
-    centerY: 0,
-    worldHalfSpan: computeViewportExtent(spec, matrix),
-  });
+  return computeDefaultTransformCamera(spec, matrix);
 }
 
 function updateArrowElements(
@@ -318,7 +332,6 @@ export class Transform2DViewInstance implements TemplateInstance {
       },
       onReset: () => {
         this.stopPlayback();
-        const matrixChanged = this.activeMatrix !== this.spec.matrix;
         this.activeMatrix = this.spec.matrix;
         this.currentT = this.spec.initialT;
         this.camera = computeDefaultCamera(this.spec, this.spec.matrix);
@@ -326,11 +339,6 @@ export class Transform2DViewInstance implements TemplateInstance {
         if (this.stageDom === null) {
           this.buildSvg();
         } else {
-          if (matrixChanged) {
-            const eigenFull = analyzeMat2(this.activeMatrix);
-            this.rebuildEigenSlots(this.stageDom, eigenFull);
-            this.updateReadouts(eigenFull);
-          }
           this.renderFullView();
         }
       },
@@ -340,8 +348,8 @@ export class Transform2DViewInstance implements TemplateInstance {
         }
         : undefined,
       onExportPng: this.io.onExportPng !== undefined
-        ? () => {
-          void this.io.onExportPng?.(frame.staticLayer, "transform2d");
+        ? (opts) => {
+          void this.io.onExportPng?.(frame.staticLayer, "transform2d", opts);
         }
         : undefined,
     });
@@ -434,7 +442,6 @@ export class Transform2DViewInstance implements TemplateInstance {
     if (typeof snapshot !== "object" || snapshot === null) return;
     const snap = snapshot as Partial<TransformSnapshot>;
     let needsThemeRebuild = false;
-    let matrixChanged = false;
     let cameraChanged = false;
 
     if (typeof snap.style === "string" && snap.style !== this.style) {
@@ -447,7 +454,6 @@ export class Transform2DViewInstance implements TemplateInstance {
     }
     if (Array.isArray(snap.matrix) && snap.matrix.length === 2) {
       this.activeMatrix = snap.matrix as Mat2;
-      matrixChanged = true;
     }
     if (snap.camera !== undefined && typeof snap.camera === "object" && snap.camera !== null) {
       this.camera = clampTransformCamera(snap.camera);
@@ -458,17 +464,10 @@ export class Transform2DViewInstance implements TemplateInstance {
       this.syncSliderUi();
       if (needsThemeRebuild || this.stageDom === null) {
         this.buildSvg();
+      } else if (cameraChanged) {
+        this.renderFullView();
       } else {
-        if (matrixChanged) {
-          const eigenFull = analyzeMat2(this.activeMatrix);
-          this.rebuildEigenSlots(this.stageDom, eigenFull);
-          this.updateReadouts(eigenFull);
-        }
-        if (cameraChanged) {
-          this.renderFullView();
-        } else {
-          this.updateDynamicGeometry();
-        }
+        this.updateDynamicGeometry();
       }
     }
   }
@@ -520,24 +519,14 @@ export class Transform2DViewInstance implements TemplateInstance {
 
   private clientToStagePoint(clientX: number, clientY: number): { x: number; y: number } {
     const svg = this.stageDom?.svg ?? this.frame?.stage;
-    if (svg === undefined) return { x: this.stageWidth * 0.5, y: this.stageHeight * 0.5 };
-    const rect = svg.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
-      return {
-        x: ((clientX - rect.left) / rect.width) * this.stageWidth,
-        y: ((clientY - rect.top) / rect.height) * this.stageHeight,
-      };
-    }
-    return { x: clientX, y: clientY };
+    const rect = svg !== undefined ? svg.getBoundingClientRect() : null;
+    return clientToStagePointPure(clientX, clientY, rect, this.stageWidth, this.stageHeight);
   }
 
   private clientDeltaToStageDelta(dx: number, dy: number): { dx: number; dy: number } {
     const svg = this.stageDom?.svg ?? this.frame?.stage;
-    if (svg === undefined) return { dx, dy };
-    const rect = svg.getBoundingClientRect();
-    const scaleX = rect.width > 0 ? this.stageWidth / rect.width : 1;
-    const scaleY = rect.height > 0 ? this.stageHeight / rect.height : 1;
-    return { dx: dx * scaleX, dy: dy * scaleY };
+    const rect = svg !== undefined ? svg.getBoundingClientRect() : null;
+    return clientDeltaToStageDeltaPure(dx, dy, rect, this.stageWidth, this.stageHeight);
   }
 
   private zoomBy(factor: number, anchorClient?: { x: number; y: number }): void {
@@ -546,20 +535,7 @@ export class Transform2DViewInstance implements TemplateInstance {
     const anchorStage = anchorClient !== undefined
       ? this.clientToStagePoint(anchorClient.x, anchorClient.y)
       : { x: this.stageWidth * 0.5, y: this.stageHeight * 0.5 };
-    const anchorWorldX = metricsBefore.screenToWorldX(anchorStage.x);
-    const anchorWorldY = metricsBefore.screenToWorldY(anchorStage.y);
-
-    const nextCam = clampTransformCamera({
-      centerX: this.camera.centerX,
-      centerY: this.camera.centerY,
-      worldHalfSpan: this.camera.worldHalfSpan / factor,
-    });
-    const spanRatio = nextCam.worldHalfSpan / this.camera.worldHalfSpan;
-    this.camera = clampTransformCamera({
-      centerX: anchorWorldX - (anchorWorldX - this.camera.centerX) * spanRatio,
-      centerY: anchorWorldY - (anchorWorldY - this.camera.centerY) * spanRatio,
-      worldHalfSpan: nextCam.worldHalfSpan,
-    });
+    this.camera = zoomTransformCameraAtAnchor(this.camera, metricsBefore, factor, anchorStage);
     this.scheduleCameraRender();
   }
 
@@ -845,6 +821,7 @@ export class Transform2DViewInstance implements TemplateInstance {
 
   private startPlayback(): void {
     if (this.playing || !this.isVisible) return;
+    if (prefersReducedMotion(this.frame?.root.ownerDocument?.defaultView ?? null)) return;
     this.playing = true;
     this.animPhase = this.currentT * 0.5;
     this.lastTickSec = performance.now() / 1000;
@@ -882,15 +859,12 @@ export class Transform2DViewInstance implements TemplateInstance {
     this.activeMatrix = nextMatrix;
     this.currentT = 1;
     this.syncSliderUi();
-    const eigenFull = analyzeMat2(this.activeMatrix);
     if (this.stageDom === null) {
       this.buildSvg();
       return;
     }
-    // Preserve current world camera & existing <svg>
-    this.rebuildEigenSlots(this.stageDom, eigenFull);
+    // Preserve current world camera & existing <svg>; updateDynamicGeometry syncs eigen slots & readouts from M(t)
     this.updateDynamicGeometry();
-    this.updateReadouts(eigenFull);
   }
 
   private buildControls(): void {
@@ -920,6 +894,24 @@ export class Transform2DViewInstance implements TemplateInstance {
       this.pausedByVisibility = false;
       if (this.playing) this.stopPlayback();
       else this.startPlayback();
+    });
+
+    const stepBtn = sliderRow.createEl("button", {
+      cls: "fastviz-param-play",
+      text: "⏭",
+      title: zh ? "单步推进 t (+0.10)" : "Step t (+0.10)",
+      attr: {
+        type: "button",
+        "aria-label": zh ? "单步推进变换参数 t" : "Step transformation parameter t",
+        "data-transform-action": "step",
+      },
+    });
+    resources.listen(stepBtn, "click", () => {
+      this.pausedByVisibility = false;
+      this.stopPlayback();
+      this.currentT = this.currentT >= 0.995 ? 0 : Math.min(1, Math.round((this.currentT + 0.1) * 100) / 100);
+      this.syncSliderUi();
+      this.updateDynamicGeometry();
     });
 
     sliderRow.createSpan({ cls: "fastviz-param-name", text: "t" });
@@ -996,10 +988,8 @@ export class Transform2DViewInstance implements TemplateInstance {
     const palette = getSandboxStylePalette(this.style, theme);
     const isDark = theme.mode === "dark";
 
-    const eigenFull = analyzeMat2(this.activeMatrix);
-
     const colorI = preset.curveColors[0] ?? palette.c1;
-    const colorJ = preset.curveColors[1] ?? palette.c2;
+    const colorJ = isDark ? "#fb923c" : "#c2410c";
     const colorFlip = isDark ? "#fb7185" : "#e11d48";
     const colorEigen = preset.curveColors[4] ?? palette.c5;
     const colorCircle = preset.curveColors[3] ?? palette.c4;
@@ -1017,206 +1007,58 @@ export class Transform2DViewInstance implements TemplateInstance {
       "aria-label": this.spec.title ?? "2D Linear Transformation",
     });
 
-    // 1. Infinite orthogonal reference grid layer (pooled <line> elements)
-    const refGridGroup = createSvgElement("g");
-    setSvgAttributes(refGridGroup, { class: "fv-transform-ref-grid" });
-    svg.append(refGridGroup);
+    const refGridGroup = appendSvg(svg, "g", { class: "fv-transform-ref-grid" });
+    const deformedGridGroup = appendSvg(svg, "g", { class: "fv-transform-deformed-grid" });
+    const geometryGroup = appendSvg(svg, "g", { class: "fv-transform-geometry" });
 
-    // 2. Infinite deformed grid layer under M(t) (pooled <line> elements)
-    const deformedGridGroup = createSvgElement("g");
-    setSvgAttributes(deformedGridGroup, { class: "fv-transform-deformed-grid" });
-    svg.append(deformedGridGroup);
-
-    // 3. Geometric entities layer
-    const geometryGroup = createSvgElement("g");
-    setSvgAttributes(geometryGroup, { class: "fv-transform-geometry" });
-
-    // 3a. Shaded signed determinant parallelogram spanned by î(t) and ĵ(t)
     const detFillOpacity = isDark ? "0.24" : "0.16";
-    const detPoly = createSvgElement("polygon");
-    setSvgAttributes(detPoly, {
+    const detPoly = appendSvg(geometryGroup, "polygon", {
       class: "fv-transform-det-parallelogram",
       "fill-opacity": detFillOpacity,
       "stroke-opacity": 0.65,
       "stroke-width": 1.2,
     });
-    geometryGroup.append(detPoly);
 
-    // 3b. Optional unit circle -> transformed ellipse
     let origCircle: SVGCircleElement | null = null;
     let ellipsePath: SVGPathElement | null = null;
     if (this.spec.showUnitCircle) {
-      origCircle = createSvgElement("circle");
-      setSvgAttributes(origCircle, {
-        fill: "none",
-        stroke: palette.muted,
-        "stroke-opacity": 0.35,
-        "stroke-width": 1,
-        "stroke-dasharray": "4 3",
+      origCircle = appendSvg(geometryGroup, "circle", {
+        fill: "none", stroke: palette.muted, "stroke-opacity": 0.35, "stroke-width": 1, "stroke-dasharray": "4 3",
       });
-      geometryGroup.append(origCircle);
-
-      ellipsePath = createSvgElement("path");
-      setSvgAttributes(ellipsePath, {
-        class: "fv-transform-unit-ellipse",
-        fill: "none",
-        stroke: colorCircle,
-        "stroke-width": 1.8,
-        "stroke-opacity": 0.9,
+      ellipsePath = appendSvg(geometryGroup, "path", {
+        class: "fv-transform-unit-ellipse", fill: "none", stroke: colorCircle, "stroke-width": 1.8, "stroke-opacity": 0.9,
       });
-      geometryGroup.append(ellipsePath);
     }
 
-    // 3c. Real eigenvector invariant spans & scaled eigenvector arrows
-    const eigenGroup = createSvgElement("g");
-    setSvgAttributes(eigenGroup, { class: "fv-transform-eigen-group" });
-    geometryGroup.append(eigenGroup);
+    const eigenGroup = appendSvg(geometryGroup, "g", { class: "fv-transform-eigen-group" });
 
-    // 3d. Optional user vectors (dashed original -> solid transformed arrow)
-    const userVectors: CachedUserVector[] = [];
-    this.spec.vectors.forEach((vec, idx) => {
+    const userVectors: CachedUserVector[] = this.spec.vectors.map((vec, idx) => {
       const vecColor = vec.color ?? preset.curveColors[(idx + 2) % preset.curveColors.length] ?? palette.c3;
-      const origLine = createSvgElement("line");
-      setSvgAttributes(origLine, {
-        stroke: vecColor,
-        "stroke-width": 1.2,
-        "stroke-dasharray": "3 3",
-        "stroke-opacity": 0.45,
-      });
-      geometryGroup.append(origLine);
-
-      const transLine = createSvgElement("line");
-      setSvgAttributes(transLine, {
-        class: "fv-transform-user-vector",
-        stroke: vecColor,
-        "stroke-width": 2.2,
-        "stroke-linecap": "round",
-      });
-      geometryGroup.append(transLine);
-
-      const arrowHead = createSvgElement("polygon");
-      setSvgAttributes(arrowHead, {
-        class: "fv-transform-user-vector-head",
-        fill: vecColor,
-      });
-      geometryGroup.append(arrowHead);
-
-      let label: SVGTextElement | null = null;
-      if (vec.label !== null) {
-        label = createSvgElement("text");
-        setSvgAttributes(label, {
-          fill: vecColor,
-          "font-family": uiFont,
-          "font-size": 11,
-          "font-weight": 700,
-        });
-        label.textContent = vec.label;
-        geometryGroup.append(label);
-      }
-
-      userVectors.push({ vx: vec.x, vy: vec.y, origLine, transLine, arrowHead, label });
+      const origLine = appendSvg(geometryGroup, "line", { stroke: vecColor, "stroke-width": 1.2, "stroke-dasharray": "3 3", "stroke-opacity": 0.45 });
+      const transLine = appendSvg(geometryGroup, "line", { class: "fv-transform-user-vector", stroke: vecColor, "stroke-width": 2.2, "stroke-linecap": "round" });
+      const arrowHead = appendSvg(geometryGroup, "polygon", { class: "fv-transform-user-vector-head", fill: vecColor });
+      const ll = vec.label !== null ? addLeaderAndLabel(geometryGroup, vecColor, palette.surface, uiFont, 12, undefined, vec.label) : null;
+      return { vx: vec.x, vy: vec.y, origLine, transLine, arrowHead, leaderLine: ll?.leaderLine ?? null, label: ll?.label ?? null };
     });
 
-    // 3e. Basis vectors î(t) and ĵ(t)
-    const makeBasis = (name: string, color: string): CachedBasisVector => {
-      const line = createSvgElement("line");
-      setSvgAttributes(line, {
-        class: "fv-transform-basis-vector",
-        stroke: color,
-        "stroke-width": 2.8,
-        "stroke-linecap": "round",
+    const makeBasis = (name: string, color: string, hollowHead: boolean): CachedBasisVector => {
+      const tag = name === "î" ? "i" : "j";
+      const line = appendSvg(geometryGroup, "line", {
+        class: "fv-transform-basis-vector", "data-basis": tag, stroke: color, "stroke-width": 2.8, "stroke-linecap": "round",
+        ...(hollowHead ? { "stroke-dasharray": "7 3" } : {}),
       });
-      geometryGroup.append(line);
-
-      const arrowHead = createSvgElement("polygon");
-      setSvgAttributes(arrowHead, {
-        class: "fv-transform-basis-head",
-        fill: color,
+      const arrowHead = appendSvg(geometryGroup, "polygon", {
+        class: "fv-transform-basis-head", "data-basis": tag, fill: hollowHead ? palette.surface : color, stroke: color, "stroke-width": hollowHead ? 1.8 : 0.6,
       });
-      geometryGroup.append(arrowHead);
-
-      const label = createSvgElement("text");
-      setSvgAttributes(label, {
-        fill: color,
-        "font-family": monoFont,
-        "font-size": 11.5,
-        "font-weight": 700,
-      });
-      geometryGroup.append(label);
-
-      return { name, line, arrowHead, label };
+      const { leaderLine, label } = addLeaderAndLabel(geometryGroup, color, palette.surface, monoFont, 12, "fv-transform-basis-label");
+      label.setAttribute("data-basis", tag);
+      return { name, line, arrowHead, leaderLine, label };
     };
 
-    const basisI = makeBasis("î", colorI);
-    const basisJ = makeBasis("ĵ", colorJ);
-
-    // 3f. Origin dot
-    const originDot = createSvgElement("circle");
-    setSvgAttributes(originDot, {
-      r: 3.5,
-      fill: palette.text,
-    });
-    geometryGroup.append(originDot);
-    svg.append(geometryGroup);
-
-    // 4. Smart GeoGebra-style adaptive tick labels layer (pooled <text> elements)
-    const ticksGroup = createSvgElement("g");
-    setSvgAttributes(ticksGroup, { class: "fv-transform-ticks" });
-    svg.append(ticksGroup);
-
-    // 5. Fixed screen-space corner live matrix M(t) badge
-    const hudOverlayGroup = createSvgElement("g");
-    setSvgAttributes(hudOverlayGroup, { class: "fv-transform-hud-overlay" });
-
-    const badgeBg = createSvgElement("rect");
-    setSvgAttributes(badgeBg, {
-      x: BADGE_X,
-      y: BADGE_Y,
-      width: BADGE_W,
-      height: BADGE_H,
-      rx: 6,
-      fill: palette.surface,
-      "fill-opacity": 0.9,
-      stroke: palette.border,
-      "stroke-width": 1,
-    });
-    hudOverlayGroup.append(badgeBg);
-
-    const badgeTitle = createSvgElement("text");
-    setSvgAttributes(badgeTitle, {
-      x: BADGE_X + 8,
-      y: BADGE_Y + 16,
-      fill: palette.muted,
-      "font-family": monoFont,
-      "font-size": 10,
-      "font-weight": 600,
-    });
-    hudOverlayGroup.append(badgeTitle);
-
-    const makeBadgeCell = (x: number, y: number, color: string): SVGTextElement => {
-      const tEl = createSvgElement("text");
-      setSvgAttributes(tEl, {
-        x,
-        y,
-        fill: color,
-        "font-family": monoFont,
-        "font-size": 11.5,
-        "font-weight": 700,
-        "text-anchor": "middle",
-      });
-      hudOverlayGroup.append(tEl);
-      return tEl;
-    };
-
-    const col1X = BADGE_X + 64;
-    const col2X = BADGE_X + 114;
-    const row1Y = BADGE_Y + 23;
-    const row2Y = BADGE_Y + 42;
-    const badgeM00 = makeBadgeCell(col1X, row1Y, colorI);
-    const badgeM01 = makeBadgeCell(col2X, row1Y, colorJ);
-    const badgeM10 = makeBadgeCell(col1X, row2Y, colorI);
-    const badgeM11 = makeBadgeCell(col2X, row2Y, colorJ);
-    svg.append(hudOverlayGroup);
+    const basisI = makeBasis("î", colorI, false);
+    const basisJ = makeBasis("ĵ", colorJ, true);
+    const originDot = appendSvg(geometryGroup, "circle", { r: 3.5, fill: palette.text });
+    const ticksGroup = appendSvg(svg, "g", { class: "fv-transform-ticks" });
 
     const dom: TransformStageDom = {
       svg,
@@ -1235,11 +1077,6 @@ export class Transform2DViewInstance implements TemplateInstance {
       basisI,
       basisJ,
       originDot,
-      badgeTitle,
-      badgeM00,
-      badgeM01,
-      badgeM10,
-      badgeM11,
       colorI,
       colorJ,
       colorAccent: palette.accent,
@@ -1252,11 +1089,9 @@ export class Transform2DViewInstance implements TemplateInstance {
       palette,
     };
     this.stageDom = dom;
-    this.rebuildEigenSlots(dom, eigenFull);
 
     frame.mountSvg(svg, { x: 0, y: 0, width: this.stageWidth, height: this.stageHeight, padding: 0 }, false);
     this.renderFullView();
-    this.updateReadouts(eigenFull);
   }
 
   private rebuildEigenSlots(dom: TransformStageDom, eigenFull: Eigen2DAnalysis): void {
@@ -1264,43 +1099,11 @@ export class Transform2DViewInstance implements TemplateInstance {
     const slots: CachedEigenSlot[] = [];
     if (this.spec.showEigenvectors && eigenFull.eigenvectors.length > 0) {
       eigenFull.eigenvectors.forEach((ev, idx) => {
-        const spanLine = createSvgElement("line");
-        setSvgAttributes(spanLine, {
-          class: "fv-transform-eigenspan",
-          stroke: dom.colorEigen,
-          "stroke-opacity": 0.42,
-          "stroke-width": 1.3,
-          "stroke-dasharray": "5 4",
-        });
-        dom.eigenGroup.append(spanLine);
-
-        const arrowLine = createSvgElement("line");
-        setSvgAttributes(arrowLine, {
-          class: "fv-transform-eigenvector",
-          stroke: dom.colorEigen,
-          "stroke-width": 2,
-          "stroke-linecap": "round",
-        });
-        dom.eigenGroup.append(arrowLine);
-
-        const arrowHead = createSvgElement("polygon");
-        setSvgAttributes(arrowHead, {
-          class: "fv-transform-eigenvector-head",
-          fill: dom.colorEigen,
-        });
-        dom.eigenGroup.append(arrowHead);
-
-        const label = createSvgElement("text");
-        setSvgAttributes(label, {
-          fill: dom.colorEigen,
-          "font-family": dom.monoFont,
-          "font-size": 10.5,
-          "font-weight": 700,
-        });
-        label.textContent = `λ${idx + 1}=${formatScalar(ev.lambda, 2)}`;
-        dom.eigenGroup.append(label);
-
-        slots.push({ vx: ev.x, vy: ev.y, spanLine, arrowLine, arrowHead, label });
+        const spanLine = appendSvg(dom.eigenGroup, "line", { class: "fv-transform-eigenspan", stroke: dom.colorEigen, "stroke-opacity": 0.42, "stroke-width": 1.3, "stroke-dasharray": "5 4" });
+        const arrowLine = appendSvg(dom.eigenGroup, "line", { class: "fv-transform-eigenvector", stroke: dom.colorEigen, "stroke-width": 2, "stroke-linecap": "round" });
+        const arrowHead = appendSvg(dom.eigenGroup, "polygon", { class: "fv-transform-eigenvector-head", fill: dom.colorEigen });
+        const { leaderLine, label } = addLeaderAndLabel(dom.eigenGroup, dom.colorEigen, dom.palette.surface, dom.monoFont, 11.5, "fv-transform-eigen-label", `λ${idx + 1}=${formatScalar(ev.lambda, 2)}`);
+        slots.push({ vx: ev.x, vy: ev.y, spanLine, arrowLine, arrowHead, leaderLine, label });
       });
     }
     dom.eigenSlots = slots;
@@ -1312,44 +1115,19 @@ export class Transform2DViewInstance implements TemplateInstance {
     index: number,
     className?: string,
   ): SVGLineElement {
-    let el = pool[index];
-    if (el === undefined) {
-      el = createSvgElement("line");
-      if (className !== undefined) {
-        el.setAttribute("class", className);
-      }
-      parent.append(el);
-      pool.push(el);
-    }
-    el.removeAttribute("display");
-    return el;
+    return acquireTransformPoolLine(pool, parent, index, className);
   }
 
   private acquirePoolTick(dom: TransformStageDom, index: number): SVGTextElement {
-    let el = dom.tickLabelPool[index];
-    if (el === undefined) {
-      el = createSvgElement("text");
-      setSvgAttributes(el, {
-        class: "fv-transform-tick-label",
-        fill: dom.palette.muted,
-        stroke: dom.palette.surface,
-        "stroke-width": 3,
-        "paint-order": "stroke",
-        "font-family": dom.monoFont,
-        "font-size": 10,
-        "font-weight": 500,
-      });
-      dom.ticksGroup.append(el);
-      dom.tickLabelPool.push(el);
-    }
-    el.removeAttribute("display");
-    return el;
+    return acquireTransformPoolTick(dom.tickLabelPool, dom.ticksGroup, index, {
+      fill: dom.palette.muted,
+      surface: dom.palette.surface,
+      monoFont: dom.monoFont,
+    });
   }
 
   private hideUnusedPool(pool: readonly SVGElement[], usedCount: number): void {
-    for (let i = usedCount; i < pool.length; i += 1) {
-      pool[i].setAttribute("display", "none");
-    }
+    hideUnusedTransformPool(pool, usedCount);
   }
 
   /** Updates SVG dimensions, infinite reference grid, smart ticks, static world overlays, and dynamic M(t) geometry. */
@@ -1390,8 +1168,8 @@ export class Transform2DViewInstance implements TemplateInstance {
         x2: sx.toFixed(1),
         y2: height,
         stroke: isAxis ? dom.palette.muted : dom.palette.grid,
-        "stroke-opacity": isAxis ? 0.65 : 0.42,
-        "stroke-width": isAxis ? 1.3 : 0.85,
+        "stroke-opacity": isAxis ? 0.52 : 0.24,
+        "stroke-width": isAxis ? 1.15 : 0.75,
       });
     }
 
@@ -1408,8 +1186,8 @@ export class Transform2DViewInstance implements TemplateInstance {
         x2: width,
         y2: sy.toFixed(1),
         stroke: isAxis ? dom.palette.muted : dom.palette.grid,
-        "stroke-opacity": isAxis ? 0.65 : 0.42,
-        "stroke-width": isAxis ? 1.3 : 0.85,
+        "stroke-opacity": isAxis ? 0.52 : 0.24,
+        "stroke-width": isAxis ? 1.15 : 0.75,
       });
     }
 
@@ -1427,9 +1205,8 @@ export class Transform2DViewInstance implements TemplateInstance {
     const yAnchor = yOnLeftEdge ? "start" : "end";
 
     const collidesOverlay = (px: number, py: number): boolean => {
-      // Avoid fixed top-left M(t) badge and bottom-right zoom HUD
-      if (px < BADGE_X + BADGE_W + 10 && py < BADGE_Y + BADGE_H + 10) return true;
-      if (px > width - 84 && py > height - 42) return true;
+      // Avoid bottom-right zoom HUD
+      if (px > width - 88 && py > height - 44) return true;
       return false;
     };
 
@@ -1521,11 +1298,11 @@ export class Transform2DViewInstance implements TemplateInstance {
     const scale = metrics.pxPerUnit;
 
     const mNow = interpolateMat2(this.activeMatrix, this.currentT);
+    const analysisNow = analyzeMat2(mNow);
     const a = mNow[0][0];
     const b = mNow[0][1];
     const c = mNow[1][0];
     const d = mNow[1][1];
-    const detNow = a * d - b * c;
 
     // 1. Update infinite deformed grid lines via M(t)⁻¹ inverse projection & Liang–Barsky clipping
     const segments = computeDeformedGridSegments(mNow, metrics, MAX_DEFORMED_LINES_PER_AXIS);
@@ -1538,8 +1315,8 @@ export class Transform2DViewInstance implements TemplateInstance {
         x2: metrics.worldToScreenX(seg.x2).toFixed(1),
         y2: metrics.worldToScreenY(seg.y2).toFixed(1),
         stroke: seg.isAxis ? (seg.isVertical ? dom.colorJ : dom.colorI) : dom.colorAccent,
-        "stroke-opacity": seg.isAxis ? 0.45 : (dom.isDark ? 0.24 : 0.2),
-        "stroke-width": seg.isAxis ? 1.35 : 1,
+        "stroke-opacity": seg.isAxis ? 0.68 : (dom.isDark ? 0.36 : 0.32),
+        "stroke-width": seg.isAxis ? 1.55 : 1.05,
       });
     }
     this.hideUnusedPool(dom.deformedGridPool, segments.length);
@@ -1556,8 +1333,8 @@ export class Transform2DViewInstance implements TemplateInstance {
     const pjx = ox + jx * scale;
     const pjy = oy - jy * scale;
 
-    const isFlipped = detNow < -1e-9;
-    const isDegenerate = Math.abs(detNow) <= 1e-9;
+    const isDegenerate = analysisNow.singular;
+    const isFlipped = !analysisNow.singular && analysisNow.det < 0;
     const detColor = isFlipped ? dom.colorFlip : dom.colorAccent;
     dom.detPoly.setAttribute("data-orientation", isFlipped ? "flipped" : (isDegenerate ? "degenerate" : "positive"));
     dom.detPoly.setAttribute(
@@ -1582,9 +1359,41 @@ export class Transform2DViewInstance implements TemplateInstance {
       dom.ellipsePath.setAttribute("d", `${dStr} Z`);
     }
 
-    // 4. Update eigenvector invariant spans (clipped cleanly to viewport) and scaled arrows
+    // 4-6. Update eigenvectors, user vectors, and basis vectors with unified 4-quadrant label avoidance
+    this.rebuildEigenSlots(dom, analysisNow);
     const pad = 4 / scale;
-    for (const slot of dom.eigenSlots) {
+    const labelInputs: LabelPlacementInput[] = [];
+    const labelTargets = new Map<string, {
+      ax: number;
+      ay: number;
+      text: SVGTextElement;
+      leader: SVGLineElement | null;
+    }>();
+
+    // Basis vectors î(t) and ĵ(t) first so they get top quadrant priority
+    const zeroBasisNotes: string[] = [];
+    const registerBasis = (basis: CachedBasisVector, id: string, tx: number, ty: number, bx: number, by: number): void => {
+      const isZero = Math.hypot(tx, ty) <= 1e-6;
+      if (isZero) {
+        basis.line.setAttribute("opacity", "0");
+        basis.arrowHead.setAttribute("opacity", "0");
+        basis.label.setAttribute("opacity", "0");
+        basis.leaderLine.setAttribute("opacity", "0");
+        zeroBasisNotes.push(`${basis.name}=(0, 0)`);
+        return;
+      }
+      updateArrowElements(basis.line, basis.arrowHead, ox, oy, bx, by, 11, 4.4, 2);
+      const text = `${basis.name} (${formatScalar(tx, 2)}, ${formatScalar(ty, 2)})`;
+      basis.label.textContent = text;
+      basis.label.setAttribute("opacity", "1");
+      labelInputs.push({ id, ax: bx, ay: by, width: Math.ceil(text.length * 7.2), height: 15, ox, oy });
+      labelTargets.set(id, { ax: bx, ay: by, text: basis.label, leader: basis.leaderLine });
+    };
+
+    registerBasis(dom.basisI, "basis-i", ix, iy, pix, piy);
+    registerBasis(dom.basisJ, "basis-j", jx, jy, pjx, pjy);
+
+    dom.eigenSlots.forEach((slot, idx) => {
       const spanClipped = clipInfiniteLineToRect(0, 0, slot.vx, slot.vy, metrics, pad);
       if (spanClipped !== null) {
         slot.spanLine.removeAttribute("display");
@@ -1600,76 +1409,69 @@ export class Transform2DViewInstance implements TemplateInstance {
       const ety = oy - (c * slot.vx + d * slot.vy) * scale;
       const visible = updateArrowElements(slot.arrowLine, slot.arrowHead, ox, oy, etx, ety, 9, 3.6, 4);
       if (visible) {
-        slot.label.setAttribute("x", (etx + (etx >= ox ? 8 : -8)).toFixed(1));
-        slot.label.setAttribute("y", (ety + (ety <= oy ? -6 : 12)).toFixed(1));
-        slot.label.setAttribute("text-anchor", etx >= ox ? "start" : "end");
+        const id = `eigen-${idx}`;
+        const labelStr = slot.label.textContent ?? "";
         slot.label.setAttribute("opacity", "1");
+        labelInputs.push({ id, ax: etx, ay: ety, width: Math.ceil(labelStr.length * 7), height: 14, ox, oy });
+        labelTargets.set(id, { ax: etx, ay: ety, text: slot.label, leader: slot.leaderLine });
       } else {
         slot.label.setAttribute("opacity", "0");
+        slot.leaderLine.setAttribute("opacity", "0");
       }
-    }
+    });
 
-    // 5. Update custom user vectors
-    for (const uv of dom.userVectors) {
+    dom.userVectors.forEach((uv, idx) => {
       const ptx = ox + (a * uv.vx + b * uv.vy) * scale;
       const pty = oy - (c * uv.vx + d * uv.vy) * scale;
-      updateArrowElements(uv.transLine, uv.arrowHead, ox, oy, ptx, pty, 9, 3.6, 2);
+      const visible = updateArrowElements(uv.transLine, uv.arrowHead, ox, oy, ptx, pty, 9, 3.6, 2);
       if (uv.label !== null) {
-        uv.label.setAttribute("x", (ptx + 6).toFixed(1));
-        uv.label.setAttribute("y", (pty - 6).toFixed(1));
+        if (visible) {
+          const id = `user-${idx}`;
+          const labelStr = uv.label.textContent ?? "";
+          uv.label.setAttribute("opacity", "1");
+          labelInputs.push({ id, ax: ptx, ay: pty, width: Math.ceil(labelStr.length * 7.2), height: 15, ox, oy });
+          labelTargets.set(id, { ax: ptx, ay: pty, text: uv.label, leader: uv.leaderLine });
+        } else {
+          uv.label.setAttribute("opacity", "0");
+          uv.leaderLine?.setAttribute("opacity", "0");
+        }
+      }
+    });
+
+    const placements = placeQuadrantLabels(labelInputs, metrics.width, metrics.height);
+    for (const p of placements) {
+      const target = labelTargets.get(p.id);
+      if (target === undefined) continue;
+      target.text.setAttribute("x", p.x.toFixed(1));
+      target.text.setAttribute("y", p.y.toFixed(1));
+      target.text.setAttribute("text-anchor", p.anchor);
+      if (target.leader !== null) {
+        if (p.needsLeader) {
+          setSvgAttributes(target.leader, {
+            x1: target.ax.toFixed(1),
+            y1: target.ay.toFixed(1),
+            x2: p.x.toFixed(1),
+            y2: (p.y - 4).toFixed(1),
+            opacity: 0.8,
+          });
+        } else {
+          target.leader.setAttribute("opacity", "0");
+        }
       }
     }
 
-    // 6. Update basis vectors î(t) and ĵ(t)
-    const updateBasis = (basis: CachedBasisVector, tx: number, ty: number, bx: number, by: number): void => {
-      updateArrowElements(basis.line, basis.arrowHead, ox, oy, bx, by, 10.5, 4.2, 2);
-      basis.label.setAttribute("x", (bx + (bx >= ox ? 8 : -8)).toFixed(1));
-      basis.label.setAttribute("y", (by + (by <= oy ? -8 : 14)).toFixed(1));
-      basis.label.setAttribute("text-anchor", bx >= ox ? "start" : "end");
-      basis.label.textContent = `${basis.name} (${formatScalar(tx, 2)}, ${formatScalar(ty, 2)})`;
-    };
-
-    updateBasis(dom.basisI, ix, iy, pix, piy);
-    updateBasis(dom.basisJ, jx, jy, pjx, pjy);
-
-    // 7. Update fixed corner M(t) badge entries
-    dom.badgeTitle.textContent = this.currentT >= 0.999 ? "M =" : `M(${this.currentT.toFixed(2)}) =`;
-    dom.badgeM00.textContent = formatScalar(a, 2);
-    dom.badgeM01.textContent = formatScalar(b, 2);
-    dom.badgeM10.textContent = formatScalar(c, 2);
-    dom.badgeM11.textContent = formatScalar(d, 2);
+    this.updateReadouts(analysisNow, mNow, zeroBasisNotes);
   }
 
-  private updateReadouts(eigenFull: Eigen2DAnalysis): void {
+  private updateReadouts(analysis: Eigen2DAnalysis, mNow: Mat2, zeroBasisNotes: readonly string[]): void {
     const frame = this.frame;
     if (frame === null) return;
-
-    const zh = isZh();
-    const detNote = eigenFull.det < -1e-9
-      ? (zh ? " (定向翻转)" : " (flipped)")
-      : (Math.abs(eigenFull.det) <= 1e-9 ? (zh ? " (奇异)" : " (singular)") : "");
-    const readouts: ReadoutValue[] = [
-      {
-        label: "det(M)",
-        value: eigenFull.det,
-        formatted: `${formatScalar(eigenFull.det, 3)}${detNote}`,
-      },
-      {
-        label: "tr(M)",
-        value: eigenFull.trace,
-        formatted: formatScalar(eigenFull.trace, 3),
-      },
-      {
-        label: zh ? "秩 Rank" : "Rank",
-        value: eigenFull.rank,
-        formatted: String(eigenFull.rank),
-      },
-      {
-        label: zh ? "特征值" : "Eigenvalues",
-        value: eigenFull.realEigenvalues[0] ?? 0,
-        formatted: eigenFull.formattedEigenvalues,
-      },
-    ];
-    frame.setReadouts(readouts);
+    frame.setReadouts(buildTransformReadouts({
+      analysis,
+      matrix: mNow,
+      t: this.currentT,
+      zh: isZh(),
+      zeroBasisNotes,
+    }));
   }
 }

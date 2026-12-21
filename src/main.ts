@@ -7,7 +7,17 @@ import { clearLiveSnapshot, type Plot2DModel, type Plot3DModel } from "./core/ru
 import { SamplingWorkerPool } from "./core/runtime/samplingWorkerPool";
 import { VisibilityManager } from "./core/runtime/visibility";
 import { ThemeWatcher } from "../obsidian/themeWatcher";
-import { InstanceCache } from "../obsidian/instanceCache";
+import {
+  estimateGenericWeight,
+  estimatePlot2DWeight,
+  estimatePlot3DWeight,
+  estimateSandboxWeight,
+  InstanceCache,
+  lookupWindowScopeId,
+  SharedCacheLedger,
+  trimPlot2DGeometry,
+  trimPlot3DGeometry,
+} from "../obsidian/instanceCache";
 import { InsertFastVizTemplateModal } from "../obsidian/insertTemplateModal";
 import { registerProcessors } from "../obsidian/processors";
 import {
@@ -41,28 +51,28 @@ const MOBILE_MAX_LIVE_POOL = 2;
 export default class FastVizPlugin extends Plugin {
   settings: FastVizSettings = { ...DEFAULT_SETTINGS };
   services: Services | null = null;
-  private readonly settingsSubscribers = new Set<(settings: FastVizSettings) => void>();
+  private readonly _a = new Set<(settings: FastVizSettings) => void>();
 
-  private isMobilePlatform(): boolean {
+  private _b(): boolean {
     return Boolean(Platform?.isMobile);
   }
 
-  private effectivePoolLimit(configured: number): number {
-    return this.isMobilePlatform() ? Math.min(configured, MOBILE_MAX_LIVE_POOL) : configured;
+  private _c(configured: number): number {
+    return this._b() ? Math.min(configured, MOBILE_MAX_LIVE_POOL) : configured;
   }
 
   async onload(): Promise<void> {
     setActiveLocale(detectSettingsLocale());
-    await this.loadSettings();
+    await this._d();
 
-    const isMobile = this.isMobilePlatform();
+    const isMobile = this._b();
     const diagnostics = new Diagnostics();
-    const scheduler = new FrameScheduler();
+    const scheduler = new FrameScheduler(undefined, undefined, diagnostics);
     const visibility = new VisibilityManager(undefined, diagnostics);
-    const contextPool = new ContextPool("webgl", this.effectivePoolLimit(this.settings.maxLiveContexts));
-    const sandboxPool = new ContextPool("sandboxes", this.effectivePoolLimit(this.settings.maxLiveSandboxes));
+    const contextPool = new ContextPool("webgl", this._c(this.settings.maxLiveContexts), undefined, diagnostics);
+    const sandboxPool = new ContextPool("sandboxes", this._c(this.settings.maxLiveSandboxes), undefined, diagnostics);
     const theme = new ThemeWatcher(this);
-    const samplingWorker = new SamplingWorkerPool();
+    const samplingWorker = new SamplingWorkerPool({ diagnostics });
     let plotCacheSize = 0;
     let plot2dCacheSize = 0;
     let sandboxCacheSize = 0;
@@ -71,6 +81,7 @@ export default class FastVizPlugin extends Plugin {
       "cachedModels",
       plotCacheSize + plot2dCacheSize + sandboxCacheSize + templateCacheSize,
     );
+    const sharedCacheLedger = new SharedCacheLedger({ diagnostics });
     const plotCache = new InstanceCache<Plot3DModel>({
       ttlMs: this.settings.cacheTtlMs,
       maxEntries: 50,
@@ -78,6 +89,14 @@ export default class FastVizPlugin extends Plugin {
       setTimeout: window.setTimeout.bind(window),
       clearTimeout: window.clearTimeout.bind(window),
       diagnostics,
+      ledger: sharedCacheLedger,
+      estimateWeight: estimatePlot3DWeight,
+      trimSnapshot: (model) => {
+        if (model.liveSnapshot === null) return false;
+        clearLiveSnapshot(model);
+        return true;
+      },
+      trimGeometry: trimPlot3DGeometry,
       onSizeChange: (size) => { plotCacheSize = size; updateCachedModelCount(); },
     });
     const plot2dCache = new InstanceCache<Plot2DModel>({
@@ -87,6 +106,9 @@ export default class FastVizPlugin extends Plugin {
       setTimeout: window.setTimeout.bind(window),
       clearTimeout: window.clearTimeout.bind(window),
       diagnostics,
+      ledger: sharedCacheLedger,
+      estimateWeight: estimatePlot2DWeight,
+      trimGeometry: trimPlot2DGeometry,
       onSizeChange: (size) => { plot2dCacheSize = size; updateCachedModelCount(); },
     });
     const sandboxCache = new InstanceCache<SandboxModel>({
@@ -96,6 +118,13 @@ export default class FastVizPlugin extends Plugin {
       setTimeout: window.setTimeout.bind(window),
       clearTimeout: window.clearTimeout.bind(window),
       diagnostics,
+      ledger: sharedCacheLedger,
+      estimateWeight: estimateSandboxWeight,
+      trimSnapshot: (model) => {
+        if (model.snapshotUrl === null) return false;
+        model.snapshotUrl = null;
+        return true;
+      },
       onSizeChange: (size) => { sandboxCacheSize = size; updateCachedModelCount(); },
     });
     const templateCache = new InstanceCache<unknown>({
@@ -105,14 +134,16 @@ export default class FastVizPlugin extends Plugin {
       setTimeout: window.setTimeout.bind(window),
       clearTimeout: window.clearTimeout.bind(window),
       diagnostics,
+      ledger: sharedCacheLedger,
+      estimateWeight: (model) => estimateGenericWeight(model, "template"),
       onSizeChange: (size) => { templateCacheSize = size; updateCachedModelCount(); },
     });
     const services: Services = {
       isMobile,
       settings: () => this.settings,
       onSettingsChange: (listener) => {
-        this.settingsSubscribers.add(listener);
-        return () => this.settingsSubscribers.delete(listener);
+        this._a.add(listener);
+        return () => this._a.delete(listener);
       },
       scheduler,
       visibility,
@@ -142,18 +173,31 @@ export default class FastVizPlugin extends Plugin {
       name: getUiStrings().commands.showDiagnostics,
       callback: () => new Notice(JSON.stringify(services.diagnostics.snapshot(), null, 2), 10_000),
     });
-    this.register(() => this.disposeServices());
+    if (typeof this.app?.workspace?.on === "function") {
+      this.registerEvent(this.app.workspace.on("window-close", (_workspaceWin, closedWindow) => {
+        if (closedWindow !== null && closedWindow !== undefined) {
+          scheduler.disposeWindow(closedWindow);
+        }
+        const windowId = lookupWindowScopeId(closedWindow);
+        if (windowId === null) return;
+        plotCache.evictByWindow(windowId);
+        plot2dCache.evictByWindow(windowId);
+        sandboxCache.evictByWindow(windowId);
+        templateCache.evictByWindow(windowId);
+      }));
+    }
+    this.register(() => this._e());
   }
 
   async updateSettings(patch: Partial<FastVizSettings>): Promise<void> {
     this.settings = normalizeSettings({ ...this.settings, ...patch });
-    this.services?.contextPool.setMax(this.effectivePoolLimit(this.settings.maxLiveContexts));
-    this.services?.sandboxPool.setMax(this.effectivePoolLimit(this.settings.maxLiveSandboxes));
+    this.services?.contextPool.setMax(this._c(this.settings.maxLiveContexts));
+    this.services?.sandboxPool.setMax(this._c(this.settings.maxLiveSandboxes));
     this.services?.plotCache.setTtlMs(this.settings.cacheTtlMs);
     this.services?.plot2dCache.setTtlMs(this.settings.cacheTtlMs);
     this.services?.sandboxCache.setTtlMs(this.settings.cacheTtlMs);
     this.services?.templateCache.setTtlMs(this.settings.cacheTtlMs);
-    for (const subscriber of [...this.settingsSubscribers]) {
+    for (const subscriber of [...this._a]) {
       try {
         subscriber(this.settings);
       } catch (error) {
@@ -163,16 +207,16 @@ export default class FastVizPlugin extends Plugin {
     await this.saveData(this.settings);
   }
 
-  private async loadSettings(): Promise<void> {
+  private async _d(): Promise<void> {
     const stored: unknown = await this.loadData();
     this.settings = normalizeSettings(stored);
   }
 
-  private disposeServices(): void {
+  private _e(): void {
     const services = this.services;
     if (services === null) return;
     this.services = null;
-    this.settingsSubscribers.clear();
+    this._a.clear();
     services.samplingWorker?.dispose();
     services.plotCache.dispose();
     services.plot2dCache.dispose();

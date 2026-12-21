@@ -617,16 +617,37 @@ export function validatePlot3DCandidate(
     : origSpec.floorProjection;
   compareField(issues, "floorProjection", expectedFloorProjection, candSpec.floorProjection);
 
+  const normalizeTarget = (target: View3D["target"]): [number, number, number] | undefined => {
+    if (target === undefined) return undefined;
+    if (!Array.isArray(target) || target.length !== 3 || !target.every((v) => typeof v === "number" && Number.isFinite(v))) {
+      return undefined;
+    }
+    return Math.hypot(target[0], target[1], target[2]) > 1e-9 ? [target[0], target[1], target[2]] : undefined;
+  };
+  const expectedTarget = allowed.view !== undefined
+    ? normalizeTarget(allowed.view.target)
+    : normalizeTarget(origSpec.view.target);
   const expectedView: View3D = allowed.view !== undefined
     ? {
       yaw: allowed.view.yaw,
       pitch: Math.min(VIEW_PITCH_MAX, Math.max(VIEW_PITCH_MIN, allowed.view.pitch)),
       distance: Math.min(VIEW_DISTANCE_MAX, Math.max(VIEW_DISTANCE_MIN, allowed.view.distance)),
+      ...(expectedTarget !== undefined ? { target: expectedTarget } : {}),
     }
     : origSpec.view;
   compareField(issues, "view.yaw", expectedView.yaw, candSpec.view.yaw);
   compareField(issues, "view.pitch", expectedView.pitch, candSpec.view.pitch);
   compareField(issues, "view.distance", expectedView.distance, candSpec.view.distance);
+  const actualTarget = normalizeTarget(candSpec.view.target);
+  if (expectedTarget === undefined || actualTarget === undefined) {
+    if (expectedTarget !== actualTarget) {
+      pushDiff(issues, "view.target", expectedTarget, actualTarget);
+    }
+  } else {
+    compareField(issues, "view.target[0]", expectedTarget[0], actualTarget[0]);
+    compareField(issues, "view.target[1]", expectedTarget[1], actualTarget[1]);
+    compareField(issues, "view.target[2]", expectedTarget[2], actualTarget[2]);
+  }
 
   return buildResult(issues);
 }

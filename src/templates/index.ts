@@ -5,157 +5,62 @@ import {
 } from "../core/config/detect";
 import { normalizeLineEndings } from "../core/config/normalizeSource";
 import { FastVizError } from "../core/errors";
+import {
+  BUILTIN_TEMPLATE_DESCRIPTORS,
+  canTemplateSaveSource,
+  getTemplateCapabilities,
+  getTemplateDescriptor,
+  TEMPLATE_DIRECTIVE_MAP,
+} from "../core/config/templateCatalog";
 import type { YamlParser } from "../core/config/plot3dConfig";
-import type { CandidateValidationResult } from "../core/config/validateCandidate";
-import type { Services } from "../main";
 import { dsTemplateFactory } from "./ds";
 import { classifyGraphOrFsmBody, normalizeDsType } from "./ds/parser";
 import { matrixTemplateFactory } from "./matrix";
 import { memTemplateFactory } from "./mem";
-import { PipelineInstance } from "./pipeline/pipelineInstance";
-import { parsePipelineData } from "./pipeline/validate";
+import { pipelineTemplateFactory } from "./pipeline";
+import {
+  type ParsedTemplateSource,
+  type TemplateFactory,
+  type TemplateInstance,
+  type TemplateIO,
+  type TemplateLoadContext,
+} from "./shared/services";
 import { treeTemplateFactory } from "./tree";
 import { vennTemplateFactory } from "./venn";
 
-export interface TemplateSaveOptions {
-  mode?: "in-place" | "needs-manual";
-  reason?: string;
-  validateCandidate?: (
-    candidateBody: string,
-    parseYaml: YamlParser,
-    parseTemplate?: typeof parseTemplateSource,
-  ) => CandidateValidationResult;
-}
+export type {
+  ParsedTemplateSource,
+  TemplateExportActions,
+  TemplateFactory,
+  TemplateInstance,
+  TemplateIO,
+  TemplateLoadContext,
+  TemplateSaveOptions,
+  TemplateScheduler,
+  TemplateServices,
+  TemplateSettingsSource,
+  TemplateThemeOnlyServices,
+  TemplateThemeSource,
+  TemplateVisibility,
+} from "./shared/services";
+export { createThemeOnlyTemplateInstance } from "./shared/services";
 
-export interface TemplateIO {
-  readText(path: string, maxBytes: number): Promise<string>;
-  services: Services;
-  onCopyPng?: (layer: HTMLDivElement) => Promise<void>;
-  onExportPng?: (layer: HTMLDivElement, suffix?: string) => Promise<void>;
-  onSaveSource?: (newBody: string, options?: TemplateSaveOptions) => Promise<boolean>;
-}
-
-export interface TemplateLoadContext {
-  rawSource: string;
-  bodySource: string;
-  directive: string | null;
-  parsedYaml: Record<string, unknown> | null;
-  defaultTemplateId?: string;
-  io: TemplateIO;
-}
-
-export interface TemplateInstance {
-  mount(host: HTMLElement): void;
-  dispose(): void;
-  snapshot?(): unknown;
-  restore?(snapshot: unknown): void;
-}
-
-export interface TemplateFactory {
-  id: string;
-  /** Legacy YAML-object loader (e.g. pipeline-schedule). */
-  load?(params: Record<string, unknown>, io: TemplateIO): Promise<TemplateInstance>;
-  /** Unified loader supporting L1 text, @directives, and L2 inline YAML. */
-  loadContext?(ctx: TemplateLoadContext): Promise<TemplateInstance>;
-  dataPath?(params: Record<string, unknown>): string | null;
-}
-
-export interface ParsedTemplateSource {
-  templateId: string;
-  directive: string | null;
-  rawSource: string;
-  bodySource: string;
-  parsedYaml: Record<string, unknown> | null;
-}
-
-export const TEMPLATE_DIRECTIVE_MAP: Readonly<Record<string, string>> = {
-  venn: "venn",
-  euler: "venn",
-  tree: "tree",
-  bst: "tree",
-  avl: "tree",
-  rbtree: "tree",
-  trie: "tree",
-  segment: "tree",
-  btree: "tree",
-  bplustree: "tree",
-  heap: "tree",
-  ds: "ds",
-  array: "ds",
-  list: "ds",
-  "linked-list": "ds",
-  stack: "ds",
-  queue: "ds",
-  deque: "ds",
-  hash: "ds",
-  "hash-table": "ds",
-  graph: "ds",
-  fsm: "ds",
-  mem: "mem",
-  bitfield: "mem",
-  memory: "mem",
-  struct: "mem",
-  matrix: "matrix",
-  transform: "matrix",
-  pipeline: "pipeline-schedule",
-  "pipeline-schedule": "pipeline-schedule",
+export {
+  BUILTIN_TEMPLATE_DESCRIPTORS,
+  canTemplateSaveSource,
+  getTemplateCapabilities,
+  getTemplateDescriptor,
+  TEMPLATE_DIRECTIVE_MAP,
 };
 
-const MAX_PIPELINE_BYTES = 5 * 1024 * 1024;
 const DIRECTIVE_LINE_RE = /^@([a-zA-Z][a-zA-Z0-9_-]*)\s*$/;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function validatePipelineParams(params: Record<string, unknown>): { dataPath: string; height: number } {
-  const allowed = new Set(["template", "data", "height"]);
-  const unknown = Object.keys(params).find((key) => !allowed.has(key));
-  if (unknown !== undefined) throw new FastVizError("CONFIG_UNKNOWN_KEY", `fastviz 配置包含未知键“${unknown}”。`);
-  if (params.template !== undefined && params.template !== "pipeline-schedule" && params.template !== "pipeline") {
-    throw new FastVizError("CONFIG_INVALID", "template 必须是 pipeline-schedule。");
-  }
-  if (typeof params.data !== "string" || params.data.trim() === "" || params.data.length > 200) {
-    throw new FastVizError("CONFIG_INVALID", "data 必须是 1 到 200 个字符的 Vault 相对路径。");
-  }
-  const dataPath = params.data.trim().replace(/\\/g, "/");
-  const parts = dataPath.split("/");
-  if (dataPath.startsWith("/") || /^[a-zA-Z]:/.test(dataPath)
-    || parts.some((part) => part === ".." || part === "" || part === ".") || dataPath.includes("\0")) {
-    throw new FastVizError("CONFIG_INVALID", "data 必须是 Vault 内的相对路径，不能包含空路径段或 ..。");
-  }
-  if (!/\.json$/i.test(dataPath)) throw new FastVizError("CONFIG_INVALID", "流水线 data 文件必须使用 .json 扩展名。");
-  const rawHeight = params.height ?? 640;
-  if (typeof rawHeight !== "number" || !Number.isFinite(rawHeight) || !Number.isInteger(rawHeight)) {
-    throw new FastVizError("CONFIG_INVALID", "height 必须是有限整数。");
-  }
-  if (rawHeight < 120 || rawHeight > 2400) throw new FastVizError("CONFIG_LIMIT", "height 必须在 120 到 2400 像素之间。");
-  return { dataPath, height: rawHeight };
-}
-
-const pipelineFactory: TemplateFactory = {
-  id: "pipeline-schedule",
-  dataPath(params): string {
-    return validatePipelineParams(params).dataPath;
-  },
-  async load(params, io): Promise<TemplateInstance> {
-    const { dataPath, height } = validatePipelineParams(params);
-    const text = await io.readText(dataPath, MAX_PIPELINE_BYTES);
-    const data = parsePipelineData(text);
-    return new PipelineInstance({
-      data,
-      height,
-      scheduler: io.services.scheduler,
-      theme: io.services.theme,
-      diagnostics: io.services.diagnostics,
-      visibility: io.services.visibility,
-      isMobile: io.services.isMobile,
-    });
-  },
-};
-
 const factories = new Map<string, TemplateFactory>([
-  [pipelineFactory.id, pipelineFactory],
+  [pipelineTemplateFactory.id, pipelineTemplateFactory],
   [vennTemplateFactory.id, vennTemplateFactory],
   [treeTemplateFactory.id, treeTemplateFactory],
   [dsTemplateFactory.id, dsTemplateFactory],

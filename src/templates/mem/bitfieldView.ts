@@ -3,10 +3,11 @@ import type { Diagnostics } from "../../core/runtime/diagnostics";
 import { ResourceBag } from "../../core/runtime/resourceBag";
 import type { PlotStyle, ReadoutValue, ThemeInfo } from "../../core/types";
 import { getPlotStylePreset, getSandboxStylePalette } from "../../render/styles";
-import { createSvgElement, setSvgAttributes } from "../../render/svg/svgUtil";
+import { appendSvg, createSvgElement, setSvgAttributes } from "../../render/svg/svgUtil";
 import type { TemplateFrameElements } from "../shared/templateFrame";
 import {
   buildBitfieldRowSegments,
+  chooseResponsiveBitsPerRow,
   decodeIeee754,
   extractFieldBits,
   formatBinary,
@@ -14,6 +15,7 @@ import {
   getBit,
   maskForBits,
   toSignedTwosComplement,
+  visualSlotToBitIndex,
 } from "./bitfield";
 import type { BitfieldSpec } from "./schema";
 
@@ -105,32 +107,38 @@ export class BitfieldSubView {
       muted: palette.muted,
     };
 
-    const segments = buildBitfieldRowSegments(spec);
-    const rowCount = Math.max(1, Math.ceil(spec.bits / spec.bitsPerRow));
-    const showByteRuler = rowCount > 1 && spec.bitsPerRow % 8 === 0;
-    const leftMargin = showByteRuler ? 58 : 20;
-    const rightMargin = 20;
-    const topMargin = 18;
-    const bottomMargin = 18;
+    const measuredW = Math.round(frame.stage.clientWidth || frame.root.clientWidth || 0);
+    const effectiveBitsPerRow = chooseResponsiveBitsPerRow(spec, measuredW > 0 ? measuredW - 12 : 0);
+    const segments = buildBitfieldRowSegments(spec, effectiveBitsPerRow);
+    const rowCount = Math.max(1, Math.ceil(spec.bits / effectiveBitsPerRow));
+    const showByteRuler = rowCount > 1 && effectiveBitsPerRow % 8 === 0;
+    const leftMargin = showByteRuler ? 54 : 16;
+    const rightMargin = 16;
+    const topMargin = 16;
+    const bottomMargin = 16;
 
-    const cellW = spec.bitsPerRow <= 8
-      ? 48
-      : (spec.bitsPerRow <= 16 ? 34 : (spec.bitsPerRow <= 32 ? 22 : 14));
-    const gridW = spec.bitsPerRow * cellW;
-    const rulerH = 18;
-    const fieldBandH = spec.interactive ? 28 : 42;
-    const bitBoxH = spec.interactive ? 30 : 0;
-    const rowGap = spec.interactive ? 18 : 14;
+    const minInteractiveCell = spec.interactive ? 32 : 22;
+    const cellW = effectiveBitsPerRow <= 8
+      ? Math.max(minInteractiveCell, 34)
+      : (effectiveBitsPerRow <= 16 ? Math.max(minInteractiveCell, 34) : (effectiveBitsPerRow <= 32 ? (spec.interactive ? 24 : 22) : 16));
+    const gridW = effectiveBitsPerRow * cellW;
+    const rulerH = 20;
+    const fieldBandH = spec.interactive ? 30 : 42;
+    const bitBoxH = spec.interactive ? 34 : 0;
+    const rowGap = spec.interactive ? 16 : 14;
     const rowTotalH = rulerH + fieldBandH + bitBoxH;
 
     const totalW = leftMargin + gridW + rightMargin;
     const totalH = topMargin + rowCount * rowTotalH + Math.max(0, rowCount - 1) * rowGap + bottomMargin;
+    const needsLocalScroll = measuredW > 0 && totalW > measuredW + 4;
+    frame.root.classList.toggle("fv-mem-scroll", needsLocalScroll);
 
     const svg = createSvgElement("svg");
     setSvgAttributes(svg, {
       class: "fv-mem-svg fv-mem-bitfield-svg",
       width: totalW,
       height: totalH,
+      "data-effective-bits-per-row": effectiveBitsPerRow,
       role: "img",
       "aria-label": spec.title ?? "Bitfield diagram",
     });
@@ -138,54 +146,22 @@ export class BitfieldSubView {
     const monoFont = "var(--font-monospace, ui-monospace, SFMono-Regular, Menlo, monospace)";
     const uiFont = theme.fontFamily || "sans-serif";
 
-    // Draw row rulers & byte offset labels
     for (let row = 0; row < rowCount; row += 1) {
       const rowY = topMargin + row * (rowTotalH + rowGap);
-
       if (showByteRuler) {
-        const byteOffset = (row * spec.bitsPerRow) / 8;
-        const offsetText = createSvgElement("text");
-        setSvgAttributes(offsetText, {
-          x: leftMargin - 10,
-          y: rowY + rulerH + (fieldBandH + bitBoxH) / 2,
-          fill: palette.muted,
-          "font-family": monoFont,
-          "font-size": 11,
-          "text-anchor": "end",
-          "dominant-baseline": "central",
-        });
-        offsetText.textContent = formatOffsetHex(byteOffset);
-        svg.append(offsetText);
+        appendSvg(svg, "text", { x: leftMargin - 8, y: rowY + rulerH + (fieldBandH + bitBoxH) / 2, fill: palette.muted, "font-family": monoFont, "font-size": 12, "text-anchor": "end", "dominant-baseline": "central" }, formatOffsetHex((row * effectiveBitsPerRow) / 8));
       }
-
-      const bitsInRow = Math.min(spec.bitsPerRow, spec.bits - row * spec.bitsPerRow);
+      const bitsInRow = Math.min(effectiveBitsPerRow, spec.bits - row * effectiveBitsPerRow);
       for (let col = 0; col < bitsInRow; col += 1) {
-        const visualSlot = row * spec.bitsPerRow + col;
+        const visualSlot = row * effectiveBitsPerRow + col;
         const bitLabel = spec.bitOrder === "msb"
-          ? spec.bits - 1 - visualSlot
-          : (rowCount > 1 ? col : visualSlot);
-        const showTick =
-          spec.bitsPerRow <= 32 ||
-          col === 0 ||
-          col === bitsInRow - 1 ||
-          col % 4 === 0;
-        if (!showTick) continue;
-
-        const tick = createSvgElement("text");
-        setSvgAttributes(tick, {
-          x: leftMargin + col * cellW + cellW / 2,
-          y: rowY + rulerH - 5,
-          fill: palette.muted,
-          "font-family": monoFont,
-          "font-size": cellW >= 20 ? 9.5 : 8,
-          "text-anchor": "middle",
-        });
-        tick.textContent = String(bitLabel);
-        svg.append(tick);
+          ? visualSlotToBitIndex(visualSlot, spec.bits, "msb")
+          : (spec.interactive ? visualSlotToBitIndex(visualSlot, spec.bits, "lsb") : (rowCount > 1 ? col : visualSlot));
+        if (effectiveBitsPerRow > 32 && col !== 0 && col !== bitsInRow - 1 && col % 4 !== 0) continue;
+        appendSvg(svg, "text", { class: "fv-mem-bit-ruler-tick", x: leftMargin + col * cellW + cellW / 2, y: rowY + rulerH - 5, fill: palette.muted, "font-family": monoFont, "font-size": cellW >= 30 ? 12 : (cellW >= 20 ? 10.5 : 9), "text-anchor": "middle" }, String(bitLabel));
       }
     }
 
-    // Draw field spans & optional clickable bit boxes
     for (const seg of segments) {
       const rowY = topMargin + seg.row * (rowTotalH + rowGap);
       const bandY = rowY + rulerH;
@@ -194,50 +170,23 @@ export class BitfieldSubView {
       const baseColor = seg.field.color ?? colors[seg.fieldIndex % colors.length] ?? palette.accent;
       const isActive = activeFieldIndex === seg.fieldIndex;
 
-      const group = createSvgElement("g");
-      setSvgAttributes(group, {
-        class: "fv-mem-field-group",
-        "data-field-index": seg.fieldIndex,
-        "data-field-name": seg.field.name,
+      const group = appendSvg(svg, "g", { class: "fv-mem-field-group", "data-field-index": seg.fieldIndex, "data-field-name": seg.field.name });
+      const bandGroup = appendSvg(group, "g", {
+        class: "fv-mem-field-band fv-svg-interactive", "data-field-index": seg.fieldIndex,
+        ...(seg.isContinuation ? { "data-continuation": "prev" } : {}),
+        ...(seg.continuesNext ? { "data-continues-next": "true" } : {}),
       });
-
-      const bandGroup = createSvgElement("g");
-      setSvgAttributes(bandGroup, {
-        class: "fv-mem-field-band fv-svg-interactive",
-        "data-field-index": seg.fieldIndex,
+      const rect = appendSvg(bandGroup, "rect", {
+        x: x + 0.75, y: bandY, width: Math.max(2, w - 1.5), height: fieldBandH, rx: 4,
+        fill: baseColor, "fill-opacity": this.bandFillOpacity(isActive, isDark), stroke: baseColor, "stroke-width": isActive ? 2 : 1.2,
+        ...(seg.isContinuation || seg.continuesNext ? { "stroke-dasharray": "6 2" } : {}),
       });
-
-      const rect = createSvgElement("rect");
-      setSvgAttributes(rect, {
-        x: x + 0.75,
-        y: bandY,
-        width: Math.max(2, w - 1.5),
-        height: fieldBandH,
-        rx: 4,
-        fill: baseColor,
-        "fill-opacity": this.bandFillOpacity(isActive, isDark),
-        stroke: baseColor,
-        "stroke-width": isActive ? 2 : 1.2,
-      });
-      bandGroup.append(rect);
-
-      const maxChars = Math.max(2, Math.floor((w - 8) / 6.8));
-      const suffix = !seg.isContinuation && w >= 66 ? ` (${seg.field.bits}b)` : "";
-      const displayLabel = truncateText(`${seg.label}${suffix}`, maxChars);
-      const labelEl = createSvgElement("text");
-      setSvgAttributes(labelEl, {
-        x: x + w / 2,
-        y: bandY + fieldBandH / 2,
-        fill: palette.text,
-        "font-family": uiFont,
-        "font-size": w < 30 ? 9.5 : 11.5,
-        "font-weight": isActive ? 700 : 600,
-        "text-anchor": "middle",
-        "dominant-baseline": "central",
-      });
-      labelEl.textContent = displayLabel;
-      bandGroup.append(labelEl);
-
+      const maxChars = Math.max(2, Math.floor((w - 8) / 7));
+      const suffix = !seg.isContinuation && !seg.continuesNext && w >= 66 ? ` (${seg.field.bits}b)` : "";
+      const labelEl = appendSvg(bandGroup, "text", {
+        x: x + w / 2, y: bandY + fieldBandH / 2, fill: palette.text, "font-family": uiFont, "font-size": w < 32 ? 10.5 : 12,
+        "font-weight": isActive ? 700 : 600, "text-anchor": "middle", "dominant-baseline": "central",
+      }, truncateText(`${seg.label}${suffix}`, maxChars));
       const bandList = this.fieldBands.get(seg.fieldIndex) ?? [];
       bandList.push({ rect, label: labelEl, baseColor });
       this.fieldBands.set(seg.fieldIndex, bandList);
@@ -246,87 +195,35 @@ export class BitfieldSubView {
         if (ev.pointerType === "touch") return;
         callbacks.onFieldInspect(seg.fieldIndex);
       }) as EventListener);
+      svgRes.listen(bandGroup, "click", () => callbacks.onFieldInspect(seg.fieldIndex));
 
-      // Mobile tap & desktop click on field band inspects the field
-      svgRes.listen(bandGroup, "click", () => {
-        callbacks.onFieldInspect(seg.fieldIndex);
-      });
-
-      group.append(bandGroup);
-
-      // Clickable 0/1 bit cells when interactive
       if (spec.interactive) {
         const bitY = bandY + fieldBandH + 2;
         seg.bitIndices.forEach((bitIndex, localIdx) => {
           const bx = leftMargin + (seg.startCol + localIdx) * cellW;
           const bitVal = getBit(currentBits, bitIndex);
-
-          const bitGroup = createSvgElement("g");
-          setSvgAttributes(bitGroup, {
-            class: "fv-mem-bit-cell fv-svg-interactive",
-            "data-bit-index": bitIndex,
-            "data-bit-value": bitVal,
-            role: "button",
-            tabindex: 0,
-            "aria-label": `Bit ${bitIndex} (${seg.field.name}): ${bitVal}`,
+          const bitGroup = appendSvg(group, "g", {
+            class: "fv-mem-bit-cell fv-svg-interactive", "data-bit-index": bitIndex, "data-bit-value": bitVal,
+            role: "button", tabindex: 0, "aria-label": `Bit ${bitIndex} (${seg.field.name}): ${bitVal}`,
           });
-
-          const bitRect = createSvgElement("rect");
-          setSvgAttributes(bitRect, {
-            x: bx + 0.75,
-            y: bitY,
-            width: Math.max(2, cellW - 1.5),
-            height: bitBoxH - 2,
-            rx: 3,
-            fill: bitVal === 1 ? baseColor : palette.panel,
-            "fill-opacity": bitVal === 1 ? (isDark ? 0.42 : 0.25) : 1,
-            stroke: bitVal === 1 ? baseColor : palette.border,
-            "stroke-width": bitVal === 1 ? 1.4 : 1,
+          const bitRect = appendSvg(bitGroup, "rect", {
+            x: bx + 0.75, y: bitY, width: Math.max(2, cellW - 1.5), height: bitBoxH - 2, rx: 3,
+            fill: bitVal === 1 ? baseColor : palette.panel, "fill-opacity": bitVal === 1 ? (isDark ? 0.42 : 0.25) : 1,
+            stroke: bitVal === 1 ? baseColor : palette.border, "stroke-width": bitVal === 1 ? 1.4 : 1,
           });
-          bitGroup.append(bitRect);
-
-          const bitText = createSvgElement("text");
-          setSvgAttributes(bitText, {
-            x: bx + cellW / 2,
-            y: bitY + (bitBoxH - 2) / 2,
-            fill: bitVal === 1 ? palette.text : palette.muted,
-            "font-family": monoFont,
-            "font-size": cellW >= 20 ? 12 : 10,
-            "font-weight": bitVal === 1 ? 700 : 500,
-            "text-anchor": "middle",
-            "dominant-baseline": "central",
-          });
-          bitText.textContent = String(bitVal);
-          bitGroup.append(bitText);
-
-          this.bitCells.set(bitIndex, {
-            group: bitGroup,
-            rect: bitRect,
-            text: bitText,
-            fieldName: seg.field.name,
-            fieldColor: baseColor,
-          });
-
-          const onFlip = (): void => {
-            callbacks.onBitToggle(bitIndex, seg.fieldIndex);
-          };
-
-          svgRes.listen(bitGroup, "click", (ev) => {
-            ev.stopPropagation();
-            onFlip();
-          });
+          const bitText = appendSvg(bitGroup, "text", {
+            x: bx + cellW / 2, y: bitY + (bitBoxH - 2) / 2, fill: bitVal === 1 ? palette.text : palette.muted,
+            "font-family": monoFont, "font-size": cellW >= 20 ? 12.5 : 11, "font-weight": bitVal === 1 ? 700 : 500,
+            "text-anchor": "middle", "dominant-baseline": "central",
+          }, String(bitVal));
+          this.bitCells.set(bitIndex, { group: bitGroup, rect: bitRect, text: bitText, fieldName: seg.field.name, fieldColor: baseColor });
+          const onFlip = (): void => callbacks.onBitToggle(bitIndex, seg.fieldIndex);
+          svgRes.listen(bitGroup, "click", (ev) => { ev.stopPropagation(); onFlip(); });
           svgRes.listen(bitGroup, "keydown", ((ev: KeyboardEvent) => {
-            if (ev.key === "Enter" || ev.key === " ") {
-              ev.preventDefault();
-              onFlip();
-            }
+            if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); onFlip(); }
           }) as EventListener);
-
-          group.append(bitGroup);
         });
       }
-
-      svg.append(group);
     }
 
     this.svg = svg;

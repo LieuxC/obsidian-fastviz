@@ -1,15 +1,19 @@
 import { describe, expect, it } from "vitest";
 import * as THREE from "three";
+import { parsePlot3D } from "../../src/core/config/plot3dConfig";
 import { Diagnostics } from "../../src/core/runtime/diagnostics";
+import { samplePlot3D } from "../../src/core/runtime/plotModel";
 import { makeBoxTransform } from "../../src/core/math";
 import type { Curve3DData, SurfaceData } from "../../src/core/types";
 import {
   buildCurve3DGeometry,
+  buildFloorProjectionGeometry,
   buildSurfaceBorderGeometry,
   buildSurfaceGeometry,
   buildSurfaceGridGeometry,
   buildVector3DGeometry,
   disposeSurfaceGeometry,
+  updateFloorProjectionGeometry,
   updateSurfaceGeometry,
 } from "../../src/render/three/surfaceGeometry";
 
@@ -146,10 +150,14 @@ describe("3D surface geometry", () => {
       box,
       false,
       diagnostics,
+      3,
     );
     expect(solidVec.valid).toBe(true);
     expect(solidVec.boxLength).toBeGreaterThan(1);
-    expect(solidVec.shaftGeometry.getAttribute("position").count).toBe(2);
+    // Screen-space thick segment quad uses 4 vertices (6 indices) + aOther/aSide attributes
+    expect(solidVec.shaftGeometry.getAttribute("position").count).toBe(4);
+    expect(solidVec.shaftGeometry.getAttribute("aOther").count).toBe(4);
+    expect(solidVec.shaftGeometry.getAttribute("aSide").count).toBe(4);
     expect(solidVec.headGeometry.getAttribute("position").count).toBeGreaterThan(0);
 
     const dashedVec = buildVector3DGeometry(
@@ -192,5 +200,123 @@ describe("3D surface geometry", () => {
     disposeSurfaceGeometry(invalidVec.shaftGeometry, diagnostics);
     disposeSurfaceGeometry(invalidVec.headGeometry, diagnostics);
     expect(diagnostics.snapshot().geometries).toBe(0);
+  });
+
+  it("S4.3a: omits any WebGL triangle touching or crossing column 41 on z=sqrt((x-0.125)^2-0.0025) and parametric gaps", () => {
+    const compiled = parsePlot3D("z: sqrt((x-0.125)^2-0.0025)", () => ({
+      z: "sqrt((x-0.125)^2-0.0025)",
+      x: [-5, 5],
+      y: [-5, 5],
+      zRange: [0, 5.2],
+      resolution: 80,
+    }));
+    const s = samplePlot3D(compiled, [], 80, { min: 0, max: 5.2 })[0]!;
+    const box = makeBoxTransform({ x: { min: -5, max: 5 }, y: { min: -5, max: 5 }, z: { min: 0, max: 5.2 } });
+    const geo = buildSurfaceGeometry(THREE, s, box, { min: 0, max: 5.2 }, "fresh");
+    const idx = geo.getIndex()!.array;
+    expect(idx.length).toBeGreaterThan(0);
+
+    let leftSeen = false;
+    let rightSeen = false;
+    for (let t = 0; t + 2 < idx.length; t += 3) {
+      const i0 = idx[t]!;
+      const i1 = idx[t + 1]!;
+      const i2 = idx[t + 2]!;
+      expect(s.valid[i0]).toBe(1);
+      expect(s.valid[i1]).toBe(1);
+      expect(s.valid[i2]).toBe(1);
+      const cols = [i0 % 81, i1 % 81, i2 % 81];
+      expect(cols.includes(41)).toBe(false);
+      expect(Math.min(...cols) < 41 && Math.max(...cols) > 41).toBe(false);
+      if (Math.max(...cols) <= 40) leftSeen = true;
+      if (Math.min(...cols) >= 42) rightSeen = true;
+    }
+    expect(leftSeen).toBe(true);
+    expect(rightSeen).toBe(true);
+    geo.dispose();
+  });
+
+  it("S4.3b: aligns wireframe, border, and floor projection layers to the valid triangle mask and updates cleanly when the hole moves", () => {
+    const compiled = parsePlot3D("z: sqrt((x - a)^2 - 0.0025)", () => ({
+      z: "sqrt((x - a)^2 - 0.0025)",
+      params: { a: [-2, 2, 0.125] },
+      x: [-5, 5],
+      y: [-5, 5],
+      zRange: [0, 6.5],
+      resolution: 80,
+    }));
+    const box = makeBoxTransform({ x: { min: -5, max: 5 }, y: { min: -5, max: 5 }, z: { min: 0, max: 6.5 } });
+
+    const assertNoSegmentCrossesNormX = (pos: ArrayLike<number>, gapNormX: number): { left: boolean; right: boolean } => {
+      let left = false;
+      let right = false;
+      for (let i = 0; i + 5 < pos.length; i += 6) {
+        const x0 = pos[i]!;
+        const x1 = pos[i + 3]!;
+        const lo = Math.min(x0, x1);
+        const hi = Math.max(x0, x1);
+        expect(lo < gapNormX - 1e-4 && hi > gapNormX + 1e-4).toBe(false);
+        if (hi < gapNormX) left = true;
+        if (lo > gapNormX) right = true;
+      }
+      return { left, right };
+    };
+
+    // Initial position a = 0.125 (col 41, normalized x = 0.125 / 5 = 0.025)
+    const s1 = samplePlot3D(compiled, [0.125], 80, { min: 0, max: 6.5 })[0]!;
+    const grid1 = buildSurfaceGridGeometry(THREE, s1, box, true);
+    const border1 = buildSurfaceBorderGeometry(THREE, s1, box);
+    const floor1 = buildFloorProjectionGeometry(THREE, s1, box, { min: 0, max: 6.5 }, "fresh");
+
+    const g1Sides = assertNoSegmentCrossesNormX(grid1.getAttribute("position").array, 0.025);
+    const b1Sides = assertNoSegmentCrossesNormX(border1.getAttribute("position").array, 0.025);
+    expect(g1Sides).toEqual({ left: true, right: true });
+    expect(b1Sides).toEqual({ left: true, right: true });
+    for (let t = 0; t + 2 < floor1.getIndex()!.array.length; t += 3) {
+      const cols = [
+        floor1.getIndex()!.array[t]! % 81,
+        floor1.getIndex()!.array[t + 1]! % 81,
+        floor1.getIndex()!.array[t + 2]! % 81,
+      ];
+      expect(cols.includes(41)).toBe(false);
+      expect(Math.min(...cols) < 41 && Math.max(...cols) > 41).toBe(false);
+    }
+
+    // Move hole via parameter a -> 1.125 (col 49, normalized x = 1.125 / 5 = 0.225): old gap closes, new gap opens with zero stale lines
+    const s2 = samplePlot3D(compiled, [1.125], 80, { min: 0, max: 6.5 })[0]!;
+    expect(s2.valid[40 * 81 + 41]).toBe(1);
+    expect(s2.valid[40 * 81 + 49]).toBe(0);
+    const grid2 = buildSurfaceGridGeometry(THREE, s2, box, true);
+    const border2 = buildSurfaceBorderGeometry(THREE, s2, box);
+    const floor2 = updateFloorProjectionGeometry(THREE, floor1, s2, box, { min: 0, max: 6.5 }, "fresh");
+
+    const g2Sides = assertNoSegmentCrossesNormX(grid2.getAttribute("position").array, 0.225);
+    const b2Sides = assertNoSegmentCrossesNormX(border2.getAttribute("position").array, 0.225);
+    expect(g2Sides).toEqual({ left: true, right: true });
+    expect(b2Sides).toEqual({ left: true, right: true });
+    for (let t = 0; t + 2 < floor2.getIndex()!.array.length; t += 3) {
+      const cols = [
+        floor2.getIndex()!.array[t]! % 81,
+        floor2.getIndex()!.array[t + 1]! % 81,
+        floor2.getIndex()!.array[t + 2]! % 81,
+      ];
+      expect(cols.includes(49)).toBe(false);
+      expect(Math.min(...cols) < 49 && Math.max(...cols) > 49).toBe(false);
+    }
+
+    // Detached 1-row valid strip with 0 surface triangles emits 0 floating grid/border segments
+    const detached = surface([1, 1, 0, 0]);
+    const detachedGrid = buildSurfaceGridGeometry(THREE, detached, box, true);
+    const detachedBorder = buildSurfaceBorderGeometry(THREE, detached, box);
+    expect(detachedGrid.getAttribute("position").count).toBe(0);
+    expect(detachedBorder.getAttribute("position").count).toBe(0);
+
+    grid1.dispose();
+    border1.dispose();
+    grid2.dispose();
+    border2.dispose();
+    floor2.dispose();
+    detachedGrid.dispose();
+    detachedBorder.dispose();
   });
 });

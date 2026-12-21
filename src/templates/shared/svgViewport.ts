@@ -24,6 +24,8 @@ export interface SvgViewportOptions {
   diagnostics?: Diagnostics;
   isMobile?: boolean;
   showZoomHud?: boolean;
+  /** When true, the caller feeds container widths via handleContainerWidth() instead of registering a duplicate ResizeObserver. */
+  externalWidthObserver?: boolean;
 }
 
 interface DesktopDragState {
@@ -80,6 +82,7 @@ export class SvgViewportController implements Renderable {
   private readonly minHeight: number;
   private readonly maxHeight: number;
   private readonly isMobile: boolean;
+  private hudBar: HTMLDivElement | null = null;
   private hud: HTMLDivElement | null = null;
   private svg: SVGSVGElement | null = null;
   private baseBox: SvgViewBox | null = null;
@@ -92,6 +95,8 @@ export class SvgViewportController implements Renderable {
   private readonly activeTouches = new Map<number, { x: number; y: number }>();
   private touchGesture: TouchGestureState | null = null;
   private viewBoxDirty = false;
+  private resizeRafId: number | null = null;
+  private pendingResizeWidth: number | null = null;
   private disposed = false;
 
   constructor(private readonly options: SvgViewportOptions) {
@@ -213,6 +218,13 @@ export class SvgViewportController implements Renderable {
     return clientToSvgPoint(this.svg, this.cameraBox, clientX, clientY);
   }
 
+  handleContainerWidth(width: number): void {
+    if (this.disposed || this.options.explicitHeight !== undefined) return;
+    const rounded = Math.round(width);
+    if (!(rounded > 0) || rounded === this.lastMeasuredWidth) return;
+    this.syncStageHeight(rounded);
+  }
+
   renderFrame(): void {
     if (this.disposed || !this.viewBoxDirty) return;
     this.flushViewBox();
@@ -221,11 +233,19 @@ export class SvgViewportController implements Renderable {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    const win = this.stage.ownerDocument?.defaultView ?? null;
+    if (this.resizeRafId !== null && win !== null && typeof win.cancelAnimationFrame === "function") {
+      win.cancelAnimationFrame(this.resizeRafId);
+    }
+    this.resizeRafId = null;
+    this.pendingResizeWidth = null;
     this.options.scheduler?.cancel(this);
     this.activeTouches.clear();
     this.desktopDrag = null;
     this.touchGesture = null;
     this.stage.classList.remove("is-panning", "is-touch-active", "is-mobile-guard");
+    this.hudBar?.remove();
+    this.hudBar = null;
     this.hud?.remove();
     this.hud = null;
     this.svg = null;
@@ -234,7 +254,9 @@ export class SvgViewportController implements Renderable {
 
   private buildHud(): void {
     const hudStrings = getUiStrings().hud;
-    const hud = this.stage.createDiv({ cls: "fv-viewport-hud" });
+    const bar = this.stage.createDiv({ cls: "fv-viewport-bar" });
+    bar.createDiv({ cls: "fv-viewport-status" });
+    const hud = bar.createDiv({ cls: "fv-viewport-hud" });
     const zoomInBtn = hud.createEl("button", {
       cls: "fastviz-hud-btn fv-viewport-zoom-in",
       text: "+",
@@ -251,8 +273,8 @@ export class SvgViewportController implements Renderable {
     const swallow = (event: Event): void => {
       event.stopPropagation();
     };
-    this.resources.listen(hud, "pointerdown", swallow);
-    this.resources.listen(hud, "dblclick", swallow);
+    this.resources.listen(bar, "pointerdown", swallow);
+    this.resources.listen(bar, "dblclick", swallow);
     this.resources.listen(zoomInBtn, "click", (event) => {
       event.stopPropagation();
       this.zoomBy(HUD_ZOOM_STEP);
@@ -261,13 +283,15 @@ export class SvgViewportController implements Renderable {
       event.stopPropagation();
       this.zoomBy(1 / HUD_ZOOM_STEP);
     });
+    this.hudBar = bar;
     this.hud = hud;
   }
 
   private isInsideHud(target: EventTarget | null): boolean {
-    if (this.hud === null || target === null) return false;
-    if (typeof this.hud.contains === "function") {
-      return this.hud.contains(target as Node);
+    const container = this.hudBar ?? this.hud;
+    if (container === null || target === null) return false;
+    if (typeof container.contains === "function") {
+      return container.contains(target as Node);
     }
     return false;
   }
@@ -371,6 +395,16 @@ export class SvgViewportController implements Renderable {
       this.reset();
     }) as EventListener);
 
+    this.resources.listen(this.stage, "focusin", () => {
+      this.zoomEnabled = true;
+    });
+    this.resources.listen(this.stage, "keydown", ((event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        this.zoomEnabled = false;
+        this.setTouchActive(false);
+      }
+    }) as EventListener);
+
     const doc = this.stage.ownerDocument;
     if (doc !== null && typeof doc.addEventListener === "function") {
       this.resources.listen(doc, "pointerdown", ((event: PointerEvent) => {
@@ -394,17 +428,39 @@ export class SvgViewportController implements Renderable {
       }));
     }
 
-    const Observer = ownerResizeObserver(this.stage.ownerDocument?.defaultView ?? null);
+    if (this.options.externalWidthObserver === true) return;
+
+    const win = this.stage.ownerDocument?.defaultView ?? null;
+    const Observer = ownerResizeObserver(win);
     if (Observer !== null) {
+      const target = this.stage.parentElement ?? this.stage;
       const observer = new Observer((entries) => {
         if (this.disposed || this.options.explicitHeight !== undefined) return;
-        const entryWidth = entries[0]?.contentRect?.width;
+        const entry = entries[0];
+        const boxSize = entry?.contentBoxSize;
+        const entryWidth = boxSize !== undefined && boxSize.length > 0 && boxSize[0] !== undefined && boxSize[0].inlineSize > 0
+          ? boxSize[0].inlineSize
+          : entry?.contentRect?.width;
         const rawWidth = entryWidth !== undefined && entryWidth > 0 ? entryWidth : this.stage.clientWidth;
         const rounded = Math.round(rawWidth);
-        if (rounded <= 0 || rounded === this.lastMeasuredWidth) return;
-        this.syncStageHeight(rounded);
+        if (!(rounded > 0) || rounded === this.lastMeasuredWidth) return;
+        this.pendingResizeWidth = rounded;
+        if (this.resizeRafId !== null) return;
+        if (win !== null && typeof win.requestAnimationFrame === "function") {
+          this.resizeRafId = win.requestAnimationFrame(() => {
+            this.resizeRafId = null;
+            const nextWidth = this.pendingResizeWidth;
+            this.pendingResizeWidth = null;
+            if (!this.disposed && nextWidth !== null && nextWidth > 0 && nextWidth !== this.lastMeasuredWidth) {
+              this.syncStageHeight(nextWidth);
+            }
+          });
+        } else {
+          this.pendingResizeWidth = null;
+          this.syncStageHeight(rounded);
+        }
       });
-      observer.observe(this.stage);
+      observer.observe(target);
       this.resources.observe(observer);
     }
   }

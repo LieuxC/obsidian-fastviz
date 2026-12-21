@@ -18,7 +18,6 @@ export {
   LinearSRGBColorSpace,
   Mesh,
   MeshBasicMaterial,
-  MeshPhongMaterial,
   MeshPhysicalMaterial,
   NoColorSpace,
   NoToneMapping,
@@ -31,6 +30,7 @@ export {
   ShaderMaterial,
   Sprite,
   SpriteMaterial,
+  Vector2,
   Vector3,
   WebGLRenderer,
 } from "three";

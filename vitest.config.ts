@@ -5,6 +5,6 @@ export default defineConfig({
     environment: "node",
     setupFiles: ["tests/setupDom.ts"],
     include: ["tests/**/*.test.ts"],
-    passWithNoTests: true,
+    passWithNoTests: false,
   },
 });

@@ -476,13 +476,14 @@ describe("Acceptance R1: plot & plot3d round-trips, exclusions, and Obsidian chi
     expect(hostEl.querySelectorAll(".fastviz-vector-head")).toHaveLength(1);
     const initialDotX = Number(hostEl.querySelector(".fastviz-point-dot")?.getAttribute("cx"));
 
-    // Click preset button -> updates readoutBar synchronously & re-renders SVG on scheduler flush
+    // Click preset button -> S5.2b keeps readoutBar synced with visible SVG before RAF, then commits both atomically on flush
     const presetBtn = hostEl.querySelector(".fastviz-param-preset-btn")!;
     expect(presetBtn.textContent).toBe("放大");
     presetBtn.dispatchEvent({ type: "click" });
-    expect(readoutBar.querySelectorAll(".fastviz-readout-value").map((n) => n.textContent)).toEqual(["4.00"]);
+    expect(readoutBar.querySelectorAll(".fastviz-readout-value").map((n) => n.textContent)).toEqual(["1.00"]);
 
     env.flushRaf();
+    expect(readoutBar.querySelectorAll(".fastviz-readout-value").map((n) => n.textContent)).toEqual(["4.00"]);
     const updatedDotX = Number(hostEl.querySelector(".fastviz-point-dot")?.getAttribute("cx"));
     expect(updatedDotX).toBeGreaterThan(initialDotX);
 

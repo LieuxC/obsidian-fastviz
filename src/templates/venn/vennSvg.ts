@@ -1,5 +1,5 @@
 import type { SandboxPalette } from "../../render/styles";
-import { createSvgElement, setSvgAttributes } from "../../render/svg/svgUtil";
+import { appendSvg, createSvgElement, setSvgAttributes } from "../../render/svg/svgUtil";
 import type { VennLayoutResult, VennShape, VennSpec } from "./schema";
 
 export interface VennSvgRefs {
@@ -92,212 +92,87 @@ export function buildVennSvg(options: {
     "font-family": palette.font,
   });
 
-  // 1. <defs>: clipPaths for each set + exact subtraction masks for every atomic region m with outside sets
-  const defs = createSvgElement("defs");
-
+  const defs = appendSvg(svg, "defs");
   for (const shape of shapes) {
-    const cp = createSvgElement("clipPath");
-    cp.setAttribute("id", `${uid}-clip-${shape.setIndex}`);
+    const cp = appendSvg(defs, "clipPath", { id: `${uid}-clip-${shape.setIndex}` });
     cp.append(createShapeElement(shape));
-    defs.append(cp);
   }
-
   for (let m = 0; m < regionCount; m += 1) {
     const outsideIndices: number[] = [];
-    for (let i = 0; i < n; i += 1) {
-      if (((m >> i) & 1) === 0) outsideIndices.push(i);
-    }
+    for (let i = 0; i < n; i += 1) if (((m >> i) & 1) === 0) outsideIndices.push(i);
     if (outsideIndices.length === 0) continue;
-
-    const maskEl = createSvgElement("mask");
-    setSvgAttributes(maskEl, {
-      id: `${uid}-out-${m}`,
-      maskUnits: "userSpaceOnUse",
-      x: 0,
-      y: 0,
-      width: viewWidth,
-      height: viewHeight,
-    });
-
-    const bgWhite = createSvgElement("rect");
-    if (m === 0) {
-      setSvgAttributes(bgWhite, {
-        x: universeBox.x,
-        y: universeBox.y,
-        width: universeBox.width,
-        height: universeBox.height,
-        rx: universeBox.rx,
-        fill: "#ffffff",
-      });
-    } else {
-      setSvgAttributes(bgWhite, {
-        x: 0,
-        y: 0,
-        width: viewWidth,
-        height: viewHeight,
-        fill: "#ffffff",
-      });
-    }
-    maskEl.append(bgWhite);
-
+    const maskEl = appendSvg(defs, "mask", { id: `${uid}-out-${m}`, maskUnits: "userSpaceOnUse", x: 0, y: 0, width: viewWidth, height: viewHeight });
+    appendSvg(maskEl, "rect", m === 0
+      ? { x: universeBox.x, y: universeBox.y, width: universeBox.width, height: universeBox.height, rx: universeBox.rx, fill: "#ffffff" }
+      : { x: 0, y: 0, width: viewWidth, height: viewHeight, fill: "#ffffff" });
     for (const outIdx of outsideIndices) {
       const cutShape = createShapeElement(shapes[outIdx]);
-      setSvgAttributes(cutShape, { fill: "#000000" });
+      cutShape.setAttribute("fill", "#000000");
       maskEl.append(cutShape);
     }
-    defs.append(maskEl);
   }
+  const hatch = appendSvg(defs, "pattern", { id: `${uid}-hatch`, width: 8, height: 8, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" });
+  appendSvg(hatch, "line", { x1: 0, y1: 0, x2: 0, y2: 8, stroke: palette.accent, "stroke-width": 1.6, "stroke-opacity": isDark ? 0.28 : 0.22 });
 
-  // Diagonal hatch pattern for crisp highlighted region texture (colorblind-friendly)
-  const hatch = createSvgElement("pattern");
-  setSvgAttributes(hatch, {
-    id: `${uid}-hatch`,
-    width: 8,
-    height: 8,
-    patternUnits: "userSpaceOnUse",
-    patternTransform: "rotate(45)",
+  const universeGroup = appendSvg(svg, "g", { class: "fastviz-venn-universe" });
+  const universeRect = appendSvg(universeGroup, "rect", {
+    class: "fastviz-venn-universe-box", x: universeBox.x, y: universeBox.y, width: universeBox.width, height: universeBox.height, rx: universeBox.rx,
+    fill: spec.universe !== null ? palette.panel : "none", "fill-opacity": spec.universe !== null ? (isDark ? 0.45 : 0.55) : 0,
+    stroke: palette.border, "stroke-width": spec.universe !== null ? 1.5 : 1.2,
+    "stroke-dasharray": spec.universe !== null ? "none" : "5 4", "stroke-opacity": spec.universe !== null ? 0.9 : 0,
   });
-  const hatchLine = createSvgElement("line");
-  setSvgAttributes(hatchLine, {
-    x1: 0,
-    y1: 0,
-    x2: 0,
-    y2: 8,
-    stroke: palette.accent,
-    "stroke-width": 1.6,
-    "stroke-opacity": isDark ? 0.28 : 0.22,
-  });
-  hatch.append(hatchLine);
-  defs.append(hatch);
-  svg.append(defs);
+  const uSizeSuffix = spec.universe?.size !== null && spec.universe?.size !== undefined ? ` (${formatVennNumber(spec.universe.size)})` : "";
+  const universeLabelEl = appendSvg(universeGroup, "text", {
+    class: "fastviz-venn-universe-label", x: universeBox.x + 12, y: universeBox.y + 19, fill: palette.muted,
+    "font-family": palette.font, "font-size": 12, "font-weight": 600, "text-anchor": "start", opacity: spec.universe !== null ? 0.95 : 0,
+  }, `${spec.universe?.label ?? "U"}${uSizeSuffix}`);
 
-  // 2. Universe Frame
-  const universeGroup = createSvgElement("g");
-  universeGroup.setAttribute("class", "fastviz-venn-universe");
-  const universeRect = createSvgElement("rect");
-  setSvgAttributes(universeRect, {
-    class: "fastviz-venn-universe-box",
-    x: universeBox.x,
-    y: universeBox.y,
-    width: universeBox.width,
-    height: universeBox.height,
-    rx: universeBox.rx,
-    fill: spec.universe !== null ? palette.panel : "none",
-    "fill-opacity": spec.universe !== null ? (isDark ? 0.45 : 0.55) : 0,
-    stroke: palette.border,
-    "stroke-width": spec.universe !== null ? 1.5 : 1.2,
-    "stroke-dasharray": spec.universe !== null ? "none" : "5 4",
-    "stroke-opacity": spec.universe !== null ? 0.9 : 0,
-  });
-  universeGroup.append(universeRect);
-
-  const universeLabelEl = createSvgElement("text");
-  setSvgAttributes(universeLabelEl, {
-    class: "fastviz-venn-universe-label",
-    x: universeBox.x + 12,
-    y: universeBox.y + 19,
-    fill: palette.muted,
-    "font-family": palette.font,
-    "font-size": 12,
-    "font-weight": 600,
-    "text-anchor": "start",
-    opacity: spec.universe !== null ? 0.95 : 0,
-  });
-  const uLabelBase = spec.universe?.label ?? "U";
-  const uSizeSuffix = spec.universe?.size !== null && spec.universe?.size !== undefined
-    ? ` (${formatVennNumber(spec.universe.size)})`
-    : "";
-  universeLabelEl.textContent = `${uLabelBase}${uSizeSuffix}`;
-  universeGroup.append(universeLabelEl);
-  svg.append(universeGroup);
-
-  // 3. Base Translucent Set Fills
-  const baseGroup = createSvgElement("g");
-  baseGroup.setAttribute("class", "fastviz-venn-bases");
-  const baseShapes: SVGElement[] = [];
-  for (const shape of shapes) {
+  const baseGroup = appendSvg(svg, "g", { class: "fastviz-venn-bases" });
+  const baseShapes: SVGElement[] = shapes.map((shape) => {
     const el = createShapeElement(shape);
-    el.setAttribute("class", `fastviz-venn-set fastviz-venn-set-${shape.setIndex}`);
-    const color = setColors[shape.setIndex];
-    setSvgAttributes(el, {
-      fill: color,
-      "fill-opacity": isDark ? 0.20 : 0.16,
-      stroke: "none",
-    });
+    setSvgAttributes(el, { class: `fastviz-venn-set fastviz-venn-set-${shape.setIndex}`, fill: setColors[shape.setIndex], "fill-opacity": isDark ? 0.20 : 0.16, stroke: "none" });
     baseGroup.append(el);
-    baseShapes.push(el);
-  }
-  svg.append(baseGroup);
-
-  // 4. Exact Atomic Region Highlight Overlay Layer
-  const highlightGroup = createSvgElement("g");
-  setSvgAttributes(highlightGroup, {
-    class: "fastviz-venn-highlights",
-    "pointer-events": "none",
+    return el;
   });
-  svg.append(highlightGroup);
 
-  // 5. Crisp Set Outlines (drawn above highlights so boundaries never get obscured)
-  const strokeGroup = createSvgElement("g");
-  setSvgAttributes(strokeGroup, {
-    class: "fastviz-venn-strokes",
-    "pointer-events": "none",
-  });
-  const strokeShapes: SVGElement[] = [];
-  for (const shape of shapes) {
+  const highlightGroup = appendSvg(svg, "g", { class: "fastviz-venn-highlights", "pointer-events": "none" });
+  const strokeGroup = appendSvg(svg, "g", { class: "fastviz-venn-strokes", "pointer-events": "none" });
+  const dashPatterns = ["none", "7 3", "10 3 2 3", "3 3"];
+  const strokeShapes: SVGElement[] = shapes.map((shape) => {
     const el = createShapeElement(shape);
-    el.setAttribute("class", `fastviz-venn-outline fastviz-venn-outline-${shape.setIndex}`);
-    const color = setColors[shape.setIndex];
     setSvgAttributes(el, {
-      fill: "none",
-      stroke: color,
-      "stroke-width": n === 4 ? 2.0 : 2.3,
-      "stroke-opacity": 0.9,
+      class: `fastviz-venn-outline fastviz-venn-outline-${shape.setIndex}`, fill: "none", stroke: setColors[shape.setIndex],
+      "stroke-width": n === 4 ? 2.0 : 2.3, "stroke-opacity": 0.9, "stroke-dasharray": dashPatterns[shape.setIndex % dashPatterns.length],
     });
     strokeGroup.append(el);
-    strokeShapes.push(el);
-  }
-  svg.append(strokeGroup);
-
-  // 6. Outer Set Labels
-  const setLabelsGroup = createSvgElement("g");
-  setSvgAttributes(setLabelsGroup, {
-    class: "fastviz-venn-set-labels",
-    "pointer-events": "none",
+    return el;
   });
+
+  const setLabelsGroup = appendSvg(svg, "g", { class: "fastviz-venn-set-labels", "pointer-events": "none" });
   for (const anchor of setLabels) {
     const setSpec = spec.sets[anchor.setIndex];
-    const color = setColors[anchor.setIndex];
-    const text = createSvgElement("text");
-    setSvgAttributes(text, {
-      class: "fastviz-venn-set-label",
-      x: anchor.x.toFixed(1),
-      y: anchor.y.toFixed(1),
-      fill: color,
-      "font-family": palette.font,
-      "font-size": n === 4 ? 12.5 : 13.5,
-      "font-weight": 700,
-      "text-anchor": anchor.anchor,
-      "dominant-baseline": "central",
-      "paint-order": "stroke",
-      stroke: palette.surface,
-      "stroke-width": 3.5,
-      "stroke-linejoin": "round",
-    });
-    const sizeTag = setSpec.size !== null && setSpec.label.length <= 22
-      ? ` (${formatVennNumber(setSpec.size)})`
-      : "";
-    text.textContent = `${setSpec.label}${sizeTag}`;
-    setLabelsGroup.append(text);
+    const rawLabel = setSpec.label.length > 26 ? `${setSpec.label.slice(0, 24)}…` : setSpec.label;
+    const fullText = `${rawLabel}${setSpec.size !== null ? ` (${formatVennNumber(setSpec.size)})` : ""}`;
+    const estW = fullText.length * 7.6;
+    let lx = anchor.x;
+    let textAnchor = anchor.anchor;
+    if (textAnchor === "start" && lx + estW > viewWidth - 10) {
+      lx = Math.max(10, viewWidth - 10);
+      textAnchor = "end";
+    } else if (textAnchor === "end" && lx - estW < 10) {
+      lx = Math.min(viewWidth - 10, 10);
+      textAnchor = "start";
+    } else if (textAnchor === "middle") {
+      lx = Math.min(Math.max(10 + estW * 0.5, lx), Math.max(10 + estW * 0.5, viewWidth - 10 - estW * 0.5));
+    }
+    appendSvg(setLabelsGroup, "text", {
+      class: "fastviz-venn-set-label", x: lx.toFixed(1), y: Math.max(14, Math.min(viewHeight - 12, anchor.y)).toFixed(1),
+      fill: setColors[anchor.setIndex], "font-family": palette.font, "font-size": n === 4 ? 12.5 : 13.5, "font-weight": 700,
+      "text-anchor": textAnchor, "dominant-baseline": "central", "paint-order": "stroke", stroke: palette.surface, "stroke-width": 3.5, "stroke-linejoin": "round",
+    }, fullText);
   }
-  svg.append(setLabelsGroup);
 
-  // 7. Atomic Region Interior Labels (placed at Poles of Inaccessibility)
-  const regionLabelsGroup = createSvgElement("g");
-  setSvgAttributes(regionLabelsGroup, {
-    class: "fastviz-venn-region-labels",
-    "pointer-events": "none",
-  });
+  const regionLabelsGroup = appendSvg(svg, "g", { class: "fastviz-venn-region-labels", "pointer-events": "none" });
   const regionLabelGroups = new Map<number, SVGGElement>();
 
   const isFourSet = n === 4;
@@ -334,11 +209,12 @@ export function buildVennSvg(options: {
     } else if (spec.hasNumericData) {
       const val = rData.size ?? 0;
       const isZero = val === 0;
-      if (!isZero || spec.layout === "venn" || m === 0) {
+      // Always label 0 inside any visibly rendered geometric region (e.g. Euler triple overlap = 0)
+      if (!isZero || spec.layout === "venn" || m === 0 || rLayout.clearance >= 6) {
         lines.push({
           text: formatVennNumber(val),
           size: isFourSet ? 12 : 14,
-          weight: isZero ? 500 : 700,
+          weight: isZero ? 600 : 700,
           muted: isZero,
         });
       }
@@ -363,16 +239,55 @@ export function buildVennSvg(options: {
 
     const lineHeight = isFourSet ? 13 : 15;
     const totalH = (lines.length - 1) * lineHeight;
-    const startY = rLayout.cy - totalH * 0.5;
-    const anchor = m === 0 ? "end" : "middle";
+    const maxLineW = Math.max(...lines.map((l) => l.text.length * l.size * 0.58));
+    const needsLeader = m > 0 && rLayout.clearance > 0 && rLayout.clearance < Math.max(10, maxLineW * 0.42);
+    const diagCx = viewWidth * 0.5;
+    const diagCy = viewHeight * 0.5;
+    let tx = rLayout.cx;
+    let ty = rLayout.cy;
+    let anchor: "start" | "middle" | "end" = m === 0 ? "end" : "middle";
+
+    if (needsLeader) {
+      const dx = rLayout.cx - diagCx;
+      const dy = rLayout.cy - diagCy;
+      const dist = Math.hypot(dx, dy);
+      const ux = dist > 1 ? dx / dist : 1;
+      const uy = dist > 1 ? dy / dist : -0.5;
+      const push = Math.max(30, rLayout.clearance + 24);
+      tx = Math.min(Math.max(16, rLayout.cx + ux * push), viewWidth - 16);
+      ty = Math.min(Math.max(20, rLayout.cy + uy * push), viewHeight - 16);
+      anchor = ux >= 0 ? "start" : "end";
+      const leader = createSvgElement("line");
+      setSvgAttributes(leader, {
+        class: "fastviz-venn-leader",
+        x1: rLayout.cx.toFixed(1),
+        y1: rLayout.cy.toFixed(1),
+        x2: tx.toFixed(1),
+        y2: ty.toFixed(1),
+        stroke: palette.muted,
+        "stroke-width": 1.1,
+        "stroke-dasharray": "2 2",
+      });
+      const dot = createSvgElement("circle");
+      setSvgAttributes(dot, {
+        cx: rLayout.cx.toFixed(1),
+        cy: rLayout.cy.toFixed(1),
+        r: 2.3,
+        fill: palette.text,
+      });
+      rg.append(leader, dot);
+      tx += anchor === "start" ? 4 : -4;
+    }
+
+    const startY = ty - totalH * 0.5;
 
     lines.forEach((lineSpec, idx) => {
       const textEl = createSvgElement("text");
       setSvgAttributes(textEl, {
-        x: rLayout.cx.toFixed(1),
+        x: tx.toFixed(1),
         y: (startY + idx * lineHeight).toFixed(1),
-        fill: lineSpec.muted ? palette.muted : palette.text,
-        "fill-opacity": lineSpec.muted ? 0.65 : 0.96,
+        fill: lineSpec.muted ? palette.text : palette.text,
+        "fill-opacity": lineSpec.muted ? 0.86 : 0.98,
         "font-family": palette.font,
         "font-size": lineSpec.size,
         "font-weight": lineSpec.weight,
@@ -380,7 +295,7 @@ export function buildVennSvg(options: {
         "dominant-baseline": "central",
         "paint-order": "stroke",
         stroke: palette.surface,
-        "stroke-width": 3,
+        "stroke-width": 3.4,
         "stroke-linejoin": "round",
       });
       textEl.textContent = lineSpec.text;
@@ -390,7 +305,6 @@ export function buildVennSvg(options: {
     regionLabelsGroup.append(rg);
     regionLabelGroups.set(m, rg);
   }
-  svg.append(regionLabelsGroup);
 
   return {
     svg,
@@ -420,12 +334,22 @@ export function updateVennHighlights(options: {
 
   // Dim non-highlighted base fills when a highlight is active so the selection stands out cleanly
   const baseOpacity = hasHighlight ? (isDark ? 0.08 : 0.06) : (isDark ? 0.20 : 0.16);
-  const strokeOpacity = hasHighlight ? 0.58 : 0.9;
   for (const el of refs.baseShapes) {
     el.setAttribute("fill-opacity", String(baseOpacity));
   }
-  for (const el of refs.strokeShapes) {
-    el.setAttribute("stroke-opacity", String(strokeOpacity));
+  for (let i = 0; i < refs.strokeShapes.length; i += 1) {
+    const el = refs.strokeShapes[i];
+    let involvesSelected = false;
+    if (hasHighlight) {
+      for (let m = 1; m < regionCount; m += 1) {
+        if (((effectiveMask >>> m) & 1) === 1 && ((m >> i) & 1) === 1) {
+          involvesSelected = true;
+          break;
+        }
+      }
+    }
+    el.setAttribute("stroke-opacity", hasHighlight ? (involvesSelected ? "1" : "0.42") : "0.9");
+    el.setAttribute("stroke-width", hasHighlight && involvesSelected ? (n === 4 ? "2.6" : "3.0") : (n === 4 ? "2.0" : "2.3"));
   }
 
   // Reveal dashed universe frame whenever complement region m = 0 is highlighted

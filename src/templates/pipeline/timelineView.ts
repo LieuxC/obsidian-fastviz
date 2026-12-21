@@ -1,3 +1,4 @@
+import { getUiStrings } from "../../core/i18n";
 import { formatTick, niceTicks } from "../../core/math";
 import { ResourceBag } from "../../core/runtime/resourceBag";
 import type { FrameScheduler } from "../../core/runtime/frameScheduler";
@@ -5,8 +6,8 @@ import type { ThemeInfo, ThemeSource } from "../../core/types";
 import type { Diagnostics } from "../../core/runtime/diagnostics";
 import type { Store } from "../../core/state/store";
 import { applyCssProps } from "../../render/svg/svgUtil";
-import type { PipelineData, PipelineEvent, PipelineState } from "./schema";
-import { createPipelinePalette, formatTime } from "./palette";
+import type { PipelineData, PipelineEvent, PipelineScheduleDiagnostics, PipelineState } from "./schema";
+import { createPipelinePalette, formatTime, indexPipelineConflicts, type PipelineConflictIndex } from "./palette";
 
 interface TimelineViewOptions {
   host: HTMLElement;
@@ -16,6 +17,7 @@ interface TimelineViewOptions {
   scheduler: FrameScheduler;
   theme: ThemeSource;
   diagnostics: Diagnostics;
+  scheduleDiagnostics?: PipelineScheduleDiagnostics;
   pause(): void;
   seek(time: number): void;
 }
@@ -30,12 +32,14 @@ interface Hit {
   event: PipelineEvent;
 }
 
-const LEFT = 72;
+const LEFT = 82;
 const RIGHT = 12;
 const TOP = 8;
 const LANE_HEIGHT = 26;
 const LANE_GAP = 6;
 const AXIS_HEIGHT = 24;
+const MIN_HIT_PX = 10;
+const CONFLICT_COLOR = "#dc2626";
 
 function ownerResizeObserver(win: Window): typeof ResizeObserver | null {
   return (win as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver ?? null;
@@ -69,6 +73,7 @@ export class TimelineView {
   private readonly eventsByStage: PipelineEvent[][];
   private readonly eventById = new Map<string, PipelineEvent>();
   private readonly palette: ReturnType<typeof createPipelinePalette>;
+  private readonly conflicts: PipelineConflictIndex;
   private state: PipelineState;
   private themeInfo: ThemeInfo;
   private size: CanvasSize = { width: 0, height: 0, dpr: 1 };
@@ -93,27 +98,30 @@ export class TimelineView {
       this.eventById.set(event.id, event);
     }
     for (const stageEvents of this.eventsByStage) stageEvents.sort((left, right) => left.start - right.start);
+    this.conflicts = indexPipelineConflicts(options.scheduleDiagnostics);
     this.resources = new ResourceBag(options.diagnostics);
 
+    const ui = getUiStrings().pipeline;
     const doc = options.host.ownerDocument;
     options.host.replaceChildren();
     const root = options.host.createDiv({ cls: "fastviz-pipeline-timeline" });
     const header = root.createDiv({ cls: "fastviz-pipeline-timeline-header" });
 
     const headerMeta = header.createDiv({ cls: "fastviz-pipeline-header-left" });
-    headerMeta.createSpan({ cls: "fastviz-pipeline-section-label", text: "调度时间轴" });
+    headerMeta.createSpan({ cls: "fastviz-pipeline-section-label", text: ui.timelineTitle });
 
     const kindLegend = headerMeta.createDiv({ cls: "fastviz-pipeline-kind-legend" });
     for (const [kind, color] of this.palette.colorByKind) {
       const chip = kindLegend.createSpan({ cls: "fastviz-pipeline-kind-chip" });
       const dot = chip.createSpan({ cls: "fastviz-legend-dot fastviz-pipeline-kind-dot" });
       applyCssProps(dot, { "--fv-swatch-color": color });
+      chip.createSpan({ cls: "fastviz-pipeline-kind-abbr", text: this.palette.abbrByKind.get(kind) ?? kind.slice(0, 1).toUpperCase() });
       chip.createSpan({ text: this.palette.labelByKind.get(kind) ?? kind });
     }
 
     const dependencyButton = header.createEl("button", {
       cls: "fastviz-tool-button fastviz-pipeline-dependency-toggle",
-      text: "依赖线：关",
+      text: ui.depLinesOff,
       attr: { type: "button", "aria-pressed": "false" },
     });
     this.dependencyButton = dependencyButton;
@@ -127,7 +135,7 @@ export class TimelineView {
       cls: "fastviz-pipeline-timeline-overlay",
       attr: {
         role: "img",
-        "aria-label": "流水线事件时间轴；点击事件可跳转，点击后可滚轮缩放，双击重置",
+        "aria-label": ui.timelineAria,
       },
     });
     const tooltip = wrapper.createDiv({ cls: "fastviz-pipeline-tooltip" });
@@ -187,7 +195,8 @@ export class TimelineView {
     this.resources.listen(this.dependencyButton, "click", () => {
       this.options.pause();
       this.dependencyLines = !this.dependencyLines;
-      this.dependencyButton.textContent = `依赖线：${this.dependencyLines ? "开" : "关"}`;
+      const ui = getUiStrings().pipeline;
+      this.dependencyButton.textContent = this.dependencyLines ? ui.depLinesOn : ui.depLinesOff;
       this.dependencyButton.setAttribute("aria-pressed", String(this.dependencyLines));
       this.dependencyButton.classList.toggle("is-active", this.dependencyLines);
       this.baseDirty = true;
@@ -256,7 +265,7 @@ export class TimelineView {
 
   private resize(): void {
     if (this.disposed) return;
-    const width = Math.max(320, this.options.host.clientWidth || 640);
+    const width = Math.max(240, this.options.host.clientWidth || 640);
     const height = TOP + this.data.topology.stages * (LANE_HEIGHT + LANE_GAP) + AXIS_HEIGHT + 8;
     const dpr = Math.min(this.options.host.ownerDocument.defaultView?.devicePixelRatio || 1, 2);
     this.size = { width, height, dpr };
@@ -290,7 +299,11 @@ export class TimelineView {
       const y = this.laneY(stage);
       context.fillStyle = this.themeInfo.mutedColor;
       context.textAlign = "right";
-      context.fillText(labels?.[stage - 1] ?? `Stage ${stage}`, LEFT - 10, y + LANE_HEIGHT / 2);
+      const baseLabel = labels?.[stage - 1] ?? `Stage ${stage}`;
+      const laneLabel = this.data.topology.devicesPerStage > 1
+        ? `${baseLabel} · ${this.data.topology.devicesPerStage}D`
+        : baseLabel;
+      context.fillText(laneLabel, LEFT - 8, y + LANE_HEIGHT / 2, LEFT - 12);
       drawRoundedRect(context, LEFT, y, plotWidth, LANE_HEIGHT, 5);
       context.fillStyle = this.themeInfo.backgroundColor;
       context.fill();
@@ -307,22 +320,51 @@ export class TimelineView {
     context.rect(LEFT, TOP - 2, plotWidth, this.data.topology.stages * (LANE_HEIGHT + LANE_GAP) + 4);
     context.clip();
 
-    if (this.dependencyLines) this.drawDependencies(context, visibleStart, visibleEnd);
+    if (this.dependencyLines || this.conflicts.edgeKeys.size > 0) {
+      this.drawDependencies(context, visibleStart, visibleEnd, !this.dependencyLines);
+    }
     for (const event of this.data.schedule.events) {
       if (event.start + event.duration < visibleStart || event.start > visibleEnd) continue;
       const x = this.timeToX(event.start);
       const endX = this.timeToX(event.start + event.duration);
-      const width = Math.max(1.5, endX - x);
+      const rawWidth = endX - x;
+      const width = Math.max(1.5, rawWidth);
       const y = this.laneY(event.stage) + 3;
+      const barH = LANE_HEIGHT - 6;
+      const isConflict = this.conflicts.eventIds.has(event.id);
       context.globalAlpha = focused.size > 0 && !focused.has(event.id) ? 0.32 : 0.94;
       context.fillStyle = this.palette.colorByKind.get(event.kind) ?? "#4C78A8";
-      drawRoundedRect(context, x, y, width, LANE_HEIGHT - 6, 4);
+      drawRoundedRect(context, x, y, width, barH, 4);
       context.fill();
-      if (width > 16) {
+      if (isConflict) {
+        context.save();
+        drawRoundedRect(context, x, y, width, barH, 4);
+        context.clip();
+        context.strokeStyle = "rgba(255,255,255,0.68)";
+        context.lineWidth = 1.4;
+        for (let sx = x - barH; sx < x + width + barH; sx += 6) {
+          context.beginPath();
+          context.moveTo(sx, y + barH);
+          context.lineTo(sx + barH, y);
+          context.stroke();
+        }
+        context.restore();
+        context.strokeStyle = CONFLICT_COLOR;
+        context.lineWidth = 1.6;
+        drawRoundedRect(context, x, y, width, barH, 4);
+        context.stroke();
+      }
+      const abbr = this.palette.abbrByKind.get(event.kind) ?? event.kind.slice(0, 1).toUpperCase();
+      if (width >= 26) {
         context.fillStyle = "#ffffff";
         context.font = `600 11px ${this.themeInfo.fontFamily || "sans-serif"}`;
         context.textAlign = "center";
-        context.fillText(String(event.batch), x + width / 2, y + (LANE_HEIGHT - 6) / 2, Math.max(0, width - 3));
+        context.fillText(`${abbr}${event.batch}`, x + width / 2, y + barH / 2, Math.max(0, width - 4));
+      } else if (width >= 13) {
+        context.fillStyle = "#ffffff";
+        context.font = `600 10px ${this.themeInfo.fontFamily || "sans-serif"}`;
+        context.textAlign = "center";
+        context.fillText(abbr, x + width / 2, y + barH / 2, Math.max(0, width - 2));
       }
     }
     context.restore();
@@ -350,13 +392,17 @@ export class TimelineView {
     context.fillText(this.data.schedule.timeUnit, this.size.width - 4, axisY + 4);
   }
 
-  private drawDependencies(context: CanvasRenderingContext2D, visibleStart: number, visibleEnd: number): void {
+  private drawDependencies(
+    context: CanvasRenderingContext2D,
+    visibleStart: number,
+    visibleEnd: number,
+    conflictsOnly: boolean,
+  ): void {
     context.save();
-    context.strokeStyle = this.themeInfo.mutedColor;
-    context.globalAlpha = 0.62;
-    context.lineWidth = 1.1;
     for (const event of this.data.schedule.events) {
       for (const dependencyId of event.dependsOn ?? []) {
+        const isConflict = this.conflicts.edgeKeys.has(`${dependencyId}->${event.id}`);
+        if (conflictsOnly && !isConflict) continue;
         const dependency = this.eventById.get(dependencyId);
         if (dependency === undefined) continue;
         const fromTime = dependency.start + dependency.duration;
@@ -368,12 +414,17 @@ export class TimelineView {
         const y1 = this.laneY(dependency.stage) + LANE_HEIGHT / 2;
         const y2 = this.laneY(event.stage) + LANE_HEIGHT / 2;
         const bend = Math.max(12, Math.abs(x2 - x1) * 0.4);
+        context.strokeStyle = isConflict ? CONFLICT_COLOR : this.themeInfo.mutedColor;
+        context.globalAlpha = isConflict ? 0.92 : 0.62;
+        context.lineWidth = isConflict ? 1.8 : 1.1;
+        context.setLineDash(isConflict ? [4, 3] : []);
         context.beginPath();
         context.moveTo(x1, y1);
         context.bezierCurveTo(x1 + bend, y1, x2 - bend, y2, x2, y2);
         context.stroke();
       }
     }
+    context.setLineDash([]);
     context.restore();
   }
 
@@ -398,6 +449,10 @@ export class TimelineView {
     }
     const ids = [this.state.selectedEventId, this.state.hoverEventId].filter((value): value is string => value !== null);
     const drawn = new Set<string>();
+    context.save();
+    context.beginPath();
+    context.rect(LEFT - 2, TOP - 2, this.plotWidth() + 4, this.data.topology.stages * (LANE_HEIGHT + LANE_GAP) + 4);
+    context.clip();
     for (const id of ids) {
       if (drawn.has(id)) continue;
       drawn.add(id);
@@ -411,6 +466,7 @@ export class TimelineView {
       drawRoundedRect(context, x, y, width, LANE_HEIGHT - 4, 4.5);
       context.stroke();
     }
+    context.restore();
   }
 
   private onPointerMove(event: PointerEvent): void {
@@ -464,19 +520,31 @@ export class TimelineView {
     if (stage < 1 || stage > this.data.topology.stages || laneOffset > LANE_HEIGHT) return undefined;
     const events = this.eventsByStage[stage - 1] ?? [];
     const time = this.xToTime(x);
-    let low = 0;
-    let high = events.length;
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      const item = events[middle];
-      if (item !== undefined && item.start <= time) low = middle + 1;
-      else high = middle;
+    let exactBest: PipelineEvent | undefined;
+    let expandedBest: PipelineEvent | undefined;
+    let expandedDist = Number.POSITIVE_INFINITY;
+    for (const item of events) {
+      if (item.start <= time && time < item.start + item.duration) {
+        if (exactBest === undefined || item.duration < exactBest.duration) {
+          exactBest = item;
+        }
+        continue;
+      }
+      const x0 = this.timeToX(item.start);
+      const x1 = this.timeToX(item.start + item.duration);
+      const rawW = x1 - x0;
+      if (rawW >= MIN_HIT_PX) continue;
+      const pad = (MIN_HIT_PX - rawW) / 2;
+      if (x >= x0 - pad && x <= x1 + pad) {
+        const dist = Math.abs(x - (x0 + x1) / 2);
+        if (dist < expandedDist) {
+          expandedDist = dist;
+          expandedBest = item;
+        }
+      }
     }
-    for (let index = low - 1; index >= 0; index -= 1) {
-      const item = events[index];
-      if (item !== undefined && item.start <= time && time < item.start + item.duration) return { event: item };
-    }
-    return undefined;
+    if (exactBest !== undefined) return { event: exactBest };
+    return expandedBest !== undefined ? { event: expandedBest } : undefined;
   }
 
   private zoomAt(clientX: number, factor: number): void {
@@ -507,8 +575,19 @@ export class TimelineView {
 
   private showTooltip(event: PipelineEvent, x: number, y: number): void {
     const label = this.palette.labelByKind.get(event.kind) ?? event.kind;
+    const abbr = this.palette.abbrByKind.get(event.kind) ?? event.kind.slice(0, 1).toUpperCase();
+    const ui = getUiStrings().pipeline;
+    const unit = this.data.schedule.timeUnit;
     const name = event.label === undefined ? "" : ` · ${event.label}`;
-    this.tooltip.textContent = `${event.id}${name} · ${label} · batch ${event.batch} · start ${formatTime(event.start, this.data.schedule.timeUnit)} · duration ${formatTime(event.duration, this.data.schedule.timeUnit)}`;
+    const devText = event.devices !== undefined && event.devices.length > 0
+      ? `D${event.devices.join(",D")}`
+      : ui.allDevices;
+    const depText = event.dependsOn !== undefined && event.dependsOn.length > 0
+      ? event.dependsOn.join(",")
+      : ui.noDependencies;
+    const conflict = this.conflicts.reasonByEvent.get(event.id);
+    const conflictSuffix = conflict !== undefined ? ` · ⚠ ${ui.conflictTag}: ${conflict}` : "";
+    this.tooltip.textContent = `${event.id}${name} · [${abbr}] ${label} · batch ${event.batch} · ${formatTime(event.start, unit)}–${formatTime(event.start + event.duration, unit)} (Δ${formatTime(event.duration, unit)}) · S${event.stage} (${devText}) · dep: ${depText}${conflictSuffix}`;
     this.tooltip.hidden = false;
     const left = Math.max(4, Math.min(this.size.width - this.tooltip.offsetWidth - 4, x + 12));
     const top = Math.max(4, Math.min(this.size.height - this.tooltip.offsetHeight - 4, y + 12));

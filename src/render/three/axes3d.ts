@@ -1,7 +1,17 @@
 import { FastVizError } from "../../core/errors";
+import { DEFAULT_FOV_3D, makeCameraBasis } from "../../core/math";
 import type { Diagnostics } from "../../core/runtime/diagnostics";
 import type { Range, ThemeInfo } from "../../core/types";
-import { formatTick, niceTicks } from "../../core/math";
+import {
+  AXIS3D_TICK_FONT_PX,
+  AXIS3D_TITLE_FONT_PX,
+  buildAxis3DLabelSpecs,
+  fraction,
+  layoutAxisLabels3D,
+  makeProjector,
+  type Axis3DLabelSpec,
+  type Vec3,
+} from "../software/softwareAxes";
 
 import type {
   CanvasTexture,
@@ -14,7 +24,15 @@ import type {
 
 export interface Axes3D {
   object: Group;
-  updateTheme(theme: ThemeInfo): void;
+  updateTheme(theme: ThemeInfo, dpr?: number): void;
+  syncLayout(
+    cameraPos: Vec3,
+    target: Vec3,
+    widthCss: number,
+    heightCss: number,
+    fovDeg?: number,
+    dpr?: number,
+  ): void;
   dispose(): void;
 }
 
@@ -24,9 +42,12 @@ interface Bounds3D {
   z: Range;
 }
 
-function fraction(value: number, range: Range): number {
-  const span = range.max - range.min;
-  return span > 0 ? (value - range.min) / span : 0.5;
+interface LabelSpriteEntry {
+  spec: Axis3DLabelSpec;
+  sprite: Sprite;
+  texture: CanvasTexture;
+  cssWidth: number;
+  cssHeight: number;
 }
 
 function blendOpaqueLineColor(
@@ -46,52 +67,44 @@ export function createAxes3D(
   theme: ThemeInfo,
   _doc: Document,
   diagnostics: Diagnostics,
+  initialDpr = 1,
 ): Axes3D {
   const object = new THREE.Group();
-  const xTicks = niceTicks(bounds.x.min, bounds.x.max, 5);
-  const yTicks = niceTicks(bounds.y.min, bounds.y.max, 5);
-  const zTicks = niceTicks(bounds.z.min, bounds.z.max, 5);
+  const { xTicks, yTicks, zTicks, labels: labelSpecs } = buildAxis3DLabelSpecs(bounds);
 
-  const primaryEdges: Vector3[] = [
-    // Base perimeter on z = -0.7
-    new THREE.Vector3(-1, -1, -0.7), new THREE.Vector3(1, -1, -0.7),
-    new THREE.Vector3(1, -1, -0.7), new THREE.Vector3(1, 1, -0.7),
-    new THREE.Vector3(1, 1, -0.7), new THREE.Vector3(-1, 1, -0.7),
-    new THREE.Vector3(-1, 1, -0.7), new THREE.Vector3(-1, -1, -0.7),
-    // Primary Z vertical axis with small ticks
-    new THREE.Vector3(-1, -1, -0.7), new THREE.Vector3(-1, -1, 0.72),
-  ];
+  const pushSeg = (arr: Vector3[], x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): void => {
+    arr.push(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x1, y1, z1));
+  };
+  const primaryEdges: Vector3[] = [];
+  for (const [x0, y0, z0, x1, y1, z1] of [
+    [-1, -1, -0.7, 1, -1, -0.7], [1, -1, -0.7, 1, 1, -0.7], [1, 1, -0.7, -1, 1, -0.7],
+    [-1, 1, -0.7, -1, -1, -0.7], [-1, -1, -0.7, -1, -1, 0.72],
+  ]) pushSeg(primaryEdges, x0, y0, z0, x1, y1, z1);
   for (const tick of xTicks.ticks) {
     const x = fraction(tick, bounds.x) * 2 - 1;
-    primaryEdges.push(new THREE.Vector3(x, -1, -0.7), new THREE.Vector3(x, -1.035, -0.7));
+    pushSeg(primaryEdges, x, -1, -0.7, x, -1.035, -0.7);
   }
   for (const tick of yTicks.ticks) {
     const y = fraction(tick, bounds.y) * 2 - 1;
-    primaryEdges.push(new THREE.Vector3(1, y, -0.7), new THREE.Vector3(1.035, y, -0.7));
+    pushSeg(primaryEdges, 1, y, -0.7, 1.035, y, -0.7);
   }
   for (const tick of zTicks.ticks) {
     const z = fraction(tick, bounds.z) * 1.4 - 0.7;
-    primaryEdges.push(new THREE.Vector3(-1, -1, z), new THREE.Vector3(-1.03, -1.03, z));
+    pushSeg(primaryEdges, -1, -1, z, -1.03, -1.03, z);
   }
 
-  const secondaryEdges: Vector3[] = [
-    // Subtle rear pillars and top rear frame (leaves front view unobstructed)
-    new THREE.Vector3(-1, 1, -0.7), new THREE.Vector3(-1, 1, 0.7),
-    new THREE.Vector3(1, 1, -0.7), new THREE.Vector3(1, 1, 0.7),
-    new THREE.Vector3(-1, -1, 0.7), new THREE.Vector3(-1, 1, 0.7),
-    new THREE.Vector3(-1, 1, 0.7), new THREE.Vector3(1, 1, 0.7),
-  ];
+  const secondaryEdges: Vector3[] = [];
+  for (const [x0, y0, z0, x1, y1, z1] of [
+    [-1, 1, -0.7, -1, 1, 0.7], [1, 1, -0.7, 1, 1, 0.7],
+    [-1, -1, 0.7, -1, 1, 0.7], [-1, 1, 0.7, 1, 1, 0.7],
+  ]) pushSeg(secondaryEdges, x0, y0, z0, x1, y1, z1);
   for (const tick of xTicks.ticks) {
     const x = fraction(tick, bounds.x) * 2 - 1;
-    if (Math.abs(x) < 0.995) {
-      secondaryEdges.push(new THREE.Vector3(x, -1, -0.7), new THREE.Vector3(x, 1, -0.7));
-    }
+    if (Math.abs(x) < 0.995) pushSeg(secondaryEdges, x, -1, -0.7, x, 1, -0.7);
   }
   for (const tick of yTicks.ticks) {
     const y = fraction(tick, bounds.y) * 2 - 1;
-    if (Math.abs(y) < 0.995) {
-      secondaryEdges.push(new THREE.Vector3(-1, y, -0.7), new THREE.Vector3(1, y, -0.7));
-    }
+    if (Math.abs(y) < 0.995) pushSeg(secondaryEdges, -1, y, -0.7, 1, y, -0.7);
   }
 
   const primaryGeometry = new THREE.BufferGeometry().setFromPoints(primaryEdges);
@@ -114,44 +127,45 @@ export function createAxes3D(
   object.add(secondaryLines);
   diagnostics.inc("geometries");
 
-  const sprites = new Set<Sprite>();
-  const textures = new Set<CanvasTexture>();
+  const labelEntries = new Map<string, LabelSpriteEntry>();
+  const prevSides = new Map<string, 1 | -1>();
+  let currentTheme = theme;
+  let currentDpr = Math.min(2, Math.max(1, initialDpr));
   let disposed = false;
 
   const clearLabels = (): void => {
-    for (const sprite of sprites) {
-      object.remove(sprite);
-      sprite.material.dispose();
-    }
-    sprites.clear();
-    for (const texture of textures) {
-      texture.dispose();
+    for (const entry of labelEntries.values()) {
+      object.remove(entry.sprite);
+      entry.sprite.material.dispose();
+      entry.texture.dispose();
       diagnostics.dec("textures");
     }
-    textures.clear();
+    labelEntries.clear();
   };
 
-  const addText = (
-    text: string,
-    position: [number, number, number],
-    textTheme: ThemeInfo,
-    isAxisTitle = false,
-  ): void => {
+  const buildLabelSprite = (spec: Axis3DLabelSpec, textTheme: ThemeInfo, dpr: number): LabelSpriteEntry => {
     const canvas = createEl("canvas");
     const context = canvas.getContext("2d");
     if (context === null) throw new FastVizError("INTERNAL", "无法创建坐标刻度的 Canvas 2D 上下文。");
-    canvas.height = 64;
-    const fontSpec = `${isAxisTitle ? "600 32px" : "28px"} ${textTheme.fontFamily || "sans-serif"}`;
+    const fontPx = spec.isTitle ? AXIS3D_TITLE_FONT_PX : AXIS3D_TICK_FONT_PX;
+    const fontSpec = `${spec.isTitle ? "600 " : ""}${fontPx}px ${textTheme.fontFamily || "sans-serif"}`;
     context.font = fontSpec;
-    const textWidth = Math.ceil(context.measureText(text).width);
-    canvas.width = Math.max(24, textWidth + 20);
-    const resizedContext = canvas.getContext("2d");
-    if (resizedContext === null) throw new FastVizError("INTERNAL", "无法创建坐标刻度的 Canvas 2D 上下文。");
-    resizedContext.font = fontSpec;
-    resizedContext.fillStyle = isAxisTitle ? textTheme.textColor : textTheme.mutedColor;
-    resizedContext.textAlign = "center";
-    resizedContext.textBaseline = "middle";
-    resizedContext.fillText(text, canvas.width / 2, canvas.height / 2);
+    const measured = typeof context.measureText === "function"
+      ? context.measureText(spec.text).width
+      : spec.text.length * (spec.isTitle ? 8.2 : 7.0);
+    const cssWidth = Math.max(14, Math.ceil(measured) + 8);
+    const cssHeight = Math.ceil(fontPx + 6);
+    const scale = Math.min(2, Math.max(1, dpr));
+    canvas.width = Math.max(16, Math.ceil(cssWidth * scale));
+    canvas.height = Math.max(16, Math.ceil(cssHeight * scale));
+    const drawCtx = canvas.getContext("2d");
+    if (drawCtx === null) throw new FastVizError("INTERNAL", "无法创建坐标刻度的 Canvas 2D 上下文。");
+    drawCtx.setTransform(scale, 0, 0, scale, 0, 0);
+    drawCtx.font = fontSpec;
+    drawCtx.fillStyle = spec.isTitle ? textTheme.textColor : textTheme.mutedColor;
+    drawCtx.textAlign = "center";
+    drawCtx.textBaseline = "middle";
+    drawCtx.fillText(spec.text, cssWidth / 2, cssHeight / 2);
 
     const texture = new THREE.CanvasTexture(canvas);
     texture.colorSpace = THREE.SRGBColorSpace;
@@ -159,22 +173,28 @@ export function createAxes3D(
     const material = new THREE.SpriteMaterial({
       map: texture,
       transparent: true,
-      opacity: isAxisTitle ? 0.95 : 0.86,
+      opacity: spec.isTitle ? 0.96 : 0.88,
       depthTest: false,
       depthWrite: false,
     });
     const sprite = new THREE.Sprite(material);
-    const height = isAxisTitle ? 0.082 : 0.068;
-    sprite.scale.set((canvas.width / canvas.height) * height, height, 1);
-    sprite.position.set(position[0], position[1], position[2]);
+    sprite.renderOrder = 14;
+    const worldH = spec.isTitle ? 0.13 : 0.11;
+    sprite.scale.set((cssWidth / cssHeight) * worldH, worldH, 1);
+    sprite.position.set(
+      spec.anchor[0] + spec.baseOffset[0],
+      spec.anchor[1] + spec.baseOffset[1],
+      spec.anchor[2] + spec.baseOffset[2],
+    );
     object.add(sprite);
-    sprites.add(sprite);
-    textures.add(texture);
     diagnostics.inc("textures");
+    return { spec, sprite, texture, cssWidth, cssHeight };
   };
 
-  const updateTheme = (nextTheme: ThemeInfo): void => {
+  const updateTheme = (nextTheme: ThemeInfo, dpr?: number): void => {
     if (disposed) return;
+    currentTheme = nextTheme;
+    if (dpr !== undefined) currentDpr = Math.min(2, Math.max(1, dpr));
     clearLabels();
     primaryMaterial.color.copy(
       blendOpaqueLineColor(THREE, nextTheme.mutedColor, nextTheme.backgroundColor, nextTheme.mode === "dark" ? 0.72 : 0.68),
@@ -183,27 +203,60 @@ export function createAxes3D(
       blendOpaqueLineColor(THREE, nextTheme.gridColor, nextTheme.backgroundColor, nextTheme.mode === "dark" ? 0.48 : 0.64),
     );
     try {
-      for (const tick of xTicks.ticks) {
-        const label = formatTick(tick, xTicks.step);
-        const x = fraction(tick, bounds.x) * 2 - 1;
-        addText(label, [x, -1.11, -0.72], nextTheme);
+      for (const spec of labelSpecs) {
+        labelEntries.set(spec.id, buildLabelSprite(spec, nextTheme, currentDpr));
       }
-      for (const tick of yTicks.ticks) {
-        const label = formatTick(tick, yTicks.step);
-        const y = fraction(tick, bounds.y) * 2 - 1;
-        addText(label, [1.11, y, -0.72], nextTheme);
-      }
-      for (const tick of zTicks.ticks) {
-        const label = formatTick(tick, zTicks.step);
-        const z = fraction(tick, bounds.z) * 1.4 - 0.7;
-        addText(label, [-1.11, -1.11, z], nextTheme);
-      }
-      addText("x", [0, -1.24, -0.74], nextTheme, true);
-      addText("y", [1.24, 0, -0.74], nextTheme, true);
-      addText("z", [-1.06, -1.06, 0.82], nextTheme, true);
     } catch (error) {
       clearLabels();
       throw error;
+    }
+  };
+
+  const syncLayout = (
+    cameraPos: Vec3,
+    target: Vec3,
+    widthCss: number,
+    heightCss: number,
+    fovDeg = DEFAULT_FOV_3D,
+    dpr?: number,
+  ): void => {
+    if (disposed || !(widthCss > 0) || !(heightCss > 0)) return;
+    const nextDpr = dpr !== undefined ? Math.min(2, Math.max(1, dpr)) : currentDpr;
+    if (Math.abs(nextDpr - currentDpr) > 0.05) {
+      updateTheme(currentTheme, nextDpr);
+    }
+    const project = makeProjector(cameraPos, widthCss, heightCss, target);
+    const { dir, right, up } = makeCameraBasis(cameraPos, target);
+    const tanHalfFov = Math.tan((fovDeg * Math.PI / 180) / 2);
+    const focalLength = (heightCss / 2) / tanHalfFov;
+    const halfW = widthCss / 2;
+    const halfH = heightCss / 2;
+
+    const placed = layoutAxisLabels3D(labelSpecs, project, widthCss, heightCss, {
+      prevSides,
+      measureText: (text, isTitle) => {
+        for (const entry of labelEntries.values()) {
+          if (entry.spec.text === text && entry.spec.isTitle === isTitle) return entry.cssWidth - 4;
+        }
+        return text.length * (isTitle ? 8.2 : 7.0) + 4;
+      },
+    });
+
+    for (const item of placed) {
+      const entry = labelEntries.get(item.id);
+      if (entry === undefined) continue;
+      entry.sprite.visible = item.visible;
+      if (!item.visible) continue;
+      const depth = Math.max(0.1, item.depth);
+      const worldPerPx = (2 * depth * tanHalfFov) / heightCss;
+      const dxWorld = ((item.x - halfW) * depth) / focalLength;
+      const dyWorld = ((halfH - item.y) * depth) / focalLength;
+      entry.sprite.position.set(
+        cameraPos[0] + dir[0] * depth + right[0] * dxWorld + up[0] * dyWorld,
+        cameraPos[1] + dir[1] * depth + right[1] * dxWorld + up[1] * dyWorld,
+        cameraPos[2] + dir[2] * depth + right[2] * dxWorld + up[2] * dyWorld,
+      );
+      entry.sprite.scale.set(entry.cssWidth * worldPerPx, entry.cssHeight * worldPerPx, 1);
     }
   };
 
@@ -228,11 +281,11 @@ export function createAxes3D(
   };
 
   try {
-    updateTheme(theme);
+    updateTheme(theme, currentDpr);
   } catch (error) {
     dispose();
     throw error;
   }
 
-  return { object, updateTheme, dispose };
+  return { object, updateTheme, syncLayout, dispose };
 }

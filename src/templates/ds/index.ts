@@ -3,8 +3,8 @@ import { DsTemplateInstance } from "./dsView";
 import { parseDsSpec } from "./parser";
 
 export { DsTemplateInstance } from "./dsView";
-export { epsilonClosure, isEpsilonToken, parseTransitionSymbols, simulateFsm } from "./fsmSimulator";
-export type { FsmSimulationResult, FsmStepFrame } from "./fsmSimulator";
+export { compileFsm, epsilonClosure, getCompiledFsm, isEpsilonToken, parseTransitionSymbols, simulateFsm, simulateFsmIncremental } from "./fsmSimulator";
+export type { CompiledFsm, FsmSimulationResult, FsmStepFrame } from "./fsmSimulator";
 export { layoutGraph } from "./graphLayout";
 export type { GraphLayoutResult, PositionedGraphEdge, PositionedGraphNode } from "./graphLayout";
 export {

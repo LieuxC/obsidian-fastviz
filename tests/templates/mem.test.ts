@@ -4,6 +4,7 @@ import { FastVizError } from "../../src/core/errors";
 import { parseTemplateSource, type TemplateIO, type TemplateLoadContext } from "../../src/templates/index";
 import {
   buildBitfieldRowSegments,
+  chooseResponsiveBitsPerRow,
   computeOptimalStructLayout,
   computeRegionsLayout,
   computeStructLayout,
@@ -17,15 +18,19 @@ import {
   parseMemSpec,
   toggleBit,
   toSignedTwosComplement,
+  visualSlotToBitIndex,
+  visualSlotToFieldIndex,
   type BitfieldSpec,
   type RegionsMemorySpec,
   type StructMemorySpec,
 } from "../../src/templates/mem/index";
 import { createMockDom, createMockServices, type MockElement } from "../sandbox/domStub";
 
-function createSvgMockDom() {
+function createSvgMockDom(defaultClientWidth?: number) {
   const { doc, host } = createMockDom();
+  if (defaultClientWidth !== undefined) (host as unknown as MockElement).clientWidth = defaultClientWidth;
   const patchEl = (el: MockElement): MockElement => {
+    if (defaultClientWidth !== undefined) el.clientWidth = defaultClientWidth;
     (el.style as unknown as Record<string, unknown>).minHeight = "";
     const origSetAttr = el.setAttribute.bind(el);
     el.setAttribute = (name: string, value: string) => {
@@ -509,5 +514,123 @@ describe("fv-mem struct byte alignment, optimal reorder, and stack/heap pointers
       parsedYaml: { preset: "ieee754-fp32", floatValue: 1.5 },
     })) as BitfieldSpec;
     expect(decodeIeee754("fp32", fp32.initialValue).numericValue).toBeCloseTo(1.5, 6);
+  });
+
+  it("S8.6a–S8.6c: responsive bitfield wrapping & BigInt bit mapping, narrow stacked struct comparison, and memory region kinds/long addresses", async () => {
+    // S8.6a: 8/16/32/64-bit & MSB/LSB bit mapping + responsive wrapping (explicit bitsPerRow preserved)
+    for (const totalBits of [8, 16, 32, 64]) {
+      expect(visualSlotToBitIndex(0, totalBits, "msb")).toBe(totalBits - 1);
+      expect(visualSlotToBitIndex(totalBits - 1, totalBits, "msb")).toBe(0);
+      expect(visualSlotToBitIndex(0, totalBits, "lsb")).toBe(0);
+      expect(visualSlotToBitIndex(totalBits - 1, totalBits, "lsb")).toBe(totalBits - 1);
+    }
+
+    const bf64 = parseMemSpec(makeCtx({
+      directive: "bitfield",
+      parsedYaml: {
+        bits: 64,
+        fields: [{ name: "HI", bits: 12 }, { name: "LO", bits: 52 }],
+        value: "0x0",
+      },
+    })) as BitfieldSpec;
+    expect(bf64.bitsPerRowExplicit).toBe(false);
+    expect(chooseResponsiveBitsPerRow(bf64, 342)).toBe(8);
+    expect(chooseResponsiveBitsPerRow(bf64, 600)).toBe(16);
+    expect(visualSlotToFieldIndex(0, bf64)).toBe(0);
+    expect(visualSlotToFieldIndex(12, bf64)).toBe(1);
+    // Explicit bitsPerRow is never overwritten
+    const explicitBf = parseMemSpec(makeCtx({
+      directive: "bitfield",
+      parsedYaml: { bits: 32, bitsPerRow: 16, fields: [{ name: "A", bits: 32 }], value: "0" },
+    })) as BitfieldSpec;
+    expect(explicitBf.bitsPerRowExplicit).toBe(true);
+    expect(chooseResponsiveBitsPerRow(explicitBf, 342)).toBe(16);
+
+    // Mount 64-bit bitfield at 342px -> wraps to 8 bits/row, clicking MSB (bit 63) & LSB (bit 0) yields exact BigInt!
+    const { host: bfHost } = createSvgMockDom(342);
+    const bfInst = await memTemplateFactory.loadContext!(makeCtx({
+      directive: "bitfield",
+      parsedYaml: {
+        bits: 64,
+        fields: [{ name: "HI", bits: 12 }, { name: "LO", bits: 52 }],
+        value: "0x0",
+      },
+    }));
+    bfInst.mount(bfHost);
+    const bfh = bfHost as unknown as MockElement;
+    expect(bfh.findAll((el) => el.classList.contains("fv-mem-bitfield-svg"))[0]?.getAttribute("data-effective-bits-per-row")).toBe("8");
+    // Cross-row field "HI" has both initial & continuation bands pointing to fieldIndex 0
+    const hiBands = bfh.findAll((el) => el.classList.contains("fv-mem-field-band") && el.getAttribute("data-field-index") === "0");
+    expect(hiBands.length).toBeGreaterThanOrEqual(2);
+    const bit63 = bfh.findAll((el) => el.classList.contains("fv-mem-bit-cell") && el.getAttribute("data-bit-index") === "63")[0]!;
+    const bit0 = bfh.findAll((el) => el.classList.contains("fv-mem-bit-cell") && el.getAttribute("data-bit-index") === "0")[0]!;
+    bit63.dispatchEvent({ type: "click" });
+    bit0.dispatchEvent({ type: "click" });
+    const hexOut = bfh.findAll((el) => el.classList.contains("fastviz-readout-value"))[0]?.textContent;
+    expect(hexOut).toBe("0x8000000000000001");
+    bfInst.dispose();
+
+    // S8.6b: Narrow struct comparison stacks vertically, uses unique offset keys for duplicate field names
+    const { host: stHost } = createSvgMockDom(342);
+    const stInst = await memTemplateFactory.loadContext!(makeCtx({
+      directive: "memory",
+      parsedYaml: {
+        compareOptimal: true,
+        fields: [
+          { name: "flag", type: "uint8_t" },
+          { name: "ptr", type: "uint64_t" },
+          { name: "flag", type: "uint8_t" },
+        ],
+      },
+    }));
+    stInst.mount(stHost);
+    const sth = stHost as unknown as MockElement;
+    expect(sth.findAll((el) => el.classList.contains("fv-mem-struct-svg"))[0]?.getAttribute("data-compare-layout")).toBe("stacked");
+    const padCells = sth.findAll((el) => el.getAttribute("data-entry-kind") === "padding");
+    expect(padCells.length).toBeGreaterThan(0);
+    stInst.dispose();
+
+    // S8.6c: Regions distinguish field/free/padding, expose full long address in readout, support keyboard & clearSelection
+    const { host: regHost } = createSvgMockDom(342);
+    const regInst = await memTemplateFactory.loadContext!(makeCtx({
+      directive: "memory",
+      parsedYaml: {
+        regions: [
+          {
+            id: "stack",
+            title: "Stack",
+            kind: "stack",
+            slots: [
+              { id: "s0", label: "ret_addr", value: "0x401000", address: "0x00007ffeefbff5c0" },
+              { id: "s1", label: "padding", value: "", address: "0x00007ffeefbff5b8" },
+            ],
+          },
+          {
+            id: "heap",
+            title: "Heap",
+            kind: "heap",
+            slots: [
+              { id: "h0", label: "free chunk", value: "64B", address: "0x0000600000012000" },
+            ],
+          },
+        ],
+        pointers: [{ from: "s0", to: "h0", label: "p" }],
+      },
+    }));
+    regInst.mount(regHost);
+    const rgh = regHost as unknown as MockElement;
+    expect(rgh.findAll((el) => el.getAttribute("data-slot-id") === "s1")[0]?.getAttribute("data-slot-kind")).toBe("padding");
+    const lastSlot = rgh.findAll((el) => el.getAttribute("data-slot-id") === "h0")[0]!;
+    expect(lastSlot.getAttribute("data-slot-kind")).toBe("free");
+    // Click first slot -> full long address readable in readout bar
+    const firstSlot = rgh.findAll((el) => el.getAttribute("data-slot-id") === "s0")[0]!;
+    firstSlot.dispatchEvent({ type: "click" });
+    const regReadout = rgh.findAll((el) => el.classList.contains("fastviz-readout-value")).map((e) => e.textContent).join(" | ");
+    expect(regReadout).toContain("0x00007ffeefbff5c0");
+    // Keyboard toggle on last slot selects it cleanly
+    lastSlot.dispatchEvent({ type: "keydown", key: "Enter", preventDefault: () => {} });
+    const h0Readout = rgh.findAll((el) => el.classList.contains("fastviz-readout-value")).map((e) => e.textContent).join(" | ");
+    expect(h0Readout).toContain("0x0000600000012000");
+    regInst.dispose();
   });
 });

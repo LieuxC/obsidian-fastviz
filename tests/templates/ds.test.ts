@@ -4,9 +4,11 @@ import { parseTemplateSource, type TemplateIO, type TemplateLoadContext } from "
 import {
   dsTemplateFactory,
   epsilonClosure,
+  getCompiledFsm,
   layoutGraph,
   parseDsSpec,
   simulateFsm,
+  simulateFsmIncremental,
   type FsmDsSpec,
   type GraphDsSpec,
 } from "../../src/templates/ds";
@@ -432,7 +434,7 @@ describe("fv-ds: parser, linear/hash views, deterministic graph layout & FSM sim
       nextBtn.dispatchEvent({ type: "click" });
       expect(staticLayer.querySelector("svg")).toBe(initialSvg);
     }
-    expect(initialSvg.findAll((el) => el.classList.contains("fv-fsm-verdict"))[0]?.getAttribute("data-verdict")).toBe("accepted");
+    expect(fsmRoot.findAll((el) => el.classList.contains("fv-fsm-verdict"))[0]?.getAttribute("data-verdict")).toBe("accepted");
 
     // Tap-to-inspect an FSM state node updates readout bar
     const q2Node = initialSvg.findAll((el) => el.getAttribute("data-node-id") === "q2")[0]!;
@@ -634,5 +636,303 @@ describe("fv-ds: parser, linear/hash views, deterministic graph layout & FSM sim
       directive: "hash",
       parsedYaml: { buckets: Array.from({ length: 33 }, () => []) },
     }))).toThrow(/32/);
+  });
+
+  it("S8.4a–S8.4d: verifies array pointers/window, stack/queue empty-single-full-wrap states, linked-list boundary anchors & isolated marker IDs, and 32-bucket hash chaining", async () => {
+    // S8.4a: Array with duplicate values, stacked pointers at same index, window to tail, and long labels
+    const { host: arrHost } = createSvgCapableDom();
+    const arrInst = await dsTemplateFactory.loadContext!(makeCtx({
+      directive: "array",
+      parsedYaml: {
+        values: [42, 42, 102400, 999999],
+        pointers: { left: 1, right: 1 },
+        window: [2, 3],
+        highlight: [1],
+      },
+    }));
+    arrInst.mount(arrHost);
+    const ah = arrHost as unknown as MockElement;
+    const ptrs = ah.findAll((el) => el.classList.contains("fv-ds-pointer"));
+    expect(ptrs).toHaveLength(2);
+    expect(ptrs.map((p) => p.getAttribute("data-stack-level"))).toEqual(["0", "1"]);
+    expect(ah.findAll((el) => el.classList.contains("fv-ds-window-label"))[0]?.textContent).toBe("[2..3]");
+    // Click cell index 2 hits exact index a[2]
+    const cell2 = ah.findAll((el) => el.classList.contains("fv-ds-cell") && el.getAttribute("data-index") === "2")[0]!;
+    cell2.dispatchEvent({ type: "click" });
+    expect(ah.findAll((el) => el.classList.contains("fastviz-readout-label"))[0]?.textContent).toBe("a[2]");
+    arrInst.dispose();
+
+    // S8.4b: Empty stack (no pop/top arrows), single-element queue (front=rear), full stack (no push arrow), circular queue wrap
+    const { host: emptyStackHost } = createSvgCapableDom();
+    const emptyStack = await dsTemplateFactory.loadContext!(makeCtx({ directive: "stack", parsedYaml: { items: [] } }));
+    emptyStack.mount(emptyStackHost);
+    const esh = emptyStackHost as unknown as MockElement;
+    expect(esh.findAll((el) => el.getAttribute("data-ds-state") === "empty")).toHaveLength(1);
+    expect(esh.findAll((el) => el.classList.contains("fv-ds-top-arrow"))).toHaveLength(0);
+    emptyStack.dispose();
+
+    const { host: singleQHost } = createSvgCapableDom();
+    const singleQ = await dsTemplateFactory.loadContext!(makeCtx({ directive: "queue", parsedYaml: { items: ["A"] } }));
+    singleQ.mount(singleQHost);
+    const sqh = singleQHost as unknown as MockElement;
+    expect(sqh.findAll((el) => el.classList.contains("fv-ds-front-label"))[0]?.textContent).toBe("front=rear [0]");
+    expect(sqh.findAll((el) => el.classList.contains("fv-ds-rear-label"))).toHaveLength(0);
+    singleQ.dispose();
+
+    const { host: wrapQHost } = createSvgCapableDom();
+    const wrapQ = await dsTemplateFactory.loadContext!(makeCtx({
+      directive: "queue",
+      parsedYaml: {
+        items: ["x", "y", "z", "w"],
+        capacity: 4,
+        steps: [{ title: "wrap", pointers: { front: 3, rear: 1 } }],
+      },
+    }));
+    wrapQ.mount(wrapQHost);
+    const wqh = wrapQHost as unknown as MockElement;
+    expect(wqh.findAll((el) => el.getAttribute("data-ds-state") === "full")).toHaveLength(1);
+    expect(wqh.findAll((el) => el.classList.contains("fv-ds-queue-wrap"))).toHaveLength(1);
+    wrapQ.dispose();
+
+    // S8.4c: Two identical circular linked lists mounted simultaneously use distinct SVG marker IDs & cycle label
+    const { host: llHost1 } = createSvgCapableDom();
+    const { host: llHost2 } = createSvgCapableDom();
+    const ll1 = await dsTemplateFactory.loadContext!(makeCtx({
+      directive: "linked-list",
+      parsedYaml: { nodes: ["alpha", "beta", "gamma"], cycleTo: 1 },
+    }));
+    const ll2 = await dsTemplateFactory.loadContext!(makeCtx({
+      directive: "linked-list",
+      parsedYaml: { nodes: ["alpha", "beta", "gamma"], cycleTo: 1 },
+    }));
+    ll1.mount(llHost1);
+    ll2.mount(llHost2);
+    const m1 = (llHost1 as unknown as MockElement).findAll((el) => el.tagName === "marker")[0]?.getAttribute("id");
+    const m2 = (llHost2 as unknown as MockElement).findAll((el) => el.tagName === "marker")[0]?.getAttribute("id");
+    expect(m1).toBeTruthy();
+    expect(m2).toBeTruthy();
+    expect(m1).not.toBe(m2);
+    expect((llHost1 as unknown as MockElement).findAll((el) => el.classList.contains("fv-ds-ll-cycle-label"))[0]?.textContent).toBe("cycle → #1");
+    ll1.dispose();
+    ll2.dispose();
+
+    // S8.4d: 32 buckets with first/last buckets, multi-element collision chain, long key traceable to bucket
+    const { host: hashHost } = createSvgCapableDom();
+    const hashInst = await dsTemplateFactory.loadContext!(makeCtx({
+      directive: "hash",
+      parsedYaml: {
+        size: 32,
+        buckets: {
+          0: ["firstKey:1"],
+          31: ["k1:v1", "k2:v2", "very_long_collision_key:999"],
+        },
+        highlight: ["very_long_collision_key"],
+      },
+    }));
+    hashInst.mount(hashHost);
+    const hh = hashHost as unknown as MockElement;
+    expect(hh.findAll((el) => el.classList.contains("fv-ds-hash-bucket"))).toHaveLength(32);
+    const tailEntry = hh.findAll((el) => el.classList.contains("fv-ds-hash-entry") && el.getAttribute("data-bucket") === "31" && el.getAttribute("data-chain-index") === "2")[0]!;
+    expect(tailEntry.classList.contains("is-highlighted")).toBe(true);
+    tailEntry.dispatchEvent({ type: "click" });
+    expect(hh.findAll((el) => el.classList.contains("fastviz-readout-label"))[0]?.textContent).toBe("bucket[31] #2");
+    expect(hh.findAll((el) => el.classList.contains("fastviz-readout-value"))[0]?.textContent).toBe("very_long_collision_key: 999");
+    hashInst.dispose();
+  });
+
+  it("S8.5a–S8.5b: supports node drag with live edge/label recompute, unique marker IDs across instances, single out-of-canvas FSM verdict, and tape rejection/epsilon feedback", async () => {
+    // S8.5a: Parallel + bidirectional + self-loop graph with node drag recomputing connected edge path & label
+    const { host: g1Host } = createSvgCapableDom();
+    const { host: g2Host } = createSvgCapableDom();
+    const graphCfg = {
+      directive: "graph",
+      parsedYaml: {
+        directed: true,
+        nodes: ["A", "B"],
+        edges: [
+          { from: "A", to: "B", label: "e1" },
+          { from: "A", to: "B", label: "e2" },
+          { from: "B", to: "A", label: "back" },
+          { from: "A", to: "A", label: "loop" },
+        ],
+        highlightEdges: [["A", "B"]],
+      },
+    };
+    const g1 = await dsTemplateFactory.loadContext!(makeCtx(graphCfg));
+    const g2 = await dsTemplateFactory.loadContext!(makeCtx(graphCfg));
+    g1.mount(g1Host);
+    g2.mount(g2Host);
+    const gh1 = g1Host as unknown as MockElement;
+    const gh2 = g2Host as unknown as MockElement;
+
+    // Two instances use unique SVG marker IDs
+    const g1Marker = gh1.findAll((el) => el.tagName === "marker")[0]?.getAttribute("id");
+    const g2Marker = gh2.findAll((el) => el.tagName === "marker")[0]?.getAttribute("id");
+    expect(g1Marker).toBeTruthy();
+    expect(g1Marker).not.toBe(g2Marker);
+
+    // Active edge has extra dash style and is placed in activeEdgesGroup above inactive edges
+    const activeEdgeEl = gh1.findAll((el) => el.classList.contains("fv-ds-graph-edge") && el.classList.contains("is-active"))[0]!;
+    expect(activeEdgeEl.getAttribute("stroke-dasharray")).toBe("8 3");
+
+    // Drag node A -> connected edge path updates dynamically
+    const edgeBeforeDrag = activeEdgeEl.getAttribute("d");
+    const nodeA = gh1.findAll((el) => el.classList.contains("fv-ds-graph-node") && el.getAttribute("data-node-id") === "A")[0]!;
+    nodeA.dispatchEvent({ type: "pointerdown", button: 0, pointerId: 1, clientX: 50, clientY: 50 });
+    nodeA.dispatchEvent({ type: "pointermove", pointerId: 1, clientX: 110, clientY: 85 });
+    nodeA.dispatchEvent({ type: "pointerup", pointerId: 1, clientX: 110, clientY: 85 });
+    expect(activeEdgeEl.getAttribute("d")).not.toBe(edgeBeforeDrag);
+    g1.dispose();
+    g2.dispose();
+
+    // S8.5b: Single out-of-canvas verdict (NEVER inside <svg>), RUNNING on initial step (not prematurely ACCEPTED), empty string & rejection tape feedback
+    const { host: fsmHost } = createSvgCapableDom();
+    const fsmInst = await dsTemplateFactory.loadContext!(makeCtx({
+      directive: "fsm",
+      bodySource: [
+        "-> ((q0))",
+        "q0 -> q1: a",
+        "q1 -> q0: a",
+        "q0 -> q0: b",
+        "q1 -> q1: b",
+        'input: "abba"',
+      ].join("\n"),
+    }));
+    fsmInst.mount(fsmHost);
+    const fh = fsmHost as unknown as MockElement;
+    // Verdict lives OUTSIDE <svg> and there is strictly ONE verdict badge
+    const svgEl = fh.findAll((el) => el.tagName === "svg")[0]!;
+    expect(svgEl.findAll((el) => el.classList.contains("fv-fsm-verdict"))).toHaveLength(0);
+    const verdicts = fh.findAll((el) => el.classList.contains("fv-fsm-verdict"));
+    expect(verdicts).toHaveLength(1);
+    // On Step 0 of "abba" (even though q0 is an accept state!), whole-string verdict MUST be "running", NOT "accepted"!
+    expect(verdicts[0]!.getAttribute("data-verdict")).toBe("running");
+
+    // Empty string "" marks ε (empty/空串) and accepts immediately
+    const inputEl = fh.findAll((el) => el.classList.contains("fv-ds-fsm-input"))[0]!;
+    inputEl.value = "";
+    inputEl.dispatchEvent({ type: "input" });
+    expect(fh.findAll((el) => el.classList.contains("fv-ds-tape-char") && el.classList.contains("is-empty"))[0]?.textContent).toContain("ε");
+    expect(verdicts[0]!.getAttribute("data-verdict")).toBe("accepted");
+
+    // Rejected string "a" -> final step marks rejected on tape & verdict
+    inputEl.value = "a";
+    inputEl.dispatchEvent({ type: "input" });
+    const nextBtn = fh.findAll((el) => el.tagName === "button" && (el.textContent.includes("下一步") || el.textContent.includes("Next")))[0]!;
+    nextBtn.dispatchEvent({ type: "click" });
+    expect(verdicts[0]!.getAttribute("data-verdict")).toBe("rejected");
+    expect(fh.findAll((el) => el.classList.contains("fv-ds-tape-char") && el.classList.contains("is-rejected"))).toHaveLength(1);
+    fsmInst.dispose();
+  });
+
+  it("S9.4a & S9.4b: precompiles transitions once, handles ε-cycles, parallel edges, Chinese/emoji, and incremental edits identically", () => {
+    const spec: FsmDsSpec = {
+      type: "fsm",
+      title: "NFA with eps cycle & unicode",
+      subtitle: null,
+      nodes: [{ id: "q0", label: "q0" }, { id: "q1", label: "q1" }, { id: "q2", label: "q2" }],
+      edges: [
+        { id: "e0", from: "q0", to: "q1", label: "ε", directed: true },
+        { id: "e1", from: "q1", to: "q0", label: "eps", directed: true },
+        { id: "e2", from: "q1", to: "q1", label: "a, 中, 🚀", directed: true },
+        { id: "e3", from: "q1", to: "q2", label: "🚀", directed: true },
+        { id: "e4", from: "q1", to: "q2", label: "🚀", directed: true },
+      ],
+      startState: "q0",
+      acceptStates: ["q2"],
+      input: "",
+      layout: "auto",
+      steps: [],
+    };
+
+    // Precompiled transitions cached per graph spec (labels parsed once, not per input char)
+    const c1 = getCompiledFsm(spec);
+    const c2 = getCompiledFsm(spec);
+    expect(c1).toBe(c2);
+    expect(c1.edgeParseCount).toBe(spec.edges.length);
+
+    // Emoji + Chinese + parallel edges + epsilon cycle
+    const seq = ["", "a", "a中", "a中🚀", "a中🚀x", "a🚀", "中🚀"];
+    let prev = null as ReturnType<typeof simulateFsm> | null;
+    for (const input of seq) {
+      const inc = simulateFsmIncremental(spec, input, prev, "zh");
+      const fresh = simulateFsm(spec, input, "zh");
+      expect(inc.accepted).toBe(fresh.accepted);
+      expect(inc.finalStates).toEqual(fresh.finalStates);
+      expect(inc.steps.length).toBe(fresh.steps.length);
+      for (let i = 0; i < fresh.steps.length; i += 1) {
+        expect(inc.steps[i]!.activeStates).toEqual(fresh.steps[i]!.activeStates);
+        expect(inc.steps[i]!.traversedEdges).toEqual(fresh.steps[i]!.traversedEdges);
+        expect(inc.steps[i]!.verdict).toBe(fresh.steps[i]!.verdict);
+        expect(inc.steps[i]!.consumedPrefix).toBe(fresh.steps[i]!.consumedPrefix);
+        expect(inc.steps[i]!.remainingSuffix).toBe(fresh.steps[i]!.remainingSuffix);
+        expect(inc.steps[i]!.title).toBe(fresh.steps[i]!.title);
+        expect(inc.steps[i]!.caption).toBe(fresh.steps[i]!.caption);
+      }
+      prev = inc;
+    }
+
+    // Verify emoji is never split into UTF-16 surrogates
+    const emojiRes = simulateFsm(spec, "a中🚀", "en");
+    expect(emojiRes.steps).toHaveLength(4);
+    expect(emojiRes.steps[3]!.activeSymbol).toBe("🚀");
+    expect(emojiRes.steps[3]!.consumedPrefix).toBe("a中🚀");
+    expect(emojiRes.steps[3]!.remainingSuffix).toBe("");
+    expect(emojiRes.accepted).toBe(true);
+
+    // Graph mutation invalidates compiled cache
+    spec.edges = [...spec.edges, { id: "e5", from: "q2", to: "q2", label: "z", directed: true }];
+    const c3 = getCompiledFsm(spec);
+    expect(c3).not.toBe(c1);
+    const afterMut = simulateFsmIncremental(spec, "a中🚀z", prev, "zh");
+    expect(afterMut.accepted).toBe(true);
+  });
+
+  it("S9.4c: windows 2048-char FSM tape to visible cells + overscan, preserving real indices, emoji, and rejection position", async () => {
+    const { host } = createSvgCapableDom();
+    const env = createMockServices();
+    const longInput = `${"a".repeat(1000)}x${"🚀".repeat(1047)}`;
+    const fsmInst = await dsTemplateFactory.loadContext!(makeCtx({
+      io: { readText: async () => "", services: env.services },
+      bodySource: [
+        "-> a",
+        "((a))",
+        "a -> a: a",
+        `input: "${longInput}"`,
+      ].join("\n"),
+    }));
+    fsmInst.mount(host);
+    const fh = host as unknown as MockElement;
+    const tape = fh.findAll((el) => el.classList.contains("fv-ds-fsm-tape"))[0]!;
+
+    // At step 0: total=2048, rendered cell nodes strictly bounded (<< 2048)
+    const cellsStart = tape.findAll((el) => el.classList.contains("fv-ds-tape-char"));
+    expect(tape.getAttribute("data-tape-total")).toBe("2048");
+    expect(cellsStart.length).toBeGreaterThan(8);
+    expect(cellsStart.length).toBeLessThan(60);
+    expect(tape.findAll((el) => el.getAttribute("data-ellipsis") === "after")).toHaveLength(1);
+    expect(tape.findAll((el) => el.getAttribute("data-ellipsis") === "before")).toHaveLength(0);
+
+    // Jump to rejection point (step 1001, charIndex = 1000 -> 'x')
+    fsmInst.restore?.({ stepIndex: 1001 });
+    const cellsMid = tape.findAll((el) => el.classList.contains("fv-ds-tape-char"));
+    expect(cellsMid.length).toBeLessThan(60);
+    expect(tape.findAll((el) => el.getAttribute("data-ellipsis") === "before")).toHaveLength(1);
+    expect(tape.findAll((el) => el.getAttribute("data-ellipsis") === "after")).toHaveLength(1);
+    const rejectedCell = cellsMid.find((el) => el.classList.contains("is-rejected"));
+    expect(rejectedCell).toBeDefined();
+    expect(rejectedCell!.textContent).toBe("x");
+    expect(rejectedCell!.getAttribute("data-char-index")).toBe("1000");
+
+    // Jump to end (step 2048, charIndex = 2047 -> '🚀')
+    fsmInst.restore?.({ stepIndex: 2048 });
+    const cellsEnd = tape.findAll((el) => el.classList.contains("fv-ds-tape-char"));
+    expect(cellsEnd.length).toBeLessThan(60);
+    expect(tape.findAll((el) => el.getAttribute("data-ellipsis") === "after")).toHaveLength(0);
+    const lastCell = cellsEnd[cellsEnd.length - 1]!;
+    expect(lastCell.textContent).toBe("🚀");
+    expect(lastCell.getAttribute("data-char-index")).toBe("2047");
+
+    fsmInst.dispose();
   });
 });

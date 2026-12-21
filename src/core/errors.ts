@@ -19,6 +19,10 @@ export interface FastVizErrorDetail {
   column?: number;
   field?: string;
   hint?: string;
+  /** Optional stable i18n message key for bilingual UI rendering. */
+  messageKey?: string;
+  /** Interpolation parameters paired with messageKey (kept raw, never HTML-injected). */
+  params?: Readonly<Record<string, string | number>>;
 }
 
 export class FastVizError extends Error {

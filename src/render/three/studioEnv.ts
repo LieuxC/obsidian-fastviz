@@ -86,31 +86,19 @@ export function createStudioEnvironment(
     );
     envScene.add(new THREE.Mesh(roomGeo, roomMat));
 
-    // 2. Overhead primary softbox (+Z ceiling, slightly tilted toward viewer front-left)
-    addPanel(10.5, 6.5, [-2.2, -2.5, 12.2], [0, 0, 0], 1.0, 0.99, 0.97, isDark ? 15.0 : 10.5);
-
-    // 3. Tall vertical left-front studio strip light (signature curved glass & wet clearcoat ribbon)
-    addPanel(2.6, 15.0, [-12.0, -4.8, 2.2], [0, 0, 1.2], 0.90, 0.97, 1.0, isDark ? 19.0 : 13.5);
-
-    // 4. Opposing warm-neutral rim strip light on right-rear
-    addPanel(3.2, 13.5, [12.0, 4.2, 3.0], [0, 0, 0.8], 1.0, 0.96, 0.90, isDark ? 13.5 : 9.0);
-
-    // 5. High-contrast accent kicker strip for crisp pinpoint wet catchlights
-    addPanel(1.6, 8.0, [4.5, -12.0, 5.8], [0, 0, 0], 0.96, 0.99, 1.0, isDark ? 22.0 : 15.0);
-
-    // 6. Gentle rear-top rim strip to illuminate curved back-walls and silhouettes
-    addPanel(12.0, 2.4, [0.5, 11.8, 6.8], [0, 0, 0], 0.88, 0.95, 1.0, isDark ? 11.0 : 7.5);
-
-    // 7. Dark-field negative-fill studio flags (black cards around equator)
-    // Crucial on light theme: gives real optical glass razor-crisp dark refraction edges on white paper
-    const flagIntensity = isDark ? 0.015 : 0.035;
-    addPanel(9.5, 9.0, [-11.2, 6.4, 0.2], [0, 0, 0], 0.08, 0.14, 0.24, flagIntensity);
-    addPanel(9.5, 9.0, [11.2, -6.2, -0.2], [0, 0, 0], 0.08, 0.14, 0.24, flagIntensity);
-    addPanel(11.0, 6.5, [0.0, 11.4, -0.8], [0, 0, 0], 0.08, 0.14, 0.24, flagIntensity);
-    addPanel(10.0, 5.5, [-2.0, -11.4, -1.6], [0, 0, 0], 0.08, 0.14, 0.24, flagIntensity);
-
-    // 8. Soft studio tabletop bounce (-Z floor)
-    addPanel(20.0, 20.0, [0, 0, -12.2], [0, 0, 0], 0.85, 0.90, 0.96, isDark ? 0.26 : 0.82);
+    const panels: Array<[number, number, [number, number, number], [number, number, number], number, number, number, number]> = [
+      [10.5, 6.5, [-2.2, -2.5, 12.2], [0, 0, 0], 1, 0.99, 0.97, isDark ? 15 : 10.5],
+      [2.6, 15, [-12, -4.8, 2.2], [0, 0, 1.2], 0.9, 0.97, 1, isDark ? 19 : 13.5],
+      [3.2, 13.5, [12, 4.2, 3], [0, 0, 0.8], 1, 0.96, 0.9, isDark ? 13.5 : 9],
+      [1.6, 8, [4.5, -12, 5.8], [0, 0, 0], 0.96, 0.99, 1, isDark ? 22 : 15],
+      [12, 2.4, [0.5, 11.8, 6.8], [0, 0, 0], 0.88, 0.95, 1, isDark ? 11 : 7.5],
+      [9.5, 9, [-11.2, 6.4, 0.2], [0, 0, 0], 0.08, 0.14, 0.24, isDark ? 0.015 : 0.035],
+      [9.5, 9, [11.2, -6.2, -0.2], [0, 0, 0], 0.08, 0.14, 0.24, isDark ? 0.015 : 0.035],
+      [11, 6.5, [0, 11.4, -0.8], [0, 0, 0], 0.08, 0.14, 0.24, isDark ? 0.015 : 0.035],
+      [10, 5.5, [-2, -11.4, -1.6], [0, 0, 0], 0.08, 0.14, 0.24, isDark ? 0.015 : 0.035],
+      [20, 20, [0, 0, -12.2], [0, 0, 0], 0.85, 0.9, 0.96, isDark ? 0.26 : 0.82],
+    ];
+    for (const p of panels) addPanel(p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
 
     const pmrem = new THREE.PMREMGenerator(renderer);
     try {

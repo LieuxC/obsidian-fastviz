@@ -688,3 +688,238 @@ describe("S1.3c protected Venn save candidate preparation and validation", () =>
     expect(tamperedCheck.issues.some((i) => i.path === "sets[0].size")).toBe(true);
   });
 });
+
+describe("S3.5a Euler atomic-region area error", () => {
+  it("computes exact exclusive counts and detects non-zero rendered triple overlap when A&B&C = 0 vs 20", () => {
+    const zeroSpec = parseVennSource(makeCtx({
+      sets: [
+        { id: "A", size: 100 },
+        { id: "B", size: 100 },
+        { id: "C", size: 100 },
+      ],
+      intersections: {
+        "A & B": 40,
+        "B & C": 40,
+        "A & C": 40,
+        "A & B & C": 0,
+      },
+    }, { directive: "euler" }));
+
+    // Exclusive counts for ABC=0: singles=20, pairs=40, triple=0, union=180
+    expect(zeroSpec.regions[0b001]?.size).toBe(20);
+    expect(zeroSpec.regions[0b010]?.size).toBe(20);
+    expect(zeroSpec.regions[0b100]?.size).toBe(20);
+    expect(zeroSpec.regions[0b011]?.size).toBe(40);
+    expect(zeroSpec.regions[0b110]?.size).toBe(40);
+    expect(zeroSpec.regions[0b101]?.size).toBe(40);
+    expect(zeroSpec.regions[0b111]?.size).toBe(0);
+
+    const zeroLayout = computeVennLayout(zeroSpec, 600, 380);
+    expect(zeroLayout.eulerAtomicError).not.toBeNull();
+    expect(zeroLayout.eulerAtomicError!.unionCount).toBe(180);
+    expect(zeroLayout.eulerAtomicError!.status).toBe("approximate");
+    expect(zeroLayout.eulerAtomicError!.falsePositiveMasks).toContain(7);
+    expect(zeroLayout.eulerAtomicError!.maxAbsShareError).toBeGreaterThan(0.02);
+    expect(zeroLayout.eulerMaxError).toBeGreaterThan(0.02);
+    // Pairwise solver error stays separately named and small
+    expect(zeroLayout.eulerPairwiseError).toBeLessThan(0.01);
+
+    const twentySpec = parseVennSource(makeCtx({
+      sets: [
+        { id: "A", size: 100 },
+        { id: "B", size: 100 },
+        { id: "C", size: 100 },
+      ],
+      intersections: {
+        "A & B": 40,
+        "B & C": 40,
+        "A & C": 40,
+        "A & B & C": 20,
+      },
+    }, { directive: "euler" }));
+
+    // Exclusive counts for ABC=20: singles=40, pairs=20, triple=20, union=200
+    expect(twentySpec.regions[0b001]?.size).toBe(40);
+    expect(twentySpec.regions[0b010]?.size).toBe(40);
+    expect(twentySpec.regions[0b100]?.size).toBe(40);
+    expect(twentySpec.regions[0b011]?.size).toBe(20);
+    expect(twentySpec.regions[0b110]?.size).toBe(20);
+    expect(twentySpec.regions[0b101]?.size).toBe(20);
+    expect(twentySpec.regions[0b111]?.size).toBe(20);
+
+    const twentyLayout = computeVennLayout(twentySpec, 600, 380);
+    expect(twentyLayout.eulerAtomicError!.unionCount).toBe(200);
+    expect(twentyLayout.eulerAtomicError!.falsePositiveMasks).toEqual([]);
+    // Same geometry cannot claim near-zero total error for both cases
+    expect(Math.max(zeroLayout.eulerMaxError, twentyLayout.eulerMaxError)).toBeGreaterThan(0.02);
+    expect(zeroLayout.eulerAtomicError!.maxAbsShareError).not.toBeCloseTo(
+      twentyLayout.eulerAtomicError!.maxAbsShareError,
+      2,
+    );
+  });
+
+  it("handles empty sets (zero union) cleanly and confirms exact 2-set Euler layout stays exact", () => {
+    const emptySpec = parseVennSource(makeCtx({
+      sets: [
+        { id: "A", size: 0 },
+        { id: "B", size: 0 },
+      ],
+    }, { directive: "euler" }));
+    const emptyLayout = computeVennLayout(emptySpec, 600, 380);
+    expect(emptyLayout.eulerAtomicError?.status).toBe("empty-union");
+    expect(emptyLayout.eulerAtomicError?.unionCount).toBe(0);
+    expect(Number.isFinite(emptyLayout.eulerAtomicError!.maxAbsShareError)).toBe(true);
+
+    const exactTwoSpec = parseVennSource(makeCtx({
+      sets: [
+        { id: "A", size: 100 },
+        { id: "B", size: 64 },
+      ],
+      intersections: { "A & B": 25 },
+    }, { directive: "euler" }));
+    const exactTwoLayout = computeVennLayout(exactTwoSpec, 600, 380);
+    expect(exactTwoLayout.eulerAtomicError?.status).toBe("exact");
+    expect(exactTwoLayout.eulerAtomicError?.unionCount).toBe(139);
+    expect(exactTwoLayout.eulerAtomicError?.maxAbsShareError).toBeLessThan(0.02);
+  });
+
+  it("S3.5b: labels 0 in visible center overlap, shows approximation subtitle + 7-region table, supports schematic toggle and zh/en", async () => {
+    const mountEuler = async (tripleSize: number, locale: "zh" | "en" = "zh") => {
+      setActiveLocale(locale);
+      const { host } = createSvgMockDom();
+      const { services } = createMockServices();
+      const inst = await vennTemplateFactory.loadContext!(makeCtx({
+        title: `Triple intersection = ${tripleSize}`,
+        sets: [
+          { id: "A", size: 100 },
+          { id: "B", size: 100 },
+          { id: "C", size: 100 },
+        ],
+        intersections: {
+          "A & B": 40,
+          "B & C": 40,
+          "A & C": 40,
+          "A & B & C": tripleSize,
+        },
+      }, {
+        directive: "euler",
+        io: { readText: async () => "", services },
+      }));
+      inst.mount(host);
+      return { host: host as unknown as MockElement, inst };
+    };
+
+    try {
+      const collectText = (el: MockElement | undefined): string =>
+        el === undefined ? "" : [el.textContent, ...el.findAll(() => true).map((c) => c.textContent)].filter(Boolean).join(" ");
+
+      // 1. Triple intersection = 0 in Chinese
+      const zero = await mountEuler(0, "zh");
+      const subtitleZero = zero.host.findAll((el) => el.classList.contains("fastviz-subtitle"))[0]?.textContent ?? "";
+      expect(subtitleZero).toContain("面积近似，数值以标签为准");
+
+      // Center overlap (mask 7) is visibly labeled "0" on SVG
+      const centerLabelGroup = zero.host.findAll(
+        (el) => el.classList.contains("fastviz-venn-region-label") && el.getAttribute("data-region-mask") === "7",
+      )[0];
+      expect(centerLabelGroup).toBeDefined();
+      expect(collectText(centerLabelGroup)).toBe("0");
+
+      // 7-region table lists all 7 disjoint masks 1..7 including 0
+      const rows = zero.host.findAll((el) => el.classList.contains("fastviz-venn-table-row"));
+      expect(rows).toHaveLength(7);
+      const row7 = rows.find((r) => r.getAttribute("data-region-mask") === "7")!;
+      expect(collectText(row7)).toContain("0");
+
+      // Idle union readout = 180
+      const idleReadout = zero.host.findAll((el) => el.classList.contains("fastviz-readout-value")).map((e) => e.textContent).join(" | ");
+      expect(idleReadout).toContain("180");
+
+      // Clicking row 7 pins A ∩ B ∩ C and updates readout
+      row7.dispatchEvent({ type: "click" });
+      expect(row7.classList.contains("is-selected")).toBe(true);
+      const selectedReadout = zero.host.findAll((el) => el.classList.contains("fastviz-readout-value")).map((e) => e.textContent).join(" | ");
+      expect(selectedReadout).toContain("A ∩ B ∩ C");
+
+      // Switching to schematic layout drops area-proportional promise
+      const modeBtn = zero.host.findAll((el) => el.classList.contains("fastviz-venn-mode-btn"))[0]!;
+      modeBtn.dispatchEvent({ type: "click" });
+      const schematicSubtitle = zero.host.findAll((el) => el.classList.contains("fastviz-subtitle"))[0]?.textContent ?? "";
+      expect(schematicSubtitle).toContain("非面积比例");
+      zero.inst.dispose();
+
+      // 2. Triple intersection = 20 syncs table, union (200), and center label ("20")
+      const twenty = await mountEuler(20, "zh");
+      const center20 = twenty.host.findAll(
+        (el) => el.classList.contains("fastviz-venn-region-label") && el.getAttribute("data-region-mask") === "7",
+      )[0];
+      expect(collectText(center20)).toBe("20");
+      const twentyReadout = twenty.host.findAll((el) => el.classList.contains("fastviz-readout-value")).map((e) => e.textContent).join(" | ");
+      expect(twentyReadout).toContain("200");
+      const twentyRows = twenty.host.findAll((el) => el.classList.contains("fastviz-venn-table-row"));
+      expect(twentyRows).toHaveLength(7);
+      expect(collectText(twentyRows.find((r) => r.getAttribute("data-region-mask") === "7"))).toContain("20");
+      twenty.inst.dispose();
+
+      // 3. English locale check
+      const zeroEn = await mountEuler(0, "en");
+      const enSub = zeroEn.host.findAll((el) => el.classList.contains("fastviz-subtitle"))[0]?.textContent ?? "";
+      expect(enSub).toContain("area approximate");
+      zeroEn.inst.dispose();
+    } finally {
+      setActiveLocale("zh");
+    }
+  });
+
+  it("S8.2: assigns distinct set outline patterns, syncs bidirectional selection, handles disjoint/contained/coincident/long-label sets without faking outside as intersection", async () => {
+    const mountSpec = async (parsedYaml: Record<string, unknown>) => {
+      const { host } = createSvgMockDom();
+      const { services } = createMockServices();
+      const inst = await vennTemplateFactory.loadContext!(makeCtx(parsedYaml, {
+        directive: "euler",
+        io: { readText: async () => "", services },
+      }));
+      inst.mount(host);
+      return { host: host as unknown as MockElement, inst };
+    };
+
+    // 1. Disjoint sets: A & B = 0 has no geometry, selecting table row sets aria-pressed and table-only readout without faking geometry
+    const disjoint = await mountSpec({
+      sets: [
+        { id: "A", label: "Very Long Category Name Alpha Beta Gamma", size: 50 },
+        { id: "B", label: "Beta Set", size: 50 },
+      ],
+      intersections: { "A & B": 0 },
+    });
+    const outlines = disjoint.host.findAll((el) => el.classList.contains("fastviz-venn-outline"));
+    expect(outlines[0]?.getAttribute("stroke-dasharray")).toBe("none");
+    expect(outlines[1]?.getAttribute("stroke-dasharray")).toBe("7 3");
+    const abRow = disjoint.host.findAll((el) => el.classList.contains("fastviz-venn-table-row") && el.getAttribute("data-region-mask") === "3")[0]!;
+    abRow.dispatchEvent({ type: "click" });
+    expect(abRow.getAttribute("aria-pressed")).toBe("true");
+    const abReadout = disjoint.host.findAll((el) => el.classList.contains("fastviz-readout-value")).map((e) => e.textContent).join(" | ");
+    expect(abReadout).toMatch(/仅表格计数|Table count only/);
+    // Clicking outside universe/sets must NOT select an internal intersection
+    const svg = disjoint.host.findAll((el) => el.classList.contains("fastviz-venn-svg"))[0]!;
+    svg.dispatchEvent({ type: "click", clientX: 2, clientY: 2 });
+    expect(abRow.getAttribute("aria-pressed")).toBe("false");
+    disjoint.inst.dispose();
+
+    // 2. Coincident sets (A = 100, B = 100, A & B = 100) & Contained sets (B subset A)
+    const coincident = await mountSpec({
+      sets: [{ id: "A", size: 100 }, { id: "B", size: 100 }],
+      intersections: { "A & B": 100 },
+    });
+    const coinRows = coincident.host.findAll((el) => el.classList.contains("fastviz-venn-table-row"));
+    expect(coinRows).toHaveLength(3);
+    coincident.inst.dispose();
+
+    const contained = await mountSpec({
+      sets: [{ id: "A", size: 100 }, { id: "B", size: 25 }],
+      intersections: { "A & B": 25 },
+    });
+    const contRows = contained.host.findAll((el) => el.classList.contains("fastviz-venn-table-row"));
+    expect(contRows).toHaveLength(3);
+    contained.inst.dispose();
+  });
+});

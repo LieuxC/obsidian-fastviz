@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { clientToSvgPoint, createSvgElement } from "../../src/render/svg/svgUtil";
+import { createPlotContainer, observeCardContainer, resolveCardWidthTier } from "../../src/render/ui/container";
+import { createToolbar } from "../../src/render/ui/toolbar";
 import { SvgViewportController } from "../../src/templates/shared/svgViewport";
 import { createTemplateFrame } from "../../src/templates/shared/templateFrame";
 import { createMockDom, createMockServices, type MockElement } from "../sandbox/domStub";
@@ -316,5 +318,149 @@ describe("clientToSvgPoint & SvgViewportController", () => {
       listeners: 0,
       observers: 0,
     });
+  });
+
+  it("S6.1a: classifies card widths by container box, collapses empty title/summary, coalesces resize frames, and disconnects cleanly", () => {
+    expect(resolveCardWidthTier(320)).toBe("narrow");
+    expect(resolveCardWidthTier(360)).toBe("narrow");
+    expect(resolveCardWidthTier(395)).toBe("narrow");
+    expect(resolveCardWidthTier(479)).toBe("narrow");
+    expect(resolveCardWidthTier(480)).toBe("medium");
+    expect(resolveCardWidthTier(600)).toBe("medium");
+    expect(resolveCardWidthTier(719)).toBe("medium");
+    expect(resolveCardWidthTier(720)).toBe("wide");
+    expect(resolveCardWidthTier(900)).toBe("wide");
+
+    const { doc, host } = createMockDom();
+    const callbacks: Array<(entries: Array<{ contentRect: { width: number } }>) => void> = [];
+    const disconnected = vi.fn();
+    let rafQueue: Array<() => void> = [];
+    const mockWin = doc.defaultView as unknown as {
+      ResizeObserver?: unknown;
+      requestAnimationFrame?: (cb: () => void) => number;
+      cancelAnimationFrame?: (id: number) => void;
+    };
+    mockWin.ResizeObserver = class {
+      constructor(private readonly cb: (entries: Array<{ contentRect: { width: number } }>) => void) {
+        callbacks.push(cb);
+      }
+      observe(): void {}
+      disconnect(): void {
+        disconnected();
+      }
+    };
+    mockWin.requestAnimationFrame = (cb: () => void): number => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    };
+    mockWin.cancelAnimationFrame = (): void => {
+      rafQueue = [];
+    };
+
+    const plotContainer = createPlotContainer(host as unknown as HTMLElement, {
+      kind: "plot",
+      height: 280,
+      title: "",
+      subtitle: null,
+      ariaLabel: "Empty title test",
+    });
+    expect(plotContainer.title).toBeNull();
+    expect(plotContainer.header.classList.contains("is-titleless")).toBe(true);
+    expect(plotContainer.summaryBar.hidden).toBe(true);
+    expect(plotContainer.legendBar.hidden).toBe(true);
+    expect(plotContainer.statusBar.hidden).toBe(true);
+    expect((plotContainer.stage as unknown as MockElement).style.getPropertyValue("--fv-stage-height")).toBe("280px");
+
+    const widthEvents: Array<[number, string]> = [];
+    (plotContainer.root as unknown as MockElement).clientWidth = 0;
+    const stopObs = observeCardContainer(plotContainer.root, (w, tier) => widthEvents.push([w, tier]));
+    const cb = callbacks[callbacks.length - 1]!;
+
+    cb([{ contentRect: { width: 0 } }]);
+    expect(widthEvents).toEqual([]);
+    cb([{ contentRect: { width: 320 } }]);
+    cb([{ contentRect: { width: 395 } }]);
+    expect(rafQueue.length).toBe(1);
+    rafQueue.shift()?.();
+    expect(widthEvents).toEqual([[395, "narrow"]]);
+    expect(plotContainer.root.classList.contains("is-fv-narrow")).toBe(true);
+
+    cb([{ contentRect: { width: 395.2 } }]);
+    rafQueue.shift()?.();
+    expect(widthEvents.length).toBe(1);
+
+    cb([{ contentRect: { width: 900 } }]);
+    rafQueue.shift()?.();
+    expect(widthEvents).toEqual([[395, "narrow"], [900, "wide"]]);
+    expect(plotContainer.root.classList.contains("is-fv-wide")).toBe(true);
+
+    stopObs();
+    plotContainer.dispose();
+    expect(disconnected).toHaveBeenCalledTimes(2);
+  });
+
+  it("S6.1b: toolbar More menu exposes only supported actions, triggers once, flips on edge, and closes on Escape/outside", () => {
+    const { doc, host } = createMockDom();
+    const env = createMockServices();
+    const toolbarEl = (host as unknown as MockElement).createDiv({ cls: "fastviz-toolbar" }) as unknown as HTMLDivElement;
+
+    const onReset = vi.fn();
+    const onCopy = vi.fn();
+    const onExport = vi.fn();
+
+    // No onSaveView provided -> More menu must NOT add Save
+    const handle = createToolbar(toolbarEl, {
+      kind: "template",
+      diagnostics: env.diagnostics,
+      style: "fresh",
+      onStyleChange: vi.fn(),
+      onResetView: onReset,
+      onCopyPng: onCopy,
+      onExportPng: onExport,
+    });
+
+    const toolbarMock = toolbarEl as unknown as MockElement;
+    const moreTrigger = toolbarMock.findAll((el) => el.classList.contains("fastviz-more-trigger"))[0]!;
+    const moreMenu = toolbarMock.findAll((el) => el.classList.contains("fastviz-more-menu"))[0]!;
+    const menuItems = moreMenu.findAll((el) => el.classList.contains("fastviz-more-item"));
+    expect(menuItems.length).toBe(2); // Copy & Export only (no Save, no 1:1)
+    expect(menuItems.some((item) => item.textContent.includes("保存"))).toBe(false);
+    expect(moreMenu.hidden).toBe(true);
+
+    // Near bottom of window -> opens flipped upward
+    (doc.defaultView as unknown as { innerHeight: number; innerWidth: number }).innerHeight = 400;
+    (doc.defaultView as unknown as { innerHeight: number; innerWidth: number }).innerWidth = 360;
+    moreTrigger.getBoundingClientRect = () => makeRect(32, 32, 80, 350);
+    const focusSpy = vi.fn();
+    (moreTrigger as unknown as { focus: () => void }).focus = focusSpy;
+
+    moreTrigger.dispatchEvent({ type: "click" });
+    expect(moreMenu.hidden).toBe(false);
+    expect(moreTrigger.getAttribute("aria-expanded")).toBe("true");
+    expect(moreMenu.classList.contains("is-flipped-up")).toBe(true);
+    expect(moreMenu.classList.contains("is-align-left")).toBe(true);
+
+    // Escape closes menu and restores focus to trigger
+    doc.dispatchEvent({ type: "keydown", key: "Escape" });
+    expect(moreMenu.hidden).toBe(true);
+    expect(moreTrigger.getAttribute("aria-expanded")).toBe("false");
+    expect(focusSpy).toHaveBeenCalledTimes(1);
+
+    // Reopen and click Copy menu item -> closes menu and fires callback exactly once
+    moreTrigger.dispatchEvent({ type: "click" });
+    expect(moreMenu.hidden).toBe(false);
+    menuItems[0]!.dispatchEvent({ type: "click" });
+    expect(moreMenu.hidden).toBe(true);
+    expect(onCopy).toHaveBeenCalledTimes(1);
+
+    // Reopen and click outside -> closes cleanly
+    moreTrigger.dispatchEvent({ type: "click" });
+    expect(moreMenu.hidden).toBe(false);
+    const outside = doc.createElement("div");
+    doc.dispatchEvent({ type: "pointerdown", target: outside });
+    expect(moreMenu.hidden).toBe(true);
+
+    handle();
+    expect(env.diagnostics.snapshot().listeners).toBe(0);
   });
 });

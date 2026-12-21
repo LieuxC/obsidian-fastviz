@@ -8,13 +8,20 @@ import {
 } from "../../core/types";
 import { getPlotStylePreset, getSandboxStylePalette } from "../../render/styles";
 import { createSvgElement, setSvgAttributes } from "../../render/svg/svgUtil";
+import { pickAccessibleTextColor } from "../../render/theme";
 import type { TemplateInstance, TemplateIO } from "../index";
 import { createTemplateFrame, type TemplateFrameElements } from "../shared/templateFrame";
 import {
   computeNumericRange,
   formatCellValue,
   formatDotProductExpansion,
+  isMissingOrNonNumericCell,
+  measureTextWidthUnits,
+  normalizeHeatmapValue,
+  resolveHeatmapScales,
   sampleHeatmapCellStyle,
+  type HeatmapLegendGroup,
+  type HeatmapScaleDescriptor,
 } from "./matrixMath";
 import type { MatrixBlockSpec, MatrixBrackets, MatrixViewSpec } from "./schema";
 
@@ -23,6 +30,7 @@ interface MatrixCellRef {
   readonly row: number;
   readonly col: number;
   readonly rect: SVGRectElement;
+  readonly innerRing: SVGRectElement | null;
   readonly baseFill: string;
   readonly baseStroke: string;
   readonly baseStrokeWidth: number;
@@ -34,6 +42,18 @@ interface MatrixHeaderRef {
   readonly index: number;
   readonly text: SVGTextElement;
   readonly baseFill: string;
+}
+
+interface MatrixFrameIndicatorRef {
+  readonly matrixIndex: number;
+  readonly kind: "row" | "col";
+  readonly index: number;
+  readonly rect: SVGRectElement;
+}
+
+function ownerResizeObserver(win: Window | null): typeof ResizeObserver | null {
+  if (win === null) return null;
+  return (win as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver ?? null;
 }
 
 interface ActiveCell {
@@ -64,52 +84,82 @@ function hexWithAlpha(hex: string, alpha: number): string {
   return hex;
 }
 
-function measureBlockLayout(block: MatrixBlockSpec, precision: number): {
+interface BlockLayout {
   cellW: number;
   cellH: number;
   rowLabelW: number;
   colLabelH: number;
   bracketPad: number;
   titleH: number;
+  legendH: number;
   gridW: number;
   gridH: number;
+  contentW: number;
   totalW: number;
   totalH: number;
   rotateColLabels: boolean;
-} {
-  let maxTokenLen = 2;
+  attachedLegend: HeatmapLegendGroup | null;
+}
+
+function measureLegendMinWidth(group: HeatmapLegendGroup, showPrefix: boolean): number {
+  const prefix = showPrefix ? `${group.labels.join(" / ")}: ` : "";
+  if (group.domain === null) {
+    return Math.ceil(measureTextWidthUnits(`${prefix}No numeric values`) * 7.2 + 24);
+  }
+  if (group.domain.isConstant) {
+    return Math.ceil(measureTextWidthUnits(`${prefix}Constant ${group.minLabel ?? ""}`) * 7.2 + 44);
+  }
+  const leftW = measureTextWidthUnits(`${prefix}${group.minLabel ?? ""}`) * 7.2 + 12;
+  const rightW = measureTextWidthUnits(group.maxLabel ?? "") * 7.2 + 12;
+  return Math.ceil(leftW + 96 + rightW);
+}
+
+function measureBlockLayout(
+  block: MatrixBlockSpec,
+  precision: number,
+  attachedLegend: HeatmapLegendGroup | null,
+  showLegendPrefix: boolean,
+): BlockLayout {
+  let maxTokenUnits = 2;
   for (const row of block.data) {
     for (const cell of row) {
-      const len = formatCellValue(cell, precision).length;
-      if (len > maxTokenLen) maxTokenLen = len;
+      const units = measureTextWidthUnits(formatCellValue(cell, precision));
+      if (units > maxTokenUnits) maxTokenUnits = units;
     }
   }
   const baseCellW = block.heatmap
-    ? Math.max(42, Math.min(64, maxTokenLen * 8 + 16))
-    : Math.max(38, Math.min(82, maxTokenLen * 8.5 + 18));
-  const cellW = block.cols > 10 ? Math.min(baseCellW, 38) : baseCellW;
-  const cellH = block.rows > 10 ? 30 : (block.heatmap ? 38 : 34);
+    ? Math.max(44, Math.min(76, Math.ceil(maxTokenUnits * 8.2 + 18)))
+    : Math.max(40, Math.min(92, Math.ceil(maxTokenUnits * 8.4 + 20)));
+  const cellW = block.cols > 10 ? Math.max(42, Math.min(baseCellW, 56)) : baseCellW;
+  const cellH = block.rows > 10 ? 32 : (block.heatmap ? 38 : 34);
 
   let rowLabelW = 0;
   if (block.rowLabels !== null && block.rowLabels.length > 0) {
-    const maxRowLabel = Math.max(...block.rowLabels.map((s) => s.length));
-    rowLabelW = Math.min(110, Math.max(34, maxRowLabel * 7.2 + 12));
+    const maxRowUnits = Math.max(...block.rowLabels.map((s) => measureTextWidthUnits(s)));
+    rowLabelW = Math.min(132, Math.max(36, Math.ceil(maxRowUnits * 7.4 + 14)));
   }
 
   let colLabelH = 0;
   let rotateColLabels = false;
   if (block.colLabels !== null && block.colLabels.length > 0) {
-    const maxColLabel = Math.max(...block.colLabels.map((s) => s.length));
-    rotateColLabels = maxColLabel * 6.8 > cellW - 4;
-    colLabelH = rotateColLabels ? Math.min(72, Math.max(36, maxColLabel * 5.2 + 14)) : 24;
+    const maxColUnits = Math.max(...block.colLabels.map((s) => measureTextWidthUnits(s)));
+    rotateColLabels = maxColUnits * 7.2 > cellW - 4;
+    colLabelH = rotateColLabels ? Math.min(82, Math.max(40, Math.ceil(maxColUnits * 5.6 + 16))) : 26;
   }
 
-  const bracketPad = block.brackets === "none" ? 4 : (block.brackets === "norm" ? 16 : 12);
-  const titleH = block.label !== null ? 24 : 0;
+  const bracketPad = block.brackets === "none" ? 6 : (block.brackets === "norm" ? 18 : 14);
+  const titleH = block.label !== null ? 26 : 0;
+  const titleW = block.label !== null ? Math.ceil(measureTextWidthUnits(block.label) * 7.8 + 16) : 0;
+  const legendH = attachedLegend !== null
+    ? (attachedLegend.zeroFraction !== null && attachedLegend.domain !== null && !attachedLegend.domain.isConstant ? 38 : 30)
+    : 0;
+  const legendW = attachedLegend !== null ? measureLegendMinWidth(attachedLegend, showLegendPrefix) : 0;
+
   const gridW = block.cols * cellW;
   const gridH = block.rows * cellH;
-  const totalW = rowLabelW + bracketPad * 2 + gridW;
-  const totalH = titleH + colLabelH + gridH;
+  const contentW = rowLabelW + bracketPad * 2 + gridW;
+  const totalW = Math.max(contentW, titleW, legendW);
+  const totalH = titleH + colLabelH + gridH + legendH;
 
   return {
     cellW,
@@ -118,11 +168,14 @@ function measureBlockLayout(block: MatrixBlockSpec, precision: number): {
     colLabelH,
     bracketPad,
     titleH,
+    legendH,
     gridW,
     gridH,
+    contentW,
     totalW,
     totalH,
     rotateColLabels,
+    attachedLegend,
   };
 }
 
@@ -177,14 +230,19 @@ export class MatrixViewInstance implements TemplateInstance {
   private readonly spec: MatrixViewSpec;
   private readonly io: TemplateIO;
   private frame: TemplateFrameElements | null = null;
+  private hostEl: HTMLElement | null = null;
   private resources: ResourceBag | null = null;
   private svgResources: ResourceBag | null = null;
   private style: PlotStyle;
 
   private cellRefs: MatrixCellRef[] = [];
   private headerRefs: MatrixHeaderRef[] = [];
+  private indicatorRefs: MatrixFrameIndicatorRef[] = [];
+  private scaleByBlockIndex: Array<HeatmapScaleDescriptor | null> = [];
+  private legendGroups: HeatmapLegendGroup[] = [];
   private hovered: ActiveCell | null = null;
   private pinned: ActiveCell | null = null;
+  private lastStageWidth = 0;
 
   constructor(spec: MatrixViewSpec, io: TemplateIO) {
     this.spec = spec;
@@ -194,6 +252,7 @@ export class MatrixViewInstance implements TemplateInstance {
 
   mount(host: HTMLElement): void {
     this.dispose();
+    this.hostEl = host;
     const resources = new ResourceBag(this.io.services.diagnostics);
     this.resources = resources;
 
@@ -225,8 +284,8 @@ export class MatrixViewInstance implements TemplateInstance {
         }
         : undefined,
       onExportPng: this.io.onExportPng !== undefined
-        ? () => {
-          void this.io.onExportPng?.(frame.staticLayer, "matrix");
+        ? (opts) => {
+          void this.io.onExportPng?.(frame.staticLayer, "matrix", opts);
         }
         : undefined,
     });
@@ -238,6 +297,18 @@ export class MatrixViewInstance implements TemplateInstance {
       }),
     );
 
+    const Observer = ownerResizeObserver(frame.stage.ownerDocument?.defaultView ?? null);
+    if (Observer !== null) {
+      const observer = new Observer((entries) => {
+        const w = Math.round(entries[0]?.contentRect.width ?? frame.stage.clientWidth ?? 0);
+        if (w > 0 && Math.abs(w - this.lastStageWidth) >= 12) {
+          this.render(false);
+        }
+      });
+      observer.observe(frame.stage);
+      resources.observe(observer);
+    }
+
     this.render(false);
   }
 
@@ -248,8 +319,11 @@ export class MatrixViewInstance implements TemplateInstance {
     this.resources = null;
     this.frame?.dispose();
     this.frame = null;
+    this.hostEl = null;
     this.cellRefs = [];
     this.headerRefs = [];
+    this.indicatorRefs = [];
+    this.lastStageWidth = 0;
   }
 
   snapshot(): MatrixSnapshot {
@@ -285,6 +359,23 @@ export class MatrixViewInstance implements TemplateInstance {
     return block.colormap ?? this.spec.colormap ?? STYLE_DEFAULT_COLORMAP[this.style];
   }
 
+  private buildHeatmapScales(): {
+    scaleByBlockIndex: Array<HeatmapScaleDescriptor | null>;
+    legendGroups: HeatmapLegendGroup[];
+  } {
+    return resolveHeatmapScales(
+      this.spec.matrices.map((block) => ({
+        blockId: block.id,
+        label: block.label ?? block.id,
+        heatmap: block.heatmap,
+        colormap: this.effectiveColormap(block),
+        data: block.data,
+      })),
+      this.spec.heatmapScale,
+      this.spec.precision,
+    );
+  }
+
   private render(preserveCamera: boolean): void {
     const frame = this.frame;
     if (frame === null) return;
@@ -294,27 +385,113 @@ export class MatrixViewInstance implements TemplateInstance {
     this.svgResources = svgRes;
     this.cellRefs = [];
     this.headerRefs = [];
+    this.indicatorRefs = [];
 
     const theme = this.io.services.theme.current;
     const palette = getSandboxStylePalette(this.style, theme);
 
     const monoFont = "var(--font-monospace, ui-monospace, SFMono-Regular, Menlo, monospace)";
     const uiFont = theme.fontFamily || "sans-serif";
+    const zh = isZh();
 
-    const layouts = this.spec.matrices.map((b) => measureBlockLayout(b, this.spec.precision));
-    const opGap = this.spec.equation !== null ? 40 : 28;
-    const padX = 24;
-    const padY = 20;
+    const { scaleByBlockIndex, legendGroups } = this.buildHeatmapScales();
+    this.scaleByBlockIndex = scaleByBlockIndex;
+    this.legendGroups = legendGroups;
 
-    const maxGridH = Math.max(...layouts.map((l) => l.gridH));
-    const maxTopH = Math.max(...layouts.map((l) => l.titleH + l.colLabelH));
-    const hasHeatmap = this.spec.matrices.some((m) => m.heatmap);
-    const legendH = hasHeatmap ? 34 : 0;
-    const extraRight = layouts[layouts.length - 1]?.rotateColLabels ? 24 : 0;
+    const showLegendPrefix = legendGroups.length > 1 || this.spec.matrices.length > 1;
+    const attachedByBlockId = new Map<string, HeatmapLegendGroup>();
+    const sharedLegends: HeatmapLegendGroup[] = [];
+    for (const group of legendGroups) {
+      if (group.blockIds.length === 1) {
+        attachedByBlockId.set(group.blockIds[0], group);
+      } else {
+        sharedLegends.push(group);
+      }
+    }
 
-    const contentW = layouts.reduce((acc, l) => acc + l.totalW, 0) + Math.max(0, layouts.length - 1) * opGap;
-    const totalW = Math.max(260, contentW + padX * 2 + extraRight);
-    const totalH = padY * 2 + maxTopH + maxGridH + legendH;
+    const layouts = this.spec.matrices.map((b) =>
+      measureBlockLayout(b, this.spec.precision, attachedByBlockId.get(b.id) ?? null, showLegendPrefix),
+    );
+    const eq = this.spec.equation;
+    const opSymbol = eq?.op === "*" ? "×" : (eq?.op === "-" ? "−" : "+");
+    const opGap = eq !== null ? 36 : 26;
+    const padX = 16;
+    const padY = 16;
+    const rowGap = 20;
+
+    const measuredStageW = Math.round(
+      frame.stage.clientWidth || frame.root.clientWidth || this.hostEl?.clientWidth || 0,
+    );
+    this.lastStageWidth = measuredStageW;
+    const availableW = measuredStageW > 0 ? Math.max(260, measuredStageW - 8) : 640;
+
+    // Pack complete matrix blocks into rows, wrapping cleanly when container is narrow
+    interface MatrixRowPlan {
+      readonly indices: number[];
+      readonly trailingOp: string | null;
+      readonly leadingOp: string | null;
+      readonly width: number;
+      readonly maxTopH: number;
+      readonly maxGridH: number;
+      readonly maxLegendH: number;
+      readonly height: number;
+    }
+
+    const rawRows: number[][] = [];
+    let curRow: number[] = [];
+    let curW = 0;
+    for (let i = 0; i < layouts.length; i += 1) {
+      const nextW = layouts[i].totalW + (layouts[i].rotateColLabels ? 20 : 0);
+      const needed = curRow.length === 0 ? nextW : curW + opGap + nextW;
+      if (curRow.length > 0 && needed + padX * 2 > availableW) {
+        rawRows.push(curRow);
+        curRow = [i];
+        curW = nextW;
+      } else {
+        curRow.push(i);
+        curW = needed;
+      }
+    }
+    if (curRow.length > 0) rawRows.push(curRow);
+
+    const rowPlans: MatrixRowPlan[] = rawRows.map((indices, rIdx) => {
+      const firstIdx = indices[0];
+      const lastIdx = indices[indices.length - 1];
+      const leadingOp = eq !== null && rIdx > 0 && firstIdx === eq.resultIndex ? "=" : null;
+      const trailingOp = eq !== null && rIdx < rawRows.length - 1 && lastIdx === eq.leftIndex ? opSymbol : null;
+      const blocksW = indices.reduce((acc, idx) => acc + layouts[idx].totalW, 0)
+        + Math.max(0, indices.length - 1) * opGap
+        + (layouts[lastIdx]?.rotateColLabels ? 20 : 0)
+        + (leadingOp !== null ? 24 : 0)
+        + (trailingOp !== null ? 24 : 0);
+      const maxTopH = Math.max(...indices.map((idx) => layouts[idx].titleH + layouts[idx].colLabelH));
+      const maxGridH = Math.max(...indices.map((idx) => layouts[idx].gridH));
+      const maxLegendH = Math.max(...indices.map((idx) => layouts[idx].legendH));
+      return {
+        indices,
+        trailingOp,
+        leadingOp,
+        width: blocksW,
+        maxTopH,
+        maxGridH,
+        maxLegendH,
+        height: maxTopH + maxGridH + maxLegendH,
+      };
+    });
+
+    const sharedLegendRowH = sharedLegends.some((g) => g.zeroFraction !== null && g.domain !== null && !g.domain.isConstant)
+      ? 36
+      : 28;
+    const sharedLegendH = sharedLegends.length > 0 ? sharedLegends.length * sharedLegendRowH + 14 : 0;
+    const sharedLegendMinW = sharedLegends.reduce((m, g) => Math.max(m, measureLegendMinWidth(g, showLegendPrefix)), 0);
+
+    const maxRowW = Math.max(sharedLegendMinW, ...rowPlans.map((r) => r.width));
+    const totalW = Math.max(240, maxRowW + padX * 2);
+    const rowsHeight = rowPlans.reduce((acc, r) => acc + r.height, 0) + Math.max(0, rowPlans.length - 1) * rowGap;
+    const totalH = padY * 2 + rowsHeight + sharedLegendH;
+
+    const needsLocalScroll = measuredStageW > 0 && totalW > availableW + 4;
+    frame.root.classList.toggle("fv-matrix-scroll", needsLocalScroll);
 
     const svg = createSvgElement("svg");
     setSvgAttributes(svg, {
@@ -325,206 +502,209 @@ export class MatrixViewInstance implements TemplateInstance {
       "aria-label": this.spec.title ?? "Matrix diagram",
     });
 
-    const gridCenterY = padY + maxTopH + maxGridH / 2;
-    let cursorX = (totalW - contentW - extraRight) / 2;
+    const addSvg = <K extends keyof SVGElementTagNameMap>(
+      parent: SVGElement,
+      tag: K,
+      attrs: Record<string, string | number>,
+      text?: string,
+    ): SVGElementTagNameMap[K] => {
+      const el = createSvgElement(tag);
+      setSvgAttributes(el, attrs);
+      if (text !== undefined) el.textContent = text;
+      parent.append(el);
+      return el;
+    };
 
-    const eq = this.spec.equation;
-    const opSymbol = eq?.op === "*" ? "×" : (eq?.op === "-" ? "−" : "+");
+    const addLegendText = (parent: SVGElement, x: number, y: number, anchor: string, text: string, font = monoFont, size = 12, cls = "fv-matrix-legend-label"): void => {
+      addSvg(parent, "text", { class: cls, x, y, fill: palette.muted, "font-family": font, "font-size": size, "text-anchor": anchor, "dominant-baseline": "central" }, text);
+    };
 
-    this.spec.matrices.forEach((block, mIdx) => {
-      const lay = layouts[mIdx];
-      const blockGroup = createSvgElement("g");
-      setSvgAttributes(blockGroup, {
-        class: "fv-matrix-block",
-        "data-matrix-index": mIdx,
-        "data-matrix-id": block.id,
+    const renderLegendRow = (
+      parent: SVGElement,
+      group: HeatmapLegendGroup,
+      centerX: number,
+      rowY: number,
+      availW: number,
+    ): void => {
+      const barH = 10;
+      const legendEl = addSvg(parent, "g", {
+        class: "fv-matrix-legend",
+        "data-legend-blocks": group.blockIds.join(","),
+        "data-colormap": group.colormap,
+        "data-normalization": group.normalization,
       });
 
-      const gridX = cursorX + lay.rowLabelW + lay.bracketPad;
-      const gridY = gridCenterY - lay.gridH / 2;
+      const prefixText = showLegendPrefix ? `${group.labels.join(" / ")}:` : "";
+      if (group.domain === null) {
+        const noNum = zh ? "无数值（未映射色阶）" : "No numeric values";
+        addLegendText(legendEl, centerX, rowY + barH / 2, "middle", prefixText ? `${prefixText} ${noNum}` : noNum, uiFont);
+        return;
+      }
 
-      if (block.label !== null) {
-        const titleEl = createSvgElement("text");
-        setSvgAttributes(titleEl, {
-          x: gridX + lay.gridW / 2,
-          y: gridY - lay.colLabelH - 10,
-          fill: palette.text,
-          "font-family": uiFont,
-          "font-size": 12.5,
-          "font-weight": 700,
-          "text-anchor": "middle",
+      if (group.domain.isConstant) {
+        const swatch = sampleHeatmapCellStyle(group.colormap, 0.5);
+        const constText = `${prefixText ? `${prefixText} ` : ""}${zh ? "常量" : "Constant"} ${group.minLabel}`;
+        const swX = centerX - (measureTextWidthUnits(constText) * 7.2 + 24) / 2;
+        addSvg(legendEl, "rect", { x: swX, y: rowY, width: 18, height: barH, rx: 2, fill: swatch.fill, stroke: palette.border, "stroke-width": 1 });
+        addLegendText(legendEl, swX + 24, rowY + barH / 2, "start", constText);
+        return;
+      }
+
+      const minLabelStr = group.minLabel ?? "";
+      const maxLabelStr = group.maxLabel ?? "";
+      const leftTextStr = prefixText ? `${prefixText} ${minLabelStr}` : minLabelStr;
+      const leftEstW = measureTextWidthUnits(leftTextStr) * 7.2 + 10;
+      const rightEstW = measureTextWidthUnits(maxLabelStr) * 7.2 + 10;
+      const barW = Math.max(68, Math.min(168, availW - leftEstW - rightEstW - 12));
+      const barX = centerX - (leftEstW + barW + rightEstW) / 2 + leftEstW;
+
+      const steps = 24;
+      const segW = barW / steps;
+      for (let i = 0; i < steps; i += 1) {
+        addSvg(legendEl, "rect", { x: barX + i * segW, y: rowY, width: segW + 0.5, height: barH, fill: sampleHeatmapCellStyle(group.colormap, i / (steps - 1)).fill });
+      }
+      addSvg(legendEl, "rect", { x: barX, y: rowY, width: barW, height: barH, rx: 2, fill: "none", stroke: palette.border, "stroke-width": 1 });
+
+      if (group.zeroFraction !== null && group.zeroFraction >= 0 && group.zeroFraction <= 1) {
+        const zx = barX + group.zeroFraction * barW;
+        addSvg(legendEl, "line", { class: "fv-matrix-legend-zero", x1: zx, y1: rowY - 2, x2: zx, y2: rowY + barH + 2, stroke: palette.text, "stroke-width": 1.4 });
+        addLegendText(legendEl, zx, rowY + barH + 11, "middle", "0", monoFont, 10.5, "fv-matrix-legend-zero-label");
+      }
+
+      addLegendText(legendEl, barX - 6, rowY + barH / 2, "end", leftTextStr);
+      addLegendText(legendEl, barX + barW + 6, rowY + barH / 2, "start", maxLabelStr);
+    };
+
+    const appendOperator = (sym: string, x: number, y: number): void => {
+      addSvg(svg, "text", { class: "fv-matrix-operator", x, y, fill: palette.text, "font-family": uiFont, "font-size": 18, "font-weight": 700, "text-anchor": "middle", "dominant-baseline": "central" }, sym);
+    };
+
+    let cursorY = padY;
+    for (const plan of rowPlans) {
+      const gridCenterY = cursorY + plan.maxTopH + plan.maxGridH / 2;
+      let cursorX = Math.max(padX, (totalW - plan.width) / 2);
+
+      if (plan.leadingOp !== null) {
+        appendOperator(plan.leadingOp, cursorX + 10, gridCenterY);
+        cursorX += 24;
+      }
+
+      plan.indices.forEach((mIdx, posInRow) => {
+        const block = this.spec.matrices[mIdx];
+        const lay = layouts[mIdx];
+        const blockGroup = createSvgElement("g");
+        setSvgAttributes(blockGroup, {
+          class: "fv-matrix-block",
+          "data-matrix-index": mIdx,
+          "data-matrix-id": block.id,
         });
-        titleEl.textContent = block.label;
-        blockGroup.append(titleEl);
-      }
 
-      if (block.colLabels !== null) {
-        for (let c = 0; c < block.cols; c += 1) {
-          const textVal = block.colLabels[c] ?? String(c);
-          const cx = gridX + c * lay.cellW + lay.cellW / 2;
-          const cy = gridY - 10;
-          const colLabel = createSvgElement("text");
-          if (lay.rotateColLabels) {
-            setSvgAttributes(colLabel, {
-              x: cx,
-              y: cy,
-              transform: `rotate(-32 ${cx} ${cy})`,
-              fill: palette.muted,
-              "font-family": uiFont,
-              "font-size": 11,
-              "font-weight": 500,
-              "text-anchor": "start",
-            });
-          } else {
-            setSvgAttributes(colLabel, {
-              x: cx,
-              y: cy,
-              fill: palette.muted,
-              "font-family": uiFont,
-              "font-size": 11,
-              "font-weight": 500,
-              "text-anchor": "middle",
-            });
-          }
-          colLabel.textContent = textVal;
-          blockGroup.append(colLabel);
-          this.headerRefs.push({
-            matrixIndex: mIdx,
-            kind: "col",
-            index: c,
-            text: colLabel,
-            baseFill: palette.muted,
-          });
+        const blockCenterX = cursorX + lay.totalW / 2;
+        const innerOffsetX = (lay.totalW - lay.contentW) / 2;
+        const gridX = cursorX + innerOffsetX + lay.rowLabelW + lay.bracketPad;
+        const gridY = gridCenterY - lay.gridH / 2;
+
+        if (block.label !== null) {
+          addSvg(blockGroup, "text", { x: gridX + lay.gridW / 2, y: gridY - lay.colLabelH - 10, fill: palette.text, "font-family": uiFont, "font-size": 13, "font-weight": 700, "text-anchor": "middle" }, block.label);
         }
-      }
 
-      if (block.rowLabels !== null) {
+        for (let c = 0; c < block.cols; c += 1) {
+          const ind = addSvg(blockGroup, "rect", { class: "fv-matrix-col-indicator", x: gridX + c * lay.cellW + 4, y: gridY - 5, width: Math.max(4, lay.cellW - 8), height: 2.5, rx: 1.2, fill: palette.accent, opacity: 0, "pointer-events": "none" });
+          this.indicatorRefs.push({ matrixIndex: mIdx, kind: "col", index: c, rect: ind });
+        }
+
         for (let r = 0; r < block.rows; r += 1) {
-          const textVal = block.rowLabels[r] ?? String(r);
-          const rowLabel = createSvgElement("text");
-          setSvgAttributes(rowLabel, {
-            x: gridX - lay.bracketPad - 6,
-            y: gridY + r * lay.cellH + lay.cellH / 2,
-            fill: palette.muted,
-            "font-family": uiFont,
-            "font-size": 11,
-            "font-weight": 500,
-            "text-anchor": "end",
-            "dominant-baseline": "central",
-          });
-          rowLabel.textContent = textVal;
-          blockGroup.append(rowLabel);
-          this.headerRefs.push({
-            matrixIndex: mIdx,
-            kind: "row",
-            index: r,
-            text: rowLabel,
-            baseFill: palette.muted,
-          });
+          const ind = addSvg(blockGroup, "rect", { class: "fv-matrix-row-indicator", x: gridX - lay.bracketPad - 3, y: gridY + r * lay.cellH + 4, width: 2.5, height: Math.max(4, lay.cellH - 8), rx: 1.2, fill: palette.accent, opacity: 0, "pointer-events": "none" });
+          this.indicatorRefs.push({ matrixIndex: mIdx, kind: "row", index: r, rect: ind });
         }
-      }
 
-      const range = block.heatmap ? computeNumericRange(block.data) : null;
-      const cmap = this.effectiveColormap(block);
-
-      for (let r = 0; r < block.rows; r += 1) {
-        for (let c = 0; c < block.cols; c += 1) {
-          const val = block.data[r]?.[c] ?? 0;
-          const x = gridX + c * lay.cellW;
-          const y = gridY + r * lay.cellH;
-
-          let baseFill: string;
-          let textColor = palette.text;
-          let baseStroke = block.heatmap ? palette.surface : palette.border;
-
-          if (block.heatmap && range !== null && typeof val === "number") {
-            const span = range.max - range.min;
-            const norm = span > 1e-12 ? (val - range.min) / span : 0.5;
-            const styled = sampleHeatmapCellStyle(cmap, norm);
-            baseFill = styled.fill;
-            textColor = styled.text;
-          } else {
-            baseFill = (r + c) % 2 === 0 ? palette.panel : palette.surface;
-            baseStroke = hexWithAlpha(palette.border, 0.75);
+        if (block.colLabels !== null) {
+          for (let c = 0; c < block.cols; c += 1) {
+            const cx = gridX + c * lay.cellW + lay.cellW / 2;
+            const cy = gridY - 11;
+            const colLabel = addSvg(blockGroup, "text", {
+              x: cx, y: cy, fill: palette.muted, "font-family": uiFont, "font-size": 12, "font-weight": 500,
+              "text-anchor": lay.rotateColLabels ? "start" : "middle",
+              ...(lay.rotateColLabels ? { transform: `rotate(-32 ${cx} ${cy})` } : {}),
+            }, block.colLabels[c] ?? String(c));
+            this.headerRefs.push({ matrixIndex: mIdx, kind: "col", index: c, text: colLabel, baseFill: palette.muted });
           }
+        }
 
-          const cellGroup = createSvgElement("g");
-          setSvgAttributes(cellGroup, {
-            class: "fv-matrix-cell fv-svg-interactive",
-            "data-matrix-index": mIdx,
-            "data-row": r,
-            "data-col": c,
-          });
+        if (block.rowLabels !== null) {
+          for (let r = 0; r < block.rows; r += 1) {
+            const rowLabel = addSvg(blockGroup, "text", {
+              x: gridX - lay.bracketPad - 7, y: gridY + r * lay.cellH + lay.cellH / 2,
+              fill: palette.muted, "font-family": uiFont, "font-size": 12, "font-weight": 500, "text-anchor": "end", "dominant-baseline": "central",
+            }, block.rowLabels[r] ?? String(r));
+            this.headerRefs.push({ matrixIndex: mIdx, kind: "row", index: r, text: rowLabel, baseFill: palette.muted });
+          }
+        }
 
-          const rect = createSvgElement("rect");
-          setSvgAttributes(rect, {
-            x: x + 1,
-            y: y + 1,
-            width: Math.max(2, lay.cellW - 2),
-            height: Math.max(2, lay.cellH - 2),
-            rx: block.heatmap ? 3 : 4,
-            fill: baseFill,
-            stroke: baseStroke,
-            "stroke-width": 1,
-          });
-          cellGroup.append(rect);
+        const scaleDesc = scaleByBlockIndex[mIdx] ?? null;
 
-          if (this.spec.showValues) {
-            const cellText = createSvgElement("text");
-            setSvgAttributes(cellText, {
-              x: x + lay.cellW / 2,
-              y: y + lay.cellH / 2,
-              fill: textColor,
-              "font-family": monoFont,
-              "font-size": lay.cellW < 42 ? 10.5 : 12,
-              "font-weight": 500,
-              "text-anchor": "middle",
-              "dominant-baseline": "central",
+        for (let r = 0; r < block.rows; r += 1) {
+          for (let c = 0; c < block.cols; c += 1) {
+            const val = block.data[r]?.[c] ?? "";
+            const missing = isMissingOrNonNumericCell(val);
+            const x = gridX + c * lay.cellW;
+            const y = gridY + r * lay.cellH;
+
+            let baseFill: string;
+            let textColor = palette.text;
+            let baseStroke = block.heatmap ? palette.surface : palette.border;
+
+            if (block.heatmap && scaleDesc !== null && scaleDesc.domain !== null && !missing && typeof val === "number") {
+              const styled = sampleHeatmapCellStyle(scaleDesc.colormap, normalizeHeatmapValue(val, scaleDesc.domain));
+              baseFill = styled.fill;
+              textColor = styled.text;
+            } else if (block.heatmap && missing) {
+              baseFill = palette.surface;
+              baseStroke = hexWithAlpha(palette.muted, 0.55);
+              textColor = palette.muted;
+            } else {
+              baseFill = (r + c) % 2 === 0 ? palette.panel : palette.surface;
+              baseStroke = hexWithAlpha(palette.border, 0.75);
+            }
+
+            const cellGroup = addSvg(blockGroup, "g", {
+              class: "fv-matrix-cell fv-svg-interactive", "data-matrix-index": mIdx, "data-row": r, "data-col": c, "data-cell-kind": missing ? "missing" : "numeric",
             });
-            cellText.textContent = formatCellValue(val, this.spec.precision);
-            cellGroup.append(cellText);
-          }
+            const rect = addSvg(cellGroup, "rect", {
+              x: x + 1, y: y + 1, width: Math.max(2, lay.cellW - 2), height: Math.max(2, lay.cellH - 2),
+              rx: block.heatmap ? 3 : 4, fill: baseFill, stroke: baseStroke, "stroke-width": 1,
+              ...(block.heatmap && missing ? { "stroke-dasharray": "3 2" } : {}),
+            });
+            if (block.heatmap && missing) {
+              addSvg(cellGroup, "line", { class: "fv-matrix-missing-hatch", x1: x + 4, y1: y + lay.cellH - 4, x2: x + lay.cellW - 4, y2: y + 4, stroke: palette.muted, "stroke-opacity": 0.28, "stroke-width": 1, "pointer-events": "none" });
+            }
+            const innerRing = block.heatmap && !missing
+              ? addSvg(cellGroup, "rect", { class: "fv-matrix-cell-inner-ring", x: x + 3, y: y + 3, width: Math.max(2, lay.cellW - 6), height: Math.max(2, lay.cellH - 6), rx: 2, fill: "none", stroke: textColor, "stroke-width": 1.4, "stroke-opacity": 0, "pointer-events": "none" })
+              : null;
+            if (this.spec.showValues) {
+              addSvg(cellGroup, "text", { x: x + lay.cellW / 2, y: y + lay.cellH / 2, fill: textColor, "font-family": monoFont, "font-size": 12, "font-weight": 500, "font-variant-numeric": "tabular-nums", "text-anchor": "middle", "dominant-baseline": "central" }, formatCellValue(val, this.spec.precision));
+            }
 
-          this.cellRefs.push({
-            matrixIndex: mIdx,
-            row: r,
-            col: c,
-            rect,
-            baseFill,
-            baseStroke,
-            baseStrokeWidth: 1,
-          });
+            this.cellRefs.push({
+              matrixIndex: mIdx,
+              row: r,
+              col: c,
+              rect,
+              innerRing,
+              baseFill,
+              baseStroke,
+              baseStrokeWidth: 1,
+            });
 
-          svgRes.listen(cellGroup, "pointerenter", ((ev: PointerEvent) => {
-            if (ev.pointerType === "touch") return;
-            this.hovered = { matrixIndex: mIdx, row: r, col: c };
-            this.applyHighlights();
-            this.updateReadouts();
-          }) as EventListener);
-
-          svgRes.listen(cellGroup, "pointerleave", ((ev: PointerEvent) => {
-            if (ev.pointerType === "touch") return;
-            if (
-              this.hovered !== null &&
-              this.hovered.matrixIndex === mIdx &&
-              this.hovered.row === r &&
-              this.hovered.col === c
-            ) {
-              this.hovered = null;
+            svgRes.listen(cellGroup, "pointerenter", ((ev: PointerEvent) => {
+              if (ev.pointerType === "touch") return;
+              this.hovered = { matrixIndex: mIdx, row: r, col: c };
               this.applyHighlights();
               this.updateReadouts();
-            }
-          }) as EventListener);
+            }) as EventListener);
 
-          // Desktop click & mobile tap pins cell; tapping the same pinned cell again unpins
-          svgRes.listen(cellGroup, "click", () => {
-            if (
-              this.pinned !== null &&
-              this.pinned.matrixIndex === mIdx &&
-              this.pinned.row === r &&
-              this.pinned.col === c
-            ) {
-              this.pinned = null;
+            svgRes.listen(cellGroup, "pointerleave", ((ev: PointerEvent) => {
+              if (ev.pointerType === "touch") return;
               if (
                 this.hovered !== null &&
                 this.hovered.matrixIndex === mIdx &&
@@ -532,138 +712,78 @@ export class MatrixViewInstance implements TemplateInstance {
                 this.hovered.col === c
               ) {
                 this.hovered = null;
+                this.applyHighlights();
+                this.updateReadouts();
               }
-            } else {
-              this.pinned = { matrixIndex: mIdx, row: r, col: c };
-            }
-            this.applyHighlights();
-            this.updateReadouts();
-          });
+            }) as EventListener);
 
-          blockGroup.append(cellGroup);
+            svgRes.listen(cellGroup, "click", () => {
+              if (
+                this.pinned !== null &&
+                this.pinned.matrixIndex === mIdx &&
+                this.pinned.row === r &&
+                this.pinned.col === c
+              ) {
+                this.pinned = null;
+                if (
+                  this.hovered !== null &&
+                  this.hovered.matrixIndex === mIdx &&
+                  this.hovered.row === r &&
+                  this.hovered.col === c
+                ) {
+                  this.hovered = null;
+                }
+              } else {
+                this.pinned = { matrixIndex: mIdx, row: r, col: c };
+              }
+              this.applyHighlights();
+              this.updateReadouts();
+            });
+
+          }
         }
-      }
 
-      for (const splitRow of block.rowSplits) {
-        const sy = gridY + splitRow * lay.cellH;
-        const line = createSvgElement("line");
-        setSvgAttributes(line, {
-          class: "fv-matrix-split-row",
-          x1: gridX - 2,
-          y1: sy,
-          x2: gridX + lay.gridW + 2,
-          y2: sy,
-          stroke: palette.accent,
-          "stroke-width": 1.6,
-          "stroke-dasharray": "5 3",
-        });
-        blockGroup.append(line);
-      }
-
-      for (const splitCol of block.colSplits) {
-        const sx = gridX + splitCol * lay.cellW;
-        const line = createSvgElement("line");
-        setSvgAttributes(line, {
-          class: "fv-matrix-split-col",
-          x1: sx,
-          y1: gridY - 2,
-          x2: sx,
-          y2: gridY + lay.gridH + 2,
-          stroke: palette.accent,
-          "stroke-width": 1.6,
-          "stroke-dasharray": "5 3",
-        });
-        blockGroup.append(line);
-      }
-
-      appendBrackets(blockGroup, block.brackets, gridX, gridY, lay.gridW, lay.gridH, palette.text);
-
-      svg.append(blockGroup);
-
-      if (eq !== null && mIdx < this.spec.matrices.length - 1) {
-        const symX = cursorX + lay.totalW + opGap / 2;
-        const sym = mIdx === eq.leftIndex ? opSymbol : "=";
-        const symText = createSvgElement("text");
-        setSvgAttributes(symText, {
-          class: "fv-matrix-operator",
-          x: symX,
-          y: gridCenterY,
-          fill: palette.text,
-          "font-family": uiFont,
-          "font-size": 18,
-          "font-weight": 700,
-          "text-anchor": "middle",
-          "dominant-baseline": "central",
-        });
-        symText.textContent = sym;
-        svg.append(symText);
-      }
-
-      cursorX += lay.totalW + opGap;
-    });
-
-    if (hasHeatmap) {
-      const firstHeat = this.spec.matrices.find((m) => m.heatmap)!;
-      const range = computeNumericRange(firstHeat.data);
-      if (range !== null) {
-        const cmap = this.effectiveColormap(firstHeat);
-        const barW = Math.min(220, totalW - 120);
-        const barH = 10;
-        const barX = (totalW - barW) / 2;
-        const barY = totalH - 22;
-        const steps = 24;
-        const segW = barW / steps;
-        for (let i = 0; i < steps; i += 1) {
-          const t = steps > 1 ? i / (steps - 1) : 0.5;
-          const swatch = sampleHeatmapCellStyle(cmap, t);
-          const rEl = createSvgElement("rect");
-          setSvgAttributes(rEl, {
-            x: barX + i * segW,
-            y: barY,
-            width: segW + 0.5,
-            height: barH,
-            fill: swatch.fill,
-          });
-          svg.append(rEl);
+        for (const splitRow of block.rowSplits) {
+          const sy = gridY + splitRow * lay.cellH;
+          addSvg(blockGroup, "line", { class: "fv-matrix-split-row", x1: gridX - 2, y1: sy, x2: gridX + lay.gridW + 2, y2: sy, stroke: palette.accent, "stroke-width": 1.6, "stroke-dasharray": "5 3" });
         }
-        const borderEl = createSvgElement("rect");
-        setSvgAttributes(borderEl, {
-          x: barX,
-          y: barY,
-          width: barW,
-          height: barH,
-          rx: 2,
-          fill: "none",
-          stroke: palette.border,
-          "stroke-width": 1,
-        });
-        svg.append(borderEl);
 
-        const minTxt = createSvgElement("text");
-        setSvgAttributes(minTxt, {
-          x: barX - 8,
-          y: barY + barH / 2,
-          fill: palette.muted,
-          "font-family": monoFont,
-          "font-size": 10,
-          "text-anchor": "end",
-          "dominant-baseline": "central",
-        });
-        minTxt.textContent = formatCellValue(range.min, this.spec.precision);
+        for (const splitCol of block.colSplits) {
+          const sx = gridX + splitCol * lay.cellW;
+          addSvg(blockGroup, "line", { class: "fv-matrix-split-col", x1: sx, y1: gridY - 2, x2: sx, y2: gridY + lay.gridH + 2, stroke: palette.accent, "stroke-width": 1.6, "stroke-dasharray": "5 3" });
+        }
 
-        const maxTxt = createSvgElement("text");
-        setSvgAttributes(maxTxt, {
-          x: barX + barW + 8,
-          y: barY + barH / 2,
-          fill: palette.muted,
-          "font-family": monoFont,
-          "font-size": 10,
-          "text-anchor": "start",
-          "dominant-baseline": "central",
-        });
-        maxTxt.textContent = formatCellValue(range.max, this.spec.precision);
-        svg.append(minTxt, maxTxt);
+        appendBrackets(blockGroup, block.brackets, gridX, gridY, lay.gridW, lay.gridH, palette.text);
+
+        // Tightly attach per-block legend directly underneath its own matrix block
+        if (lay.attachedLegend !== null) {
+          const legendY = gridY + lay.gridH + 10;
+          renderLegendRow(blockGroup, lay.attachedLegend, blockCenterX, legendY, Math.max(lay.totalW, 200));
+        }
+
+        svg.append(blockGroup);
+
+        if (eq !== null && posInRow < plan.indices.length - 1) {
+          const symX = cursorX + lay.totalW + opGap / 2;
+          const sym = mIdx === eq.leftIndex ? opSymbol : "=";
+          appendOperator(sym, symX, gridCenterY);
+        }
+
+        cursorX += lay.totalW + (posInRow < plan.indices.length - 1 ? opGap : 0);
+      });
+
+      if (plan.trailingOp !== null) {
+        appendOperator(plan.trailingOp, cursorX + 14, gridCenterY);
       }
+
+      cursorY += plan.height + rowGap;
+    }
+
+    if (sharedLegends.length > 0) {
+      const legendStartY = padY + rowsHeight + 10;
+      sharedLegends.forEach((group, gIdx) => {
+        renderLegendRow(svg, group, totalW / 2, legendStartY + gIdx * sharedLegendRowH, totalW - 24);
+      });
     }
 
     frame.mountSvg(svg, { x: 0, y: 0, width: totalW, height: totalH, padding: 10 }, preserveCamera);
@@ -744,6 +864,15 @@ export class MatrixViewInstance implements TemplateInstance {
       cell.rect.setAttribute("stroke", stroke);
       cell.rect.setAttribute("stroke-width", String(strokeWidth));
       cell.rect.setAttribute("data-highlighted", highlighted ? "true" : "false");
+      if (cell.innerRing !== null) {
+        if (highlighted && isHeatmap) {
+          const contrastRing = pickAccessibleTextColor(cell.baseFill)?.color ?? "#0f172a";
+          cell.innerRing.setAttribute("stroke", contrastRing);
+          cell.innerRing.setAttribute("stroke-opacity", strokeWidth >= 2.2 ? "0.92" : "0.55");
+        } else {
+          cell.innerRing.setAttribute("stroke-opacity", "0");
+        }
+      }
     }
 
     for (const hdr of this.headerRefs) {
@@ -758,6 +887,15 @@ export class MatrixViewInstance implements TemplateInstance {
       hdr.text.setAttribute("fill", fill);
       hdr.text.setAttribute("font-weight", weight);
     }
+
+    for (const ind of this.indicatorRefs) {
+      const hitRow = active !== null && ind.kind === "row" && ind.index === active.row
+        && (ind.matrixIndex === active.matrixIndex || (eq !== null && eq.op === "*" && active.matrixIndex === eq.resultIndex && ind.matrixIndex === eq.leftIndex));
+      const hitCol = active !== null && ind.kind === "col" && ind.index === active.col
+        && (ind.matrixIndex === active.matrixIndex || (eq !== null && eq.op === "*" && active.matrixIndex === eq.resultIndex && ind.matrixIndex === eq.rightIndex));
+      ind.rect.setAttribute("fill", hitRow ? accentRow : (hitCol ? accentCol : palette.accent));
+      ind.rect.setAttribute("opacity", hitRow || hitCol ? "0.95" : "0");
+    }
   }
 
   private updateReadouts(): void {
@@ -768,6 +906,9 @@ export class MatrixViewInstance implements TemplateInstance {
     const active = this.getActiveCell();
     const eq = this.spec.equation;
     const readouts: ReadoutValue[] = [];
+    const push = (label: string, formatted: string, value = 0): void => { readouts.push({ label, value, formatted }); };
+    const shapeLbl = zh ? "维度" : "Shape";
+    const rangeLbl = zh ? "值域" : "Range";
 
     if (active === null) {
       if (eq !== null) {
@@ -775,30 +916,36 @@ export class MatrixViewInstance implements TemplateInstance {
         const B = this.spec.matrices[eq.rightIndex];
         const C = this.spec.matrices[eq.resultIndex];
         const opSym = eq.op === "*" ? "×" : (eq.op === "-" ? "−" : "+");
-        readouts.push({
-          label: zh ? "维度" : "Shape",
-          value: C.rows * C.cols,
-          formatted: `(${A.rows}×${A.cols}) ${opSym} (${B.rows}×${B.cols}) = (${C.rows}×${C.cols})`,
-        });
-        readouts.push({
-          label: zh ? "提示" : "Hint",
-          value: 0,
-          formatted: zh ? "悬停或点击结果单元格查看内积展开" : "Hover or click a result cell for dot-product expansion",
-        });
+        push(shapeLbl, `(${A.rows}×${A.cols}) ${opSym} (${B.rows}×${B.cols}) = (${C.rows}×${C.cols})`, C.rows * C.cols);
+        if (eq.resultSource === "manual-symbolic") {
+          push(zh ? "结果来源" : "Result", zh ? "手填符号示意" : "Hand-filled symbolic illustration");
+        }
+        push(zh ? "提示" : "Hint", zh ? "悬停或点击结果单元格查看内积展开" : "Hover or click a result cell for dot-product expansion");
+      } else if (this.legendGroups.length > 0) {
+        const shapeSummary = this.spec.matrices.length === 1
+          ? `${this.spec.matrices[0].rows} × ${this.spec.matrices[0].cols}`
+          : this.spec.matrices.map((m) => `${m.label ?? m.id}: ${m.rows}×${m.cols}`).join(", ");
+        push(shapeLbl, shapeSummary, this.spec.matrices.reduce((acc, m) => acc + m.rows * m.cols, 0));
+        const showPrefix = this.legendGroups.length > 1 || this.spec.matrices.length > 1;
+        for (const group of this.legendGroups) {
+          const lbl = `${showPrefix ? `${group.labels.join("/")} ` : ""}${rangeLbl}`;
+          if (group.domain === null) {
+            push(lbl, zh ? "无数值" : "No numbers", Number.NaN);
+          } else if (group.domain.isConstant) {
+            push(lbl, `${zh ? "常量" : "Constant"} ${group.minLabel}`);
+          } else {
+            const symTag = group.normalization === "symmetric"
+              ? (zh ? " (零中心)" : " (0-centered)")
+              : (group.normalization === "shared" ? (zh ? " (共享)" : " (shared)") : "");
+            push(lbl, `[${group.minLabel}, ${group.maxLabel}]${symTag}`, group.domain.span);
+          }
+        }
       } else {
         const first = this.spec.matrices[0];
-        readouts.push({
-          label: zh ? "维度" : "Shape",
-          value: first.rows * first.cols,
-          formatted: `${first.rows} × ${first.cols}`,
-        });
+        push(shapeLbl, `${first.rows} × ${first.cols}`, first.rows * first.cols);
         const range = computeNumericRange(first.data);
         if (range !== null) {
-          readouts.push({
-            label: zh ? "值域" : "Range",
-            value: range.max - range.min,
-            formatted: `[${formatCellValue(range.min, this.spec.precision)}, ${formatCellValue(range.max, this.spec.precision)}]`,
-          });
+          push(rangeLbl, `[${formatCellValue(range.min, this.spec.precision)}, ${formatCellValue(range.max, this.spec.precision)}]`, range.max - range.min);
         }
       }
       frame.setReadouts(readouts);
@@ -806,48 +953,41 @@ export class MatrixViewInstance implements TemplateInstance {
     }
 
     const block = this.spec.matrices[active.matrixIndex];
-    const cellVal = block.data[active.row]?.[active.col] ?? 0;
-    const rowTag = block.rowLabels?.[active.row] ?? String(active.row + 1);
-    const colTag = block.colLabels?.[active.col] ?? String(active.col + 1);
-    const blockName = block.label ?? block.id;
-
-    readouts.push({
-      label: `${blockName}[${rowTag}, ${colTag}]`,
-      value: typeof cellVal === "number" ? cellVal : 0,
-      formatted: formatCellValue(cellVal, this.spec.precision),
-    });
+    const cellVal = block.data[active.row]?.[active.col] ?? "";
+    const missing = isMissingOrNonNumericCell(cellVal);
+    const numVal = typeof cellVal === "number" && Number.isFinite(cellVal) ? cellVal : Number.NaN;
+    push(
+      `${block.label ?? block.id}[${block.rowLabels?.[active.row] ?? String(active.row + 1)}, ${block.colLabels?.[active.col] ?? String(active.col + 1)}]`,
+      formatCellValue(cellVal, this.spec.precision),
+      numVal,
+    );
 
     if (eq !== null && active.matrixIndex === eq.resultIndex) {
       const A = this.spec.matrices[eq.leftIndex];
       const B = this.spec.matrices[eq.rightIndex];
       if (eq.op === "*") {
-        const aRow = A.data[active.row] ?? [];
-        const bCol = B.data.map((r) => r[active.col] ?? 0);
-        const expansion = formatDotProductExpansion(aRow, bCol, cellVal, this.spec.precision);
-        readouts.push({
-          label: zh ? "内积展开" : "Dot Product",
-          value: typeof cellVal === "number" ? cellVal : 0,
-          formatted: expansion,
-        });
+        push(zh ? "内积展开" : "Dot Product", formatDotProductExpansion(A.data[active.row] ?? [], B.data.map((r) => r[active.col] ?? 0), cellVal, this.spec.precision), numVal);
       } else {
         const aVal = A.data[active.row]?.[active.col] ?? 0;
         const bVal = B.data[active.row]?.[active.col] ?? 0;
-        const sym = eq.op === "+" ? "+" : "−";
-        readouts.push({
-          label: zh ? "运算" : "Op",
-          value: typeof cellVal === "number" ? cellVal : 0,
-          formatted: `${formatCellValue(aVal, this.spec.precision)} ${sym} ${formatCellValue(bVal, this.spec.precision)} = ${formatCellValue(cellVal, this.spec.precision)}`,
-        });
+        push(zh ? "运算" : "Op", `${formatCellValue(aVal, this.spec.precision)} ${eq.op === "+" ? "+" : "−"} ${formatCellValue(bVal, this.spec.precision)} = ${formatCellValue(cellVal, this.spec.precision)}`, numVal);
       }
-    } else if (block.heatmap && typeof cellVal === "number") {
-      const rowNums = (block.data[active.row] ?? []).filter((x): x is number => typeof x === "number");
-      if (rowNums.length > 0) {
-        const rowSum = rowNums.reduce((a, b) => a + b, 0);
-        readouts.push({
-          label: zh ? "行和" : "Row Sum",
-          value: rowSum,
-          formatted: formatCellValue(rowSum, this.spec.precision),
-        });
+    } else if (block.heatmap) {
+      const scaleDesc = this.scaleByBlockIndex[active.matrixIndex] ?? null;
+      if (missing) {
+        push(zh ? "状态" : "Status", zh ? "缺失 / 非数值（未映射色阶）" : "Missing / non-numeric (unmapped)", Number.NaN);
+      } else if (scaleDesc !== null && scaleDesc.domain !== null && typeof cellVal === "number") {
+        const scaleText = scaleDesc.domain.isConstant
+          ? `${zh ? "常量" : "Constant"} ${scaleDesc.minLabel}`
+          : `[${scaleDesc.minLabel}, ${scaleDesc.maxLabel}]`;
+        push(zh ? "色阶域" : "Scale", `${scaleDesc.label}: ${scaleText}`, normalizeHeatmapValue(cellVal, scaleDesc.domain));
+      }
+      if (!missing && typeof cellVal === "number") {
+        const rowNums = (block.data[active.row] ?? []).filter((x): x is number => typeof x === "number");
+        if (rowNums.length > 0) {
+          const rowSum = rowNums.reduce((a, b) => a + b, 0);
+          push(zh ? "行和" : "Row Sum", formatCellValue(rowSum, this.spec.precision), rowSum);
+        }
       }
     }
 

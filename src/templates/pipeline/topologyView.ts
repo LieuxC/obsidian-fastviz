@@ -1,14 +1,14 @@
-import type { PipelineState, PipelineData, PipelineEvent } from "./schema";
+import type { PipelineState, PipelineData, PipelineEvent, PipelineScheduleDiagnostics } from "./schema";
 import type { Store } from "../../core/state/store";
 import { ResourceBag } from "../../core/runtime/resourceBag";
 import type { FrameScheduler } from "../../core/runtime/frameScheduler";
 import type { ThemeInfo, ThemeSource } from "../../core/types";
 import type { Diagnostics } from "../../core/runtime/diagnostics";
 import type { VisibilityManager } from "../../core/runtime/visibility";
-import { applyCssProps, createSvgElement } from "../../render/svg/svgUtil";
+import { appendSvg, applyCssProps, createSvgElement } from "../../render/svg/svgUtil";
 import { SvgViewportController } from "../shared/svgViewport";
 import { createPipelineLayout, type DeviceGlyph, type PipelineLayout, type Point } from "./isoLayout";
-import { createPipelinePalette } from "./palette";
+import { createPipelinePalette, indexPipelineConflicts } from "./palette";
 
 const IDLE_COLOR = "var(--background-modifier-border)";
 
@@ -16,7 +16,9 @@ interface DeviceNode {
   glyph: DeviceGlyph;
   group: SVGGElement;
   top: SVGPolygonElement;
+  label: SVGTextElement;
   topColor: string | null;
+  activeEventId: string | null;
 }
 
 function polygonPoints(points: Point[]): string {
@@ -30,9 +32,12 @@ export interface TopologyViewOptions {
   scheduler: FrameScheduler;
   theme: ThemeSource;
   diagnostics: Diagnostics;
+  scheduleDiagnostics?: PipelineScheduleDiagnostics;
   visibility?: VisibilityManager;
   isMobile?: boolean;
   explicitHeight?: number;
+  pause?: () => void;
+  seek?: (time: number) => void;
 }
 
 export class TopologyView {
@@ -48,6 +53,7 @@ export class TopologyView {
   private readonly deviceGroupsByStage = new Map<number, SVGGElement[]>();
   private readonly eventsByStage: PipelineEvent[][];
   private readonly eventById = new Map<string, PipelineEvent>();
+  private readonly conflictEventIds: Set<string>;
   private state: PipelineState;
   private themeInfo: ThemeInfo;
   private lastFocusSignature: string | null = null;
@@ -60,6 +66,7 @@ export class TopologyView {
     this.themeInfo = options.theme.current;
     this.layout = createPipelineLayout(options.data);
     this.palette = createPipelinePalette(options.data);
+    this.conflictEventIds = indexPipelineConflicts(options.scheduleDiagnostics).eventIds;
     this.eventsByStage = Array.from({ length: options.data.topology.stages }, () => []);
     for (const event of options.data.schedule.events) {
       this.eventById.set(event.id, event);
@@ -74,6 +81,11 @@ export class TopologyView {
     svg.setAttribute("role", "img");
     svg.setAttribute("aria-label", `流水线拓扑，共 ${options.data.topology.stages} 个 stage，每个 stage ${options.data.topology.devicesPerStage} 个设备`);
     this.buildSvg();
+    this.resources.listen(svg, "click", ((event: MouseEvent) => {
+      const target = event.target as Element | null;
+      if (target !== null && typeof target.closest === "function" && target.closest(".fastviz-pipeline-device") !== null) return;
+      if (this.state.selectedEventId !== null) this.options.store.set({ selectedEventId: null });
+    }) as EventListener);
     options.host.replaceChildren();
     const staticLayer = options.host.createDiv({ cls: "fastviz-static" });
     this.viewport = new SvgViewportController({
@@ -95,7 +107,14 @@ export class TopologyView {
     });
     this.resources.add(options.store.subscribe((state, previous) => {
       this.state = state;
-      if (state.time !== previous.time || state.focus !== previous.focus) options.scheduler.request(this);
+      if (
+        state.time !== previous.time
+        || state.focus !== previous.focus
+        || state.selectedEventId !== previous.selectedEventId
+        || state.hoverEventId !== previous.hoverEventId
+      ) {
+        options.scheduler.request(this);
+      }
     }));
     this.resources.add(options.theme.subscribe((theme) => {
       this.themeInfo = theme;
@@ -124,101 +143,103 @@ export class TopologyView {
   }
 
   private buildSvg(): void {
-    const defs = createSvgElement("defs");
-    const marker = createSvgElement("marker");
-    marker.setAttribute("id", `fastviz-pipeline-arrow-${Math.random().toString(36).slice(2)}`);
-    marker.setAttribute("viewBox", "0 0 10 10");
-    marker.setAttribute("refX", "8");
-    marker.setAttribute("refY", "5");
-    marker.setAttribute("markerWidth", "5");
-    marker.setAttribute("markerHeight", "5");
-    marker.setAttribute("orient", "auto-start-reverse");
-    const arrow = createSvgElement("path");
-    arrow.setAttribute("d", "M 0 0 L 10 5 L 0 10 z");
-    arrow.setAttribute("fill", "var(--text-muted)");
-    marker.append(arrow);
-    defs.append(marker);
-    this.svg.append(defs);
+    const markerId = `fastviz-pipeline-arrow-${Math.random().toString(36).slice(2)}`;
+    const defs = appendSvg(this.svg, "defs");
+    const marker = appendSvg(defs, "marker", { id: markerId, viewBox: "0 0 10 10", refX: 8, refY: 5, markerWidth: 5, markerHeight: 5, orient: "auto-start-reverse" });
+    appendSvg(marker, "path", { d: "M 0 0 L 10 5 L 0 10 z", fill: "var(--text-muted)" });
 
-    const markerId = marker.id;
-    const arrowLayer = createSvgElement("g");
-    arrowLayer.classList.add("fastviz-pipeline-stage-arrows");
-    for (const item of this.layout.arrows) {
-      const line = createSvgElement("line");
-      line.setAttribute("x1", String(item.from.x));
-      line.setAttribute("y1", String(item.from.y));
-      line.setAttribute("x2", String(item.to.x));
-      line.setAttribute("y2", String(item.to.y));
-      line.setAttribute("marker-end", `url(#${markerId})`);
-      arrowLayer.append(line);
-    }
     const stageLabels = this.data.topology.stageLabels;
     for (const stage of this.layout.stages) {
-      const group = createSvgElement("g");
-      group.classList.add("fastviz-pipeline-stage");
-      group.setAttribute("data-stage", String(stage.stage));
-      const plate = createSvgElement("polygon");
-      plate.classList.add("fastviz-pipeline-stage-plate");
-      plate.setAttribute("points", polygonPoints(stage.plate));
-      group.append(plate);
+      const group = appendSvg(this.svg, "g", { class: "fastviz-pipeline-stage", "data-stage": stage.stage });
+      const plate = appendSvg(group, "polygon", { class: "fastviz-pipeline-stage-plate", points: polygonPoints(stage.plate) });
       this.stagePolygons.set(stage.stage, plate);
       this.stageGroups.set(stage.stage, group);
-
-      const label = createSvgElement("text");
-      label.classList.add("fastviz-pipeline-stage-label");
-      label.setAttribute("x", String(stage.label.x));
-      label.setAttribute("y", String(stage.label.y));
-      label.setAttribute("text-anchor", "middle");
-      label.textContent = stageLabels?.[stage.stage - 1] ?? `Stage ${stage.stage}`;
-      group.append(label);
-      this.svg.append(group);
+      appendSvg(group, "text", { class: "fastviz-pipeline-stage-label", x: stage.label.x, y: stage.label.y, "text-anchor": "middle" }, stageLabels?.[stage.stage - 1] ?? `Stage ${stage.stage}`);
     }
 
-    this.svg.append(arrowLayer);
+    const arrowLayer = appendSvg(this.svg, "g", { class: "fastviz-pipeline-stage-arrows" });
+    for (const item of this.layout.arrows) {
+      appendSvg(arrowLayer, "line", { x1: item.from.x, y1: item.from.y, x2: item.to.x, y2: item.to.y, "marker-end": `url(#${markerId})` });
+    }
 
     for (const glyph of this.layout.devices) {
-      const group = createSvgElement("g");
-      group.classList.add("fastviz-pipeline-device");
-      group.setAttribute("data-stage", String(glyph.stage));
-      group.setAttribute("data-device", String(glyph.device));
-      group.setAttribute("aria-label", `Stage ${glyph.stage}, device ${glyph.device}`);
+      const group = appendSvg(this.svg, "g", {
+        class: "fastviz-pipeline-device", "data-stage": glyph.stage, "data-device": glyph.device,
+        role: "button", tabindex: 0, "aria-label": `Stage ${glyph.stage}, device ${glyph.device}`,
+      });
       applyCssProps(group, { "--fastviz-device-color": IDLE_COLOR });
       const stageDevices = this.deviceGroupsByStage.get(glyph.stage) ?? [];
       stageDevices.push(group);
       this.deviceGroupsByStage.set(glyph.stage, stageDevices);
       if (this.layout.layout === "isometric") {
-        const left = createSvgElement("polygon");
-        left.classList.add("fastviz-pipeline-device-side", "fastviz-pipeline-device-left");
-        left.setAttribute("points", polygonPoints(glyph.left));
-        left.setAttribute("fill", "color-mix(in srgb, var(--fastviz-device-color) 85%, black)");
-        const right = createSvgElement("polygon");
-        right.classList.add("fastviz-pipeline-device-side", "fastviz-pipeline-device-right");
-        right.setAttribute("points", polygonPoints(glyph.right));
-        right.setAttribute("fill", "color-mix(in srgb, var(--fastviz-device-color) 70%, black)");
-        group.append(left, right);
+        appendSvg(group, "polygon", { class: "fastviz-pipeline-device-side fastviz-pipeline-device-left", points: polygonPoints(glyph.left), fill: "color-mix(in srgb, var(--fastviz-device-color) 85%, black)" });
+        appendSvg(group, "polygon", { class: "fastviz-pipeline-device-side fastviz-pipeline-device-right", points: polygonPoints(glyph.right), fill: "color-mix(in srgb, var(--fastviz-device-color) 70%, black)" });
       }
-      const top = createSvgElement("polygon");
-      top.classList.add("fastviz-pipeline-device-top");
-      top.setAttribute("points", polygonPoints(glyph.top));
-      top.setAttribute("fill", IDLE_COLOR);
-      group.append(top);
-      this.devices.push({ glyph, group, top, topColor: IDLE_COLOR });
-      this.svg.append(group);
+      const top = appendSvg(group, "polygon", { class: "fastviz-pipeline-device-top", points: polygonPoints(glyph.top), fill: IDLE_COLOR });
+      const label = appendSvg(group, "text", { class: "fastviz-pipeline-device-label", x: glyph.center.x, y: glyph.center.y + 3 }, `D${glyph.device}`);
+      const activateDevice = (): void => this.selectDevice(glyph.stage, glyph.device);
+      this.resources.listen(group, "click", (ev) => { ev.stopPropagation(); activateDevice(); });
+      this.resources.listen(group, "keydown", ((ev: KeyboardEvent) => {
+        if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); ev.stopPropagation(); activateDevice(); }
+      }) as EventListener);
+      this.devices.push({ glyph, group, top, label, topColor: IDLE_COLOR, activeEventId: null });
     }
+  }
+
+  private selectDevice(stage: number, device: number): void {
+    const active = this.eventAt(stage, device, this.state.time);
+    const stageEvents = this.eventsByStage[stage - 1] ?? [];
+    const matching = active ?? stageEvents.find((ev) => ev.devices === undefined || ev.devices.includes(device)) ?? null;
+    if (matching === null) {
+      if (this.state.selectedEventId !== null) this.options.store.set({ selectedEventId: null });
+      return;
+    }
+    this.options.pause?.();
+    if (this.state.selectedEventId === matching.id) {
+      this.options.store.set({ selectedEventId: null });
+      return;
+    }
+    if (active === null) this.options.seek?.(matching.start);
+    this.options.store.set({ selectedEventId: matching.id });
   }
 
   private updateDeviceColors(): void {
+    const selectedEvent = this.state.selectedEventId !== null ? this.eventById.get(this.state.selectedEventId) : undefined;
+    const hoveredEvent = this.state.hoverEventId !== null ? this.eventById.get(this.state.hoverEventId) : undefined;
     for (const node of this.devices) {
-      const color = this.colorAt(node.glyph.stage, node.glyph.device, this.state.time);
-      if (color === node.topColor) continue;
-      node.topColor = color;
-      node.top.setAttribute("fill", color);
-      applyCssProps(node.group, { "--fastviz-device-color": color });
-      node.group.setAttribute("aria-label", `Stage ${node.glyph.stage}, device ${node.glyph.device}${color === IDLE_COLOR ? ", idle" : ", active"}`);
+      const event = this.eventAt(node.glyph.stage, node.glyph.device, this.state.time);
+      const color = event !== null ? (this.palette.colorByKind.get(event.kind) ?? IDLE_COLOR) : IDLE_COLOR;
+      const isSelected = selectedEvent !== undefined
+        && selectedEvent.stage === node.glyph.stage
+        && (selectedEvent.devices === undefined || selectedEvent.devices.includes(node.glyph.device));
+      const isHovered = hoveredEvent !== undefined
+        && hoveredEvent.stage === node.glyph.stage
+        && (hoveredEvent.devices === undefined || hoveredEvent.devices.includes(node.glyph.device));
+      const isConflict = (event !== null && this.conflictEventIds.has(event.id))
+        || (isSelected && selectedEvent !== undefined && this.conflictEventIds.has(selectedEvent.id));
+      node.group.classList.toggle("is-active", event !== null);
+      node.group.classList.toggle("is-selected", isSelected);
+      node.group.classList.toggle("is-hovered", isHovered);
+      node.group.classList.toggle("is-conflict", isConflict);
+      node.group.setAttribute("aria-pressed", String(isSelected));
+      if (color !== node.topColor || (event?.id ?? null) !== node.activeEventId) {
+        node.topColor = color;
+        node.activeEventId = event?.id ?? null;
+        node.top.setAttribute("fill", color);
+        applyCssProps(node.group, { "--fastviz-device-color": color });
+        const abbr = event !== null ? (this.palette.abbrByKind.get(event.kind) ?? event.kind.slice(0, 1).toUpperCase()) : "";
+        node.label.textContent = event !== null ? abbr : `D${node.glyph.device}`;
+        node.group.setAttribute(
+          "aria-label",
+          event === null
+            ? `Stage ${node.glyph.stage}, device ${node.glyph.device}, idle`
+            : `Stage ${node.glyph.stage}, device ${node.glyph.device}, active ${event.id} (${this.palette.labelByKind.get(event.kind) ?? event.kind})`,
+        );
+      }
     }
   }
 
-  private colorAt(stage: number, device: number, time: number): string {
+  private eventAt(stage: number, device: number, time: number): PipelineEvent | null {
     const events = this.eventsByStage[stage - 1] ?? [];
     let low = 0;
     let high = events.length;
@@ -232,13 +253,13 @@ export class TopologyView {
       const event = events[index];
       if (event === undefined || time >= event.start + event.duration) continue;
       if (event.devices !== undefined && !event.devices.includes(device)) continue;
-      return this.palette.colorByKind.get(event.kind) ?? IDLE_COLOR;
+      return event;
     }
-    return IDLE_COLOR;
+    return null;
   }
 
   private updateFocus(): void {
-    const signature = this.state.focus.join("\0");
+    const signature = `${this.state.focus.join("\0")}|${this.state.selectedEventId ?? ""}`;
     if (signature === this.lastFocusSignature && this.themeInfo.accentColor === this.lastAccentColor) return;
     this.lastFocusSignature = signature;
     this.lastAccentColor = this.themeInfo.accentColor;
@@ -247,6 +268,8 @@ export class TopologyView {
       const event = this.eventById.get(id);
       if (event !== undefined) focusedStages.add(event.stage);
     }
+    const selectedEvent = this.state.selectedEventId !== null ? this.eventById.get(this.state.selectedEventId) : undefined;
+    if (selectedEvent !== undefined) focusedStages.add(selectedEvent.stage);
     for (const [stage, group] of this.stageGroups) {
       const active = focusedStages.size === 0 || focusedStages.has(stage);
       const opacity = active ? "1" : "0.45";
@@ -256,8 +279,10 @@ export class TopologyView {
       }
       const plate = this.stagePolygons.get(stage);
       if (plate !== undefined) {
-        plate.setAttribute("stroke", active && focusedStages.size > 0 ? this.themeInfo.accentColor : "var(--background-modifier-border)");
-        plate.setAttribute("stroke-width", active && focusedStages.size > 0 ? "2.5" : "1");
+        const emphasized = (selectedEvent !== undefined && selectedEvent.stage === stage)
+          || (active && focusedStages.size > 0);
+        plate.setAttribute("stroke", emphasized ? this.themeInfo.accentColor : "var(--background-modifier-border)");
+        plate.setAttribute("stroke-width", emphasized ? "2.5" : "1");
       }
     }
   }

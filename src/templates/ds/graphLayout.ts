@@ -365,6 +365,101 @@ function layoutForceDirected(
   return coords;
 }
 
+export function computeGraphEdgeGeometry(options: {
+  edge: Pick<GraphEdgeSpec, "id" | "from" | "to" | "label" | "weight" | "directed">;
+  u: PositionedGraphNode;
+  v: PositionedGraphNode;
+  siblingIdx: number;
+  siblingCount: number;
+  hasReverse: boolean;
+  selfLoopIdx: number;
+}): PositionedGraphEdge {
+  const { edge, u, v, siblingIdx, siblingCount, hasReverse, selfLoopIdx } = options;
+  if (edge.from === edge.to) {
+    const r = u.radius;
+    const spread = 12 + selfLoopIdx * 4;
+    const loopH = 54 + selfLoopIdx * 18;
+    const sx = u.x - spread;
+    const sy = u.y - Math.sqrt(Math.max(1, r * r - spread * spread));
+    const ex = u.x + spread;
+    const ey = sy;
+    const c1x = u.x - (34 + selfLoopIdx * 10);
+    const c1y = u.y - r - loopH;
+    const c2x = u.x + (34 + selfLoopIdx * 10);
+    const c2y = u.y - r - loopH;
+    return {
+      id: edge.id,
+      from: edge.from,
+      to: edge.to,
+      label: edge.label ?? edge.weight,
+      directed: edge.directed,
+      isSelfLoop: true,
+      pathD: `M ${sx.toFixed(2)} ${sy.toFixed(2)} C ${c1x.toFixed(2)} ${c1y.toFixed(2)}, ${c2x.toFixed(2)} ${c2y.toFixed(2)}, ${ex.toFixed(2)} ${ey.toFixed(2)}`,
+      labelX: Math.round(u.x * 100) / 100,
+      labelY: Math.round((u.y - r - loopH * 0.78 - 8) * 100) / 100,
+    };
+  }
+
+  const dx = v.x - u.x;
+  const dy = v.y - u.y;
+  const dist = Math.hypot(dx, dy) || 1;
+  const ux = dx / dist;
+  const uy = dy / dist;
+  const px = -uy;
+  const py = ux;
+
+  let curveOffset = 0;
+  if (siblingCount > 1 || hasReverse) {
+    if (hasReverse && siblingCount === 2) {
+      curveOffset = 28;
+    } else {
+      const centered = siblingIdx - (siblingCount - 1) / 2;
+      curveOffset = centered * 28;
+    }
+  }
+
+  if (Math.abs(curveOffset) < 0.5) {
+    const x1 = u.x + ux * (u.radius + 1);
+    const y1 = u.y + uy * (u.radius + 1);
+    const x2 = v.x - ux * (v.radius + (edge.directed ? 5 : 1));
+    const y2 = v.y - uy * (v.radius + (edge.directed ? 5 : 1));
+    return {
+      id: edge.id,
+      from: edge.from,
+      to: edge.to,
+      label: edge.label ?? edge.weight,
+      directed: edge.directed,
+      isSelfLoop: false,
+      pathD: `M ${x1.toFixed(2)} ${y1.toFixed(2)} L ${x2.toFixed(2)} ${y2.toFixed(2)}`,
+      labelX: Math.round(((x1 + x2) / 2 + px * 14) * 100) / 100,
+      labelY: Math.round(((y1 + y2) / 2 + py * 14) * 100) / 100,
+    };
+  }
+
+  const mx = (u.x + v.x) / 2 + px * curveOffset;
+  const my = (u.y + v.y) / 2 + py * curveOffset;
+  const d1 = Math.hypot(mx - u.x, my - u.y) || 1;
+  const d2 = Math.hypot(v.x - mx, v.y - my) || 1;
+  const x1 = u.x + ((mx - u.x) / d1) * (u.radius + 1);
+  const y1 = u.y + ((my - u.y) / d1) * (u.radius + 1);
+  const x2 = v.x - ((v.x - mx) / d2) * (v.radius + (edge.directed ? 5 : 1));
+  const y2 = v.y - ((v.y - my) / d2) * (v.radius + (edge.directed ? 5 : 1));
+  const qx = 0.25 * x1 + 0.5 * mx + 0.25 * x2;
+  const qy = 0.25 * y1 + 0.5 * my + 0.25 * y2;
+  const sign = curveOffset >= 0 ? 1 : -1;
+  return {
+    id: edge.id,
+    from: edge.from,
+    to: edge.to,
+    label: edge.label ?? edge.weight,
+    directed: edge.directed,
+    isSelfLoop: false,
+    pathD: `M ${x1.toFixed(2)} ${y1.toFixed(2)} Q ${mx.toFixed(2)} ${my.toFixed(2)}, ${x2.toFixed(2)} ${y2.toFixed(2)}`,
+    labelX: Math.round((qx + px * 12 * sign) * 100) / 100,
+    labelY: Math.round((qy + py * 12 * sign) * 100) / 100,
+  };
+}
+
 export function layoutGraph(options: {
   nodes: readonly GraphNodeSpec[];
   edges: readonly GraphEdgeSpec[];
@@ -439,12 +534,13 @@ export function layoutGraph(options: {
     const raw = rawCoords.get(n.id) ?? { x: 0, y: 0 };
     const x = Math.round((raw.x - minX + padLeft) * 100) / 100;
     const y = Math.round((raw.y - minY + padTop) * 100) / 100;
+    const radius = Math.max(NODE_RADIUS, Math.min(36, Math.ceil(n.label.length * 4.4 + 13)));
     const positioned: PositionedGraphNode = {
       id: n.id,
       label: n.label,
       x,
       y,
-      radius: NODE_RADIUS,
+      radius,
       color: n.color,
       start: n.start,
       accept: n.accept,
@@ -486,100 +582,26 @@ export function layoutGraph(options: {
     if (u === undefined || v === undefined) continue;
 
     if (e.from === e.to) {
-      const idx = selfLoopCount.get(e.from) ?? 0;
-      selfLoopCount.set(e.from, idx + 1);
-      const r = u.radius;
-      const spread = 12 + idx * 4;
-      const loopH = 54 + idx * 18;
-      const sx = u.x - spread;
-      const sy = u.y - Math.sqrt(Math.max(1, r * r - spread * spread));
-      const ex = u.x + spread;
-      const ey = sy;
-      const c1x = u.x - (34 + idx * 10);
-      const c1y = u.y - r - loopH;
-      const c2x = u.x + (34 + idx * 10);
-      const c2y = u.y - r - loopH;
-      const pathD = `M ${sx.toFixed(2)} ${sy.toFixed(2)} C ${c1x.toFixed(2)} ${c1y.toFixed(2)}, ${c2x.toFixed(2)} ${c2y.toFixed(2)}, ${ex.toFixed(2)} ${ey.toFixed(2)}`;
-      positionedEdges.push({
-        id: e.id,
-        from: e.from,
-        to: e.to,
-        label: e.label ?? e.weight,
-        directed: e.directed,
-        isSelfLoop: true,
-        pathD,
-        labelX: Math.round(u.x * 100) / 100,
-        labelY: Math.round((u.y - r - loopH * 0.78 - 8) * 100) / 100,
-      });
+      const selfLoopIdx = selfLoopCount.get(e.from) ?? 0;
+      selfLoopCount.set(e.from, selfLoopIdx + 1);
+      positionedEdges.push(computeGraphEdgeGeometry({
+        edge: e, u, v, siblingIdx: 0, siblingCount: 1, hasReverse: false, selfLoopIdx,
+      }));
       continue;
     }
-
-    const dx = v.x - u.x;
-    const dy = v.y - u.y;
-    const dist = Math.hypot(dx, dy) || 1;
-    const ux = dx / dist;
-    const uy = dy / dist;
-    // Perpendicular unit vector
-    const px = -uy;
-    const py = ux;
 
     const canon = e.from < e.to ? `${e.from}|${e.to}` : `${e.to}|${e.from}`;
     const siblings = pairGroups.get(canon) ?? [e];
     const hasReverse = dirSet.has(`${e.to}->${e.from}`);
-
-    let curveOffset = 0;
-    if (siblings.length > 1 || hasReverse) {
-      const siblingIdx = siblings.indexOf(e);
-      if (hasReverse && siblings.length === 2) {
-        // Symmetric separation for u->v and v->u (each bows to its own right-hand side)
-        curveOffset = 28;
-      } else {
-        const centered = siblingIdx - (siblings.length - 1) / 2;
-        curveOffset = centered * 26;
-      }
-    }
-
-    if (Math.abs(curveOffset) < 0.5) {
-      const x1 = u.x + ux * (u.radius + 1);
-      const y1 = u.y + uy * (u.radius + 1);
-      const x2 = v.x - ux * (v.radius + (e.directed ? 5 : 1));
-      const y2 = v.y - uy * (v.radius + (e.directed ? 5 : 1));
-      positionedEdges.push({
-        id: e.id,
-        from: e.from,
-        to: e.to,
-        label: e.label ?? e.weight,
-        directed: e.directed,
-        isSelfLoop: false,
-        pathD: `M ${x1.toFixed(2)} ${y1.toFixed(2)} L ${x2.toFixed(2)} ${y2.toFixed(2)}`,
-        labelX: Math.round(((x1 + x2) / 2 + px * 13) * 100) / 100,
-        labelY: Math.round(((y1 + y2) / 2 + py * 13) * 100) / 100,
-      });
-    } else {
-      const mx = (u.x + v.x) / 2 + px * curveOffset;
-      const my = (u.y + v.y) / 2 + py * curveOffset;
-      const d1 = Math.hypot(mx - u.x, my - u.y) || 1;
-      const d2 = Math.hypot(v.x - mx, v.y - my) || 1;
-      const x1 = u.x + ((mx - u.x) / d1) * (u.radius + 1);
-      const y1 = u.y + ((my - u.y) / d1) * (u.radius + 1);
-      const x2 = v.x - ((v.x - mx) / d2) * (v.radius + (e.directed ? 5 : 1));
-      const y2 = v.y - ((v.y - my) / d2) * (v.radius + (e.directed ? 5 : 1));
-      // Quadratic Bezier midpoint at t = 0.5
-      const qx = 0.25 * x1 + 0.5 * mx + 0.25 * x2;
-      const qy = 0.25 * y1 + 0.5 * my + 0.25 * y2;
-      const sign = curveOffset >= 0 ? 1 : -1;
-      positionedEdges.push({
-        id: e.id,
-        from: e.from,
-        to: e.to,
-        label: e.label ?? e.weight,
-        directed: e.directed,
-        isSelfLoop: false,
-        pathD: `M ${x1.toFixed(2)} ${y1.toFixed(2)} Q ${mx.toFixed(2)} ${my.toFixed(2)}, ${x2.toFixed(2)} ${y2.toFixed(2)}`,
-        labelX: Math.round((qx + px * 11 * sign) * 100) / 100,
-        labelY: Math.round((qy + py * 11 * sign) * 100) / 100,
-      });
-    }
+    positionedEdges.push(computeGraphEdgeGeometry({
+      edge: e,
+      u,
+      v,
+      siblingIdx: Math.max(0, siblings.indexOf(e)),
+      siblingCount: siblings.length,
+      hasReverse,
+      selfLoopIdx: 0,
+    }));
   }
 
   return {

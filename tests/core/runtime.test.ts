@@ -139,6 +139,73 @@ describe("Diagnostics", () => {
       liveSandboxes: 0,
       custom: 3,
     });
+    expect(diagnostics.peaksSnapshot()).toMatchObject({ liveContexts: 2, custom: 3 });
+  });
+
+  it("S9.1a: records bounded stage timing chains when enabled and avoids recording when disabled", () => {
+    let t = 10;
+    const diag = new Diagnostics({ enabled: false, maxEvents: 4, now: () => (t += 2) });
+    diag.recordStage("parse", 1.5, { instanceId: "plot3d-inst-1", generation: 1, revision: 0, outcome: "ok" });
+    expect(diag.getEvents()).toHaveLength(0);
+
+    diag.setEnabled(true);
+    diag.recordStage("parse", 1.2, { instanceId: "plot3d-inst-1", generation: 1, revision: 0, outcome: "ok", work: 2 });
+    diag.recordStage("compile", 0.5, { instanceId: "plot3d-inst-1", generation: 1, revision: 0, outcome: "ok" });
+    diag.recordStage("wait", 0.8, { instanceId: "plot3d-inst-1", generation: 1, revision: 1, quality: "preview", outcome: "superseded" });
+    diag.recordStage("sample", 4.1, { instanceId: "plot3d-inst-1", generation: 1, revision: 2, quality: "final", outcome: "syncFallback", work: 80 });
+    diag.recordStage("finalFrame", 0.1, { instanceId: "plot3d-inst-1", generation: 1, revision: 2, quality: "final", outcome: "ok" });
+
+    // Bounded to maxEvents=4 (oldest dropped)
+    const events = diag.getEvents("plot3d-inst-1");
+    expect(events).toHaveLength(4);
+    expect(events.map((e) => e.stage)).toEqual(["compile", "wait", "sample", "finalFrame"]);
+    expect(events[1]?.outcome).toBe("superseded");
+    expect(events[2]?.outcome).toBe("syncFallback");
+    expect(events[3]?.quality).toBe("final");
+
+    diag.setEnabled(false);
+    expect(diag.getEvents()).toHaveLength(0);
+    diag.recordStage("draw", 1, { instanceId: "plot3d-inst-1" });
+    expect(diag.getEvents()).toHaveLength(0);
+  });
+
+  it("S9.1a: detects double-release before clamping to zero in dev mode and balances peaks", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const seen: Array<{ name: string; current: number; delta: number }> = [];
+    const diag = new Diagnostics({
+      devMode: true,
+      onUnderflow: (u) => seen.push(u),
+    });
+
+    diag.inc("textures", 2);
+    diag.dec("textures", 1);
+    diag.dec("textures", 1);
+    expect(diag.getUnderflows()).toHaveLength(0);
+    // Double release
+    diag.dec("textures", 1);
+    expect(diag.snapshot().textures).toBe(0);
+    expect(diag.peaksSnapshot().textures).toBe(2);
+    expect(diag.getUnderflows()).toEqual([{ name: "textures", current: 0, delta: 1 }]);
+    expect(seen).toHaveLength(1);
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
+  });
+
+  it("S9.1a: FrameScheduler observes frameQueueLength peak and records draw stage when enabled", () => {
+    const frames: FrameRequestCallback[] = [];
+    const diag = new Diagnostics({ enabled: true });
+    const scheduler = new FrameScheduler((cb) => {
+      frames.push(cb);
+      return frames.length;
+    }, vi.fn(), diag);
+    scheduler.request({ renderFrame: vi.fn() });
+    scheduler.request({ renderFrame: vi.fn() });
+    expect(diag.peaksSnapshot().frameQueueLength).toBe(2);
+    frames.shift()?.(16);
+    const drawEvents = diag.getEvents().filter((e) => e.stage === "draw");
+    expect(drawEvents).toHaveLength(1);
+    expect(drawEvents[0]?.work).toBe(2);
+    scheduler.dispose();
   });
 });
 

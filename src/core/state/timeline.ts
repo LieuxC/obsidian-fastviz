@@ -1,5 +1,3 @@
-import type { Store } from "./store";
-
 export interface TimelineStep {
   id: string;
   title: string;
@@ -19,6 +17,19 @@ export interface TimelineState {
   hoverEventId: string | null;
 }
 
+export type TimelineWritableState = Pick<TimelineState, "time" | "playing" | "speed" | "stepIndex" | "focus">;
+export type TimelinePatch = Partial<TimelineWritableState>;
+
+/**
+ * Strongly-typed store slice consumed by TimelineController.
+ * Accepts Store<TimelineState> directly, or any extended Store<S> via a typed setter
+ * without double assertions or any.
+ */
+export interface TimelineStore<S extends TimelineState = TimelineState> {
+  get(): S;
+  set(patch: TimelinePatch): void;
+}
+
 export interface TimelineClock {
   now(): number;
   request(callback: () => void): void;
@@ -32,7 +43,7 @@ export class TimelineController<S extends TimelineState = TimelineState> {
   private readonly steps: TimelineStep[];
 
   constructor(
-    private readonly store: Store<S>,
+    private readonly store: TimelineStore<S>,
     private readonly totalTime: number,
     steps: TimelineStep[],
     private readonly clock: TimelineClock,
@@ -58,13 +69,13 @@ export class TimelineController<S extends TimelineState = TimelineState> {
       stepIndex: startStepIndex,
       focus: nextFocus,
       playing: true,
-    } as unknown as Partial<S>);
+    });
     this.clock.request(this.onFrame);
   }
 
   pause(): void {
     if (this.disposed || !this.store.get().playing) return;
-    this.store.set({ playing: false } as unknown as Partial<S>);
+    this.store.set({ playing: false });
   }
 
   toggle(): void {
@@ -80,9 +91,9 @@ export class TimelineController<S extends TimelineState = TimelineState> {
     if (nextStepIndex !== current.stepIndex) {
       const nextStep = nextStepIndex === null ? undefined : this.steps[nextStepIndex];
       const focus = nextStep?.focus !== undefined ? [...nextStep.focus] : [];
-      this.store.set({ time: bounded, stepIndex: nextStepIndex, focus } as unknown as Partial<S>);
+      this.store.set({ time: bounded, stepIndex: nextStepIndex, focus });
     } else {
-      this.store.set({ time: bounded, stepIndex: nextStepIndex } as unknown as Partial<S>);
+      this.store.set({ time: bounded, stepIndex: nextStepIndex });
     }
   }
 
@@ -96,7 +107,7 @@ export class TimelineController<S extends TimelineState = TimelineState> {
       time: bounded,
       stepIndex: index,
       focus: step.focus === undefined ? (this.activeEventIdsAt?.(bounded) ?? []) : [...step.focus],
-    } as unknown as Partial<S>);
+    });
   }
 
   next(): void {
@@ -113,12 +124,12 @@ export class TimelineController<S extends TimelineState = TimelineState> {
 
   setSpeed(speed: number): void {
     if (this.disposed || !SPEEDS.includes(speed as typeof SPEEDS[number])) return;
-    this.store.set({ speed } as unknown as Partial<S>);
+    this.store.set({ speed });
   }
 
   dispose(): void {
     if (this.disposed) return;
-    this.store.set({ playing: false } as unknown as Partial<S>);
+    this.store.set({ playing: false });
     this.disposed = true;
   }
 

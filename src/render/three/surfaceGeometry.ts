@@ -1,7 +1,8 @@
 import type { Diagnostics } from "../../core/runtime/diagnostics";
 import type { BoxTransform } from "../../core/math";
+import { collectValidGridTriangles } from "../../core/sampling/surface";
 import type { Colormap, Curve3DData, Range, SurfaceData, Vector3DData } from "../../core/types";
-import { sampleColormap } from "../colormap";
+import { normalizeZToT, sampleColormap } from "../colormap";
 
 import type { BufferGeometry, ThreeNamespace } from "./threeSubset";
 
@@ -33,7 +34,6 @@ function fillGeometryArrays(
   const colors = new Float32Array(vertexCount * 3);
   const heights = new Float32Array(vertexCount);
   const color = new Float32Array(3);
-  const span = zRange.max - zRange.min;
 
   for (let vertex = 0; vertex < vertexCount; vertex += 1) {
     const offset = vertex * 3;
@@ -47,7 +47,7 @@ function fillGeometryArrays(
     if (flattenZ !== undefined) {
       positions[offset + 2] = flattenZ;
     }
-    const t = span > 0 ? Math.min(1, Math.max(0, (z - zRange.min) / span)) : 0.5;
+    const t = normalizeZToT(z, zRange);
     heights[vertex] = t;
     if (solidRgb !== undefined && solidRgb !== null) {
       colors[offset] = solidRgb[0];
@@ -92,22 +92,13 @@ function fillGeometryArrays(
     };
   }
 
-  const indices: number[] = [];
-  for (let j = 0; j < surface.nv - 1; j += 1) {
-    for (let i = 0; i < surface.nu - 1; i += 1) {
-      const a = j * surface.nu + i;
-      const b = a + 1;
-      const c = a + surface.nu;
-      const d = c + 1;
-      if (surface.valid[a] === 1 && surface.valid[b] === 1 && surface.valid[d] === 1) {
-        indices.push(a, b, d);
-      }
-      if (surface.valid[a] === 1 && surface.valid[d] === 1 && surface.valid[c] === 1) {
-        indices.push(a, d, c);
-      }
-    }
-  }
-  return { positions, colors, heights, normals: null, indices: new Uint32Array(indices) };
+  return {
+    positions,
+    colors,
+    heights,
+    normals: null,
+    indices: collectValidGridTriangles(surface.valid, surface.nu, surface.nv),
+  };
 }
 
 function writeGeometry(
@@ -323,9 +314,35 @@ function createLineBufferGeometry(
   return geometry;
 }
 
+function collectValidSurfaceEdgeSet(surface: SurfaceData): { edges: Set<number>; stride: number } {
+  const stride = Math.max(1, surface.valid.length + 1);
+  const edges = new Set<number>();
+  const addEdge = (a: number, b: number): void => {
+    const lo = a < b ? a : b;
+    const hi = a < b ? b : a;
+    edges.add(lo * stride + hi);
+  };
+  const indices = collectValidGridTriangles(surface.valid, surface.nu, surface.nv);
+  for (let t = 0; t + 2 < indices.length; t += 3) {
+    const i0 = indices[t];
+    const i1 = indices[t + 1];
+    const i2 = indices[t + 2];
+    addEdge(i0, i1);
+    addEdge(i1, i2);
+    addEdge(i2, i0);
+  }
+  return { edges, stride };
+}
+
+function hasValidSurfaceEdge(edgeSet: Set<number>, stride: number, a: number, b: number): boolean {
+  const lo = a < b ? a : b;
+  const hi = a < b ? b : a;
+  return edgeSet.has(lo * stride + hi);
+}
+
 /**
  * 生成无对角线斜杠的干净 (u, v) 参数等值网格线几何体，并根据曲面在盒内的归一化尺度自适应调整网格疏密，
- * 防止微元贴片在高采样率下糊成黑斑。
+ * 防止微元贴片在高采样率下糊成黑斑。仅绘制属于主表面有效三角形掩码的网格边。
  */
 export function buildSurfaceGridGeometry(
   THREE: ThreeNamespace,
@@ -363,6 +380,7 @@ export function buildSurfaceGridGeometry(
   }
 
   const { positions, maxSpan } = computeNormalizedPositions(surface, box);
+  const { edges: validEdges, stride: edgeStride } = collectValidSurfaceEdgeSet(surface);
   const baseDivisions = wireframe ? 22 : 12;
   const scale = Math.min(1, Math.max(0.22, maxSpan / 1.8));
   const targetDivisions = Math.max(2, Math.round(baseDivisions * scale));
@@ -376,7 +394,7 @@ export function buildSurfaceGridGeometry(
     for (let i = 0; i < surface.nu - 1; i += 1) {
       const a = rowOffset + i;
       const b = a + 1;
-      if (surface.valid[a] === 1 && surface.valid[b] === 1) {
+      if (hasValidSurfaceEdge(validEdges, edgeStride, a, b)) {
         pushSegment(coords, positions, a, b);
       }
     }
@@ -386,7 +404,7 @@ export function buildSurfaceGridGeometry(
     for (let j = 0; j < surface.nv - 1; j += 1) {
       const a = j * surface.nu + i;
       const b = a + surface.nu;
-      if (surface.valid[a] === 1 && surface.valid[b] === 1) {
+      if (hasValidSurfaceEdge(validEdges, edgeStride, a, b)) {
         pushSegment(coords, positions, a, b);
       }
     }
@@ -395,7 +413,7 @@ export function buildSurfaceGridGeometry(
   return createLineBufferGeometry(THREE, coords, diagnostics);
 }
 
-/** 生成曲面外边界轮廓线几何体，使切平面微元与底面投影微元边界清晰锐利。 */
+/** 生成曲面外边界轮廓线几何体，使切平面微元与底面投影微元边界清晰锐利。仅绘制属于主表面有效三角形掩码的边界段。 */
 export function buildSurfaceBorderGeometry(
   THREE: ThreeNamespace,
   surface: SurfaceData,
@@ -406,6 +424,7 @@ export function buildSurfaceBorderGeometry(
     return createLineBufferGeometry(THREE, [], diagnostics);
   }
   const { positions } = computeNormalizedPositions(surface, box);
+  const { edges: validEdges, stride: edgeStride } = collectValidSurfaceEdgeSet(surface);
   const coords: number[] = [];
 
   if (surface.nv >= 1) {
@@ -414,7 +433,7 @@ export function buildSurfaceBorderGeometry(
       for (let i = 0; i < surface.nu - 1; i += 1) {
         const a = rowOffset + i;
         const b = a + 1;
-        if (surface.valid[a] === 1 && surface.valid[b] === 1) {
+        if (hasValidSurfaceEdge(validEdges, edgeStride, a, b)) {
           pushSegment(coords, positions, a, b);
         }
       }
@@ -425,7 +444,7 @@ export function buildSurfaceBorderGeometry(
       for (let j = 0; j < surface.nv - 1; j += 1) {
         const a = j * surface.nu + i;
         const b = a + surface.nu;
-        if (surface.valid[a] === 1 && surface.valid[b] === 1) {
+        if (hasValidSurfaceEdge(validEdges, edgeStride, a, b)) {
           pushSegment(coords, positions, a, b);
         }
       }
@@ -435,7 +454,100 @@ export function buildSurfaceBorderGeometry(
   return createLineBufferGeometry(THREE, coords, diagnostics);
 }
 
-/** 生成 3D 空间曲线（支持连续实线与等弧长空间虚线）的 LineSegments 几何体。 */
+function buildThickSegmentsGeometry(
+  THREE: ThreeNamespace,
+  coords: readonly number[],
+  diagnostics?: Diagnostics,
+): BufferGeometry {
+  const segCount = Math.floor(coords.length / 6);
+  const pos = new Float32Array(segCount * 12);
+  const other = new Float32Array(segCount * 12);
+  const side = new Float32Array(segCount * 4);
+  const indices = new Uint32Array(segCount * 6);
+  let validSegs = 0;
+
+  for (let s = 0; s < segCount; s += 1) {
+    const o = s * 6;
+    const ax = coords[o] ?? 0;
+    const ay = coords[o + 1] ?? 0;
+    const az = coords[o + 2] ?? 0;
+    const bx = coords[o + 3] ?? 0;
+    const by = coords[o + 4] ?? 0;
+    const bz = coords[o + 5] ?? 0;
+    if (!(Math.hypot(bx - ax, by - ay, bz - az) > 1e-7)) continue;
+
+    const vBase = validSegs * 4;
+    const pBase = vBase * 3;
+    // 0: A (-1), 1: A (+1), 2: B (+1), 3: B (-1)
+    pos[pBase] = ax; pos[pBase + 1] = ay; pos[pBase + 2] = az;
+    pos[pBase + 3] = ax; pos[pBase + 4] = ay; pos[pBase + 5] = az;
+    pos[pBase + 6] = bx; pos[pBase + 7] = by; pos[pBase + 8] = bz;
+    pos[pBase + 9] = bx; pos[pBase + 10] = by; pos[pBase + 11] = bz;
+
+    other[pBase] = bx; other[pBase + 1] = by; other[pBase + 2] = bz;
+    other[pBase + 3] = bx; other[pBase + 4] = by; other[pBase + 5] = bz;
+    other[pBase + 6] = ax; other[pBase + 7] = ay; other[pBase + 8] = az;
+    other[pBase + 9] = ax; other[pBase + 10] = ay; other[pBase + 11] = az;
+
+    side[vBase] = -1;
+    side[vBase + 1] = 1;
+    side[vBase + 2] = -2;
+    side[vBase + 3] = 2;
+
+    const iBase = validSegs * 6;
+    indices[iBase] = vBase;
+    indices[iBase + 1] = vBase + 1;
+    indices[iBase + 2] = vBase + 3;
+    indices[iBase + 3] = vBase;
+    indices[iBase + 4] = vBase + 3;
+    indices[iBase + 5] = vBase + 2;
+    validSegs += 1;
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.BufferAttribute(pos.subarray(0, validSegs * 12), 3));
+  geometry.setAttribute("aOther", new THREE.BufferAttribute(other.subarray(0, validSegs * 12), 3));
+  geometry.setAttribute("aSide", new THREE.BufferAttribute(side.subarray(0, validSegs * 4), 1));
+  geometry.setIndex(new THREE.BufferAttribute(indices.subarray(0, validSegs * 6), 1));
+  geometry.computeBoundingSphere();
+  if (diagnostics !== undefined) {
+    geometry.userData.fastVizCounted = true;
+    diagnostics.inc("geometries");
+  }
+  return geometry;
+}
+
+function pushDashedSegment(
+  coords: number[],
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  arcOffset: number,
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const dz = bz - az;
+  const segLen = Math.hypot(dx, dy, dz);
+  if (!(segLen > 1e-7)) return arcOffset;
+  const dashLen = 0.045;
+  const period = 0.077;
+  let travelled = 0;
+  while (travelled < segLen - 1e-6) {
+    const cyclePos = (arcOffset + travelled) % period;
+    if (cyclePos < dashLen - 1e-6) {
+      const step = Math.max(1e-6, Math.min(segLen - travelled, dashLen - cyclePos));
+      const t0 = travelled / segLen;
+      const t1 = Math.min(1, (travelled + step) / segLen);
+      coords.push(ax + dx * t0, ay + dy * t0, az + dz * t0, ax + dx * t1, ay + dy * t1, az + dz * t1);
+      travelled += step;
+    } else {
+      const rem = period - cyclePos;
+      travelled += Math.max(1e-6, Math.min(segLen - travelled, rem > 1e-6 ? rem : period));
+    }
+  }
+  return arcOffset + segLen;
+}
+
+/** 生成 3D 空间曲线（支持连续实线与等弧长空间虚线）的屏幕空间宽线几何体。 */
 export function buildCurve3DGeometry(
   THREE: ThreeNamespace,
   curve: Curve3DData,
@@ -447,76 +559,31 @@ export function buildCurve3DGeometry(
   const normalized = new Float32Array(count * 3);
   for (let i = 0; i < count; i += 1) {
     if (curve.valid[i] !== 1) continue;
-    const offset = i * 3;
-    box.apply(
-      curve.positions[offset] ?? 0,
-      curve.positions[offset + 1] ?? 0,
-      curve.positions[offset + 2] ?? 0,
-      normalized,
-      offset,
-    );
+    const o = i * 3;
+    box.apply(curve.positions[o] ?? 0, curve.positions[o + 1] ?? 0, curve.positions[o + 2] ?? 0, normalized, o);
   }
 
   const coords: number[] = [];
-  if (!dashed) {
-    for (let i = 0; i < count - 1; i += 1) {
-      if (curve.valid[i] === 1 && curve.valid[i + 1] === 1) {
-        pushSegment(coords, normalized, i, i + 1);
-      }
-    }
-    return createLineBufferGeometry(THREE, coords, diagnostics);
-  }
-
-  const dashLen = 0.045;
-  const gapLen = 0.032;
-  const period = dashLen + gapLen;
   let arcLength = 0;
-
   for (let i = 0; i < count - 1; i += 1) {
     if (curve.valid[i] !== 1 || curve.valid[i + 1] !== 1) {
       arcLength = 0;
       continue;
     }
-    const oa = i * 3;
-    const ob = (i + 1) * 3;
-    const ax = normalized[oa] ?? 0;
-    const ay = normalized[oa + 1] ?? 0;
-    const az = normalized[oa + 2] ?? 0;
-    const bx = normalized[ob] ?? 0;
-    const by = normalized[ob + 1] ?? 0;
-    const bz = normalized[ob + 2] ?? 0;
-    const dx = bx - ax;
-    const dy = by - ay;
-    const dz = bz - az;
-    const segLen = Math.hypot(dx, dy, dz);
-    if (!(segLen > 1e-7)) continue;
-
-    let travelled = 0;
-    while (travelled < segLen - 1e-6) {
-      const cyclePos = (arcLength + travelled) % period;
-      if (cyclePos < dashLen - 1e-6) {
-        const step = Math.max(1e-6, Math.min(segLen - travelled, dashLen - cyclePos));
-        const t0 = travelled / segLen;
-        const t1 = Math.min(1, (travelled + step) / segLen);
-        coords.push(
-          ax + dx * t0,
-          ay + dy * t0,
-          az + dz * t0,
-          ax + dx * t1,
-          ay + dy * t1,
-          az + dz * t1,
-        );
-        travelled += step;
-      } else {
-        const remainingInCycle = period - cyclePos;
-        const step = Math.max(1e-6, Math.min(segLen - travelled, remainingInCycle > 1e-6 ? remainingInCycle : period));
-        travelled += step;
-      }
+    if (!dashed) {
+      pushSegment(coords, normalized, i, i + 1);
+    } else {
+      const oa = i * 3;
+      const ob = oa + 3;
+      arcLength = pushDashedSegment(
+        coords,
+        normalized[oa] ?? 0, normalized[oa + 1] ?? 0, normalized[oa + 2] ?? 0,
+        normalized[ob] ?? 0, normalized[ob + 1] ?? 0, normalized[ob + 2] ?? 0,
+        arcLength,
+      );
     }
-    arcLength += segLen;
   }
-
-  return createLineBufferGeometry(THREE, coords, diagnostics);
+  return buildThickSegmentsGeometry(THREE, coords, diagnostics);
 }
 
 export const VECTOR3D_CONE_HEIGHT = 0.085;
@@ -584,43 +651,29 @@ export function buildVector3DShaftGeometry(
   metrics: Vector3DMetrics,
   dashed: boolean,
   diagnostics?: Diagnostics,
+  coneHeight = VECTOR3D_CONE_HEIGHT,
 ): BufferGeometry {
   const coords: number[] = [];
-  if (metrics.valid && metrics.boxLength > VECTOR3D_CONE_HEIGHT) {
-    const shaftLen = metrics.boxLength - VECTOR3D_CONE_HEIGHT;
+  const trimLen = Math.min(metrics.boxLength * 0.55, coneHeight * 0.85);
+  if (metrics.valid && metrics.boxLength > trimLen + 1e-6) {
+    const shaftLen = metrics.boxLength - trimLen;
     const [sx, sy, sz] = metrics.startBox;
     const [dx, dy, dz] = metrics.direction;
+    const ex = sx + dx * shaftLen;
+    const ey = sy + dy * shaftLen;
+    const ez = sz + dz * shaftLen;
     if (!dashed) {
-      coords.push(
-        sx,
-        sy,
-        sz,
-        sx + dx * shaftLen,
-        sy + dy * shaftLen,
-        sz + dz * shaftLen,
-      );
+      coords.push(sx, sy, sz, ex, ey, ez);
     } else {
-      const dashLen = 0.045;
-      const gapLen = 0.032;
-      const period = dashLen + gapLen;
-      let travelled = 0;
-      while (travelled < shaftLen - 1e-6) {
-        const dashEnd = Math.min(shaftLen, travelled + dashLen);
-        if (dashEnd > travelled + 1e-6) {
-          coords.push(
-            sx + dx * travelled,
-            sy + dy * travelled,
-            sz + dz * travelled,
-            sx + dx * dashEnd,
-            sy + dy * dashEnd,
-            sz + dz * dashEnd,
-          );
-        }
-        travelled += period;
-      }
+      pushDashedSegment(coords, sx, sy, sz, ex, ey, ez, 0);
     }
   }
-  return createLineBufferGeometry(THREE, coords, diagnostics);
+  return buildThickSegmentsGeometry(THREE, coords, diagnostics);
+}
+
+export function vectorHeadScaleForWidth(width: number, boxLength: number): number {
+  const desired = 0.72 + Math.min(6, Math.max(0.5, width)) * 0.14;
+  return Math.min(desired, boxLength / VECTOR3D_CONE_HEIGHT);
 }
 
 export function buildVector3DGeometry(
@@ -629,9 +682,11 @@ export function buildVector3DGeometry(
   box: BoxTransform,
   dashed: boolean,
   diagnostics?: Diagnostics,
+  width = 2.1,
 ): Vector3DGeometryResult {
   const metrics = computeVector3DMetrics(vector, box);
-  const shaftGeometry = buildVector3DShaftGeometry(THREE, metrics, dashed, diagnostics);
+  const headScale = vectorHeadScaleForWidth(width, metrics.boxLength);
+  const shaftGeometry = buildVector3DShaftGeometry(THREE, metrics, dashed, diagnostics, VECTOR3D_CONE_HEIGHT * headScale);
   let headGeometry: BufferGeometry;
   try {
     headGeometry = new THREE.ConeGeometry(VECTOR3D_CONE_RADIUS, VECTOR3D_CONE_HEIGHT, 12);

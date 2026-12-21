@@ -1,6 +1,7 @@
 import { MarkdownRenderChild, type App } from "obsidian";
 import { FastVizError } from "../src/core/errors";
 import { hashString } from "../src/core/hash";
+import { getUiStrings } from "../src/core/i18n";
 import type { YamlParser } from "../src/core/config/plot3dConfig";
 import { normalizeSource } from "../src/core/config/normalizeSource";
 import { ResourceBag } from "../src/core/runtime/resourceBag";
@@ -12,7 +13,7 @@ import type { ThemeInfo } from "../src/core/types";
 import { buildSrcdoc } from "../src/sandbox/buildSrcdoc";
 import { parseSandboxConfig, type SandboxConfig } from "../src/sandbox/sandboxConfig";
 import { SDK_SOURCE } from "../src/sandbox/sdkSource";
-import { SandboxView, type SandboxModel } from "../src/sandbox/sandboxView";
+import { sanitizeRelativePath, SandboxView, type SandboxModel } from "../src/sandbox/sandboxView";
 import { readVaultTextFile, watchVaultFileModify } from "./vaultFiles";
 
 const MAX_HTML_BYTES = 2 * 1024 * 1024;
@@ -73,6 +74,7 @@ export class SandboxChild extends MarkdownRenderChild {
   }
 
   override onunload(): void {
+    if (this.disposed) return;
     this.disposed = true;
     this.revision += 1;
     this.resources.dispose();
@@ -108,6 +110,7 @@ export class SandboxChild extends MarkdownRenderChild {
       this.config = config;
       if (config.src !== null && !this.printMode) {
         this.watchHtmlFile(config.src);
+        this.renderLoadingShell(config);
       }
 
       const html = config.html ?? await this.readHtmlFile(config.src ?? "");
@@ -145,7 +148,7 @@ export class SandboxChild extends MarkdownRenderChild {
       this.view?.dispose();
       this.view = null;
       this.failed = true;
-      renderErrorCard(this.containerEl, toFastVizError(error), this.options.source);
+      this.renderShellError(error);
     }
   }
 
@@ -188,7 +191,7 @@ export class SandboxChild extends MarkdownRenderChild {
       this.view?.dispose();
       this.view = null;
       this.failed = true;
-      renderErrorCard(this.containerEl, toFastVizError(error), this.options.source);
+      this.renderShellError(error);
     }
   }
 
@@ -247,6 +250,58 @@ export class SandboxChild extends MarkdownRenderChild {
     });
   }
 
+  private renderLoadingShell(config: SandboxConfig): void {
+    if (this.disposed || this.view !== null) return;
+    const ui = getUiStrings().sandbox;
+    const safeSrc = sanitizeRelativePath(config.src);
+    this.containerEl.replaceChildren();
+    const shell = this.containerEl.createDiv({ cls: "fastviz fastviz-sandbox is-loading" });
+    const header = shell.createDiv({ cls: "fastviz-header fastviz-sandbox-shell-header" });
+    const meta = header.createDiv({ cls: "fastviz-header-meta" });
+    meta.createSpan({ cls: "fastviz-title", text: config.title });
+    if (safeSrc !== null) meta.createSpan({ cls: "fastviz-sandbox-meta", text: safeSrc });
+    shell.createDiv({
+      cls: "fastviz-sandbox-loading-panel",
+      text: safeSrc !== null ? `${ui.loading} (${safeSrc})` : ui.loading,
+      attr: { role: "status", "aria-live": "polite" },
+    });
+  }
+
+  private renderShellError(error: unknown): void {
+    const ui = getUiStrings().sandbox;
+    const err = toFastVizError(error);
+    const safeSrc = sanitizeRelativePath(this.config?.src);
+    const hintParts: string[] = [];
+    if (safeSrc !== null) hintParts.push(safeSrc);
+    if (err.detail?.hint !== undefined && err.detail.hint.length > 0) hintParts.push(err.detail.hint);
+    hintParts.push(ui.recoveryHint);
+    const enriched = new FastVizError(err.code, err.message, {
+      line: err.detail?.line,
+      column: err.detail?.column,
+      field: err.detail?.field,
+      hint: hintParts.join(" · "),
+    });
+    renderErrorCard(this.containerEl, enriched, this.options.source);
+    if (!this.printMode) {
+      const card = this.containerEl.querySelector<HTMLElement>(".fastviz-error");
+      if (card !== null) {
+        const actions = card.createDiv({ cls: "fastviz-sandbox-error-actions" });
+        const retryBtn = actions.createEl("button", {
+          cls: "fastviz-tool-button fastviz-sandbox-retry-btn",
+          text: ui.retry,
+          attr: { type: "button" },
+        });
+        this.resources.listen(retryBtn, "click", () => {
+          if (this.config?.src !== null && this.config !== null) {
+            void this.reloadFromDisk();
+          } else {
+            this.loadPromise = this.loadSandbox();
+          }
+        });
+      }
+    }
+  }
+
   private mountView(config: SandboxConfig, model: SandboxModel): void {
     this.view?.dispose();
     this.view = new SandboxView({
@@ -254,6 +309,8 @@ export class SandboxChild extends MarkdownRenderChild {
       model,
       title: config.title,
       autoHeight: config.autoHeight,
+      sourceLabel: config.src,
+      network: config.network,
       params: config.params,
       paramPresets: config.paramPresets,
       style: config.style,

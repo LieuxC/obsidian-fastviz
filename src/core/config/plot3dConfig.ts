@@ -1,5 +1,5 @@
 import { FastVizError } from "../errors";
-import { compileExpression, evaluateConstant, type CompiledExpression } from "../expr";
+import { evaluateConstant } from "../expr";
 import { LIMITS } from "../sampling/limits";
 import {
   COLORMAPS,
@@ -37,6 +37,9 @@ import {
   parseReadout,
 } from "./paramHelpers";
 
+import { compilePlot3DSpec, type CompiledPlot3D } from "./compilePlot3D";
+
+export type { CompiledPlot3D } from "./compilePlot3D";
 export type { YamlParser } from "./detect";
 
 type RawRange = [string | number, string | number];
@@ -57,40 +60,6 @@ type ImplicitInput = {
   iso?: number;
   appearance: SurfaceAppearance;
 };
-
-export interface CompiledPlot3D {
-  spec: Plot3DSpec;
-  surfaces: Array<
-    | { type: "explicit"; z: CompiledExpression; resolution?: number }
-    | { type: "parametric"; x: CompiledExpression; y: CompiledExpression; z: CompiledExpression; u: Range; v: Range; resolution?: number }
-    | { type: "implicit"; expr: CompiledExpression; iso: number; resolution?: number }
-  >;
-  curves: Array<{
-    x: CompiledExpression;
-    y: CompiledExpression;
-    z: CompiledExpression;
-    t: Range;
-  }>;
-  points: Array<{
-    x: CompiledExpression;
-    y: CompiledExpression;
-    z: CompiledExpression;
-  }>;
-  vectors: Array<{
-    x: CompiledExpression;
-    y: CompiledExpression;
-    z: CompiledExpression;
-    dx: CompiledExpression;
-    dy: CompiledExpression;
-    dz: CompiledExpression;
-  }>;
-  readout: Array<{
-    label: string;
-    expr: CompiledExpression;
-    precision?: number;
-  }>;
-  paramNames: string[];
-}
 
 const DEFAULT_RANGE: Range = { min: -5, max: 5 };
 const DEFAULT_VIEW: View3D = { yaw: -45, pitch: 30, distance: 2.6 };
@@ -136,21 +105,42 @@ function parseRange(value: unknown, label: string): { range: Range; raw: RawRang
   return { range: { min, max }, raw: [rawMin, rawMax] };
 }
 
+function parseViewTarget(value: unknown): [number, number, number] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length !== 3) {
+    invalid("view.target 必须是包含恰好 3 个有限数字的数组 [x, y, z]。");
+  }
+  const tx = numberValue(value[0], "view.target[0]");
+  const ty = numberValue(value[1], "view.target[1]");
+  const tz = numberValue(value[2], "view.target[2]");
+  if (Math.hypot(tx, ty, tz) <= 1e-9) return undefined;
+  return [tx, ty, tz];
+}
+
+function assertAllowedKeys(obj: Record<string, unknown>, allowed: readonly string[], label: string): void {
+  const unknown = Object.keys(obj).find((key) => !allowed.includes(key));
+  if (unknown !== undefined) {
+    throw new FastVizError("CONFIG_UNKNOWN_KEY", `${label}包含未知键“${unknown}”。`);
+  }
+}
+
 function parseView(value: unknown): View3D {
   if (value === undefined) return { ...DEFAULT_VIEW };
   if (!isRecord(value)) invalid("view 必须是视角对象。");
-  const allowed = new Set(["yaw", "pitch", "distance"]);
-  const unknown = Object.keys(value).find((key) => !allowed.has(key));
-  if (unknown !== undefined) {
-    throw new FastVizError("CONFIG_UNKNOWN_KEY", `view 包含未知键“${unknown}”。`);
-  }
+  assertAllowedKeys(value, ["yaw", "pitch", "distance", "target"], "view ");
   const yaw = value.yaw === undefined ? DEFAULT_VIEW.yaw : numberValue(value.yaw, "view.yaw");
   const pitch = value.pitch === undefined ? DEFAULT_VIEW.pitch : numberValue(value.pitch, "view.pitch");
   const distance = value.distance === undefined ? DEFAULT_VIEW.distance : numberValue(value.distance, "view.distance");
   if (pitch < -89 || pitch > 89 || distance < 1.2 || distance > 10) {
     throw new FastVizError("CONFIG_LIMIT", "view.pitch 必须在 [-89, 89]，view.distance 必须在 [1.2, 10]。");
   }
-  return { yaw, pitch, distance };
+  const target = parseViewTarget(value.target);
+  return {
+    yaw,
+    pitch,
+    distance,
+    ...(target !== undefined ? { target } : {}),
+  };
 }
 
 function parseOpacity(value: unknown, label: string): number {
@@ -189,11 +179,7 @@ function parseExplicitInputs(value: unknown): ExplicitInput[] {
       return { z: String(item).trim(), appearance: {} };
     }
     if (!isRecord(item)) invalid(`z[${index}] 必须是表达式字符串或曲面配置对象。`);
-    const allowed = new Set(["expr", "z", "color", "opacity", "wireframe", "resolution", "label"]);
-    const unknown = Object.keys(item).find((key) => !allowed.has(key));
-    if (unknown !== undefined) {
-      throw new FastVizError("CONFIG_UNKNOWN_KEY", `显式曲面包含未知键“${unknown}”。`);
-    }
+    assertAllowedKeys(item, ["expr", "z", "color", "opacity", "wireframe", "resolution", "label"], "显式曲面");
     const rawExpr = item.expr ?? item.z;
     if (rawExpr === undefined) invalid(`z[${index}] 曲面对象必须包含 expr 或 z。`);
     return {
@@ -208,11 +194,7 @@ function parseParametricInputs(value: unknown): ParametricInput[] {
   const inputs = Array.isArray(value) ? value : [value];
   return inputs.map((item, index) => {
     if (!isRecord(item)) invalid(`第 ${index + 1} 个参数曲面必须是对象。`);
-    const allowed = new Set(["x", "y", "z", "u", "v", "color", "opacity", "wireframe", "resolution", "label"]);
-    const unknown = Object.keys(item).find((key) => !allowed.has(key));
-    if (unknown !== undefined) {
-      throw new FastVizError("CONFIG_UNKNOWN_KEY", `参数曲面包含未知键“${unknown}”。`);
-    }
+    assertAllowedKeys(item, ["x", "y", "z", "u", "v", "color", "opacity", "wireframe", "resolution", "label"], "参数曲面");
     if (item.u === undefined || item.v === undefined) invalid("参数曲面必须包含 u 和 v 范围。");
     return {
       x: exprString(item.x, `parametric[${index}].x`),
@@ -233,11 +215,7 @@ function parseCurves3D(value: unknown, rawRanges: Record<string, RawRange>): Cur
   }
   return inputs.map((item, index) => {
     if (!isRecord(item)) invalid(`第 ${index + 1} 条 3D 曲线必须是对象。`);
-    const allowed = new Set(["x", "y", "z", "t", "color", "dashed", "width", "label"]);
-    const unknown = Object.keys(item).find((key) => !allowed.has(key));
-    if (unknown !== undefined) {
-      throw new FastVizError("CONFIG_UNKNOWN_KEY", `curves[${index}] 包含未知键“${unknown}”。`);
-    }
+    assertAllowedKeys(item, ["x", "y", "z", "t", "color", "dashed", "width", "label"], `curves[${index}] `);
     if (item.t === undefined) invalid(`curves[${index}] 必须包含参数范围 t。`);
     const tParsed = parseRange(item.t, `curves[${index}].t`);
     rawRanges[`curve3d.${index}.t`] = tParsed.raw;
@@ -275,11 +253,7 @@ function parsePoints3D(value: unknown): Point3DSpec[] | undefined {
   }
   return inputs.map((item, index) => {
     if (!isRecord(item)) invalid(`第 ${index + 1} 个 3D 点必须是对象。`);
-    const allowed = new Set(["x", "y", "z", "color", "size", "label"]);
-    const unknown = Object.keys(item).find((key) => !allowed.has(key));
-    if (unknown !== undefined) {
-      throw new FastVizError("CONFIG_UNKNOWN_KEY", `points[${index}] 包含未知键“${unknown}”。`);
-    }
+    assertAllowedKeys(item, ["x", "y", "z", "color", "size", "label"], `points[${index}] `);
     const spec: Point3DSpec = {
       x: exprString(item.x, `points[${index}].x`),
       y: exprString(item.y, `points[${index}].y`),
@@ -308,11 +282,7 @@ function parseVectors3D(value: unknown): Vector3DSpec[] | undefined {
   }
   return inputs.map((item, index) => {
     if (!isRecord(item)) invalid(`第 ${index + 1} 个 3D 向量必须是对象。`);
-    const allowed = new Set(["x", "y", "z", "dx", "dy", "dz", "color", "width", "dashed", "label"]);
-    const unknown = Object.keys(item).find((key) => !allowed.has(key));
-    if (unknown !== undefined) {
-      throw new FastVizError("CONFIG_UNKNOWN_KEY", `vectors[${index}] 包含未知键“${unknown}”。`);
-    }
+    assertAllowedKeys(item, ["x", "y", "z", "dx", "dy", "dz", "color", "width", "dashed", "label"], `vectors[${index}] `);
     const spec: Vector3DSpec = {
       x: item.x === undefined ? "0" : exprString(item.x, `vectors[${index}].x`),
       y: item.y === undefined ? "0" : exprString(item.y, `vectors[${index}].y`),
@@ -350,11 +320,7 @@ function parseImplicitInputs(value: unknown): ImplicitInput[] {
       return { expr: item.trim(), appearance: {} };
     }
     if (!isRecord(item)) invalid(`${prefix} 必须是表达式字符串或隐式曲面对象。`);
-    const allowed = new Set(["expr", "iso", "color", "opacity", "wireframe", "resolution", "label"]);
-    const unknown = Object.keys(item).find((key) => !allowed.has(key));
-    if (unknown !== undefined) {
-      throw new FastVizError("CONFIG_UNKNOWN_KEY", `${prefix} 包含未知键“${unknown}”。`);
-    }
+    assertAllowedKeys(item, ["expr", "iso", "color", "opacity", "wireframe", "resolution", "label"], `${prefix} `);
     if (typeof item.expr !== "string" || item.expr.trim() === "") {
       invalid(`${prefix} 必须包含非空字符串 expr。`);
     }
@@ -613,144 +579,15 @@ export function parsePlot3D(source: string, parseYaml: YamlParser): CompiledPlot
     Object.defineProperty(spec, "rawRanges", { value: rawRanges, enumerable: false, configurable: false });
   }
   Object.defineProperty(spec, "colormapExplicit", { value: colormapExplicit, enumerable: false, configurable: false });
+  Object.defineProperty(spec, "contoursExplicit", { value: contoursValue !== undefined, enumerable: false, configurable: false });
+  Object.defineProperty(spec, "wireframeExplicit", { value: wireframeValue !== undefined, enumerable: false, configurable: false });
+  Object.defineProperty(spec, "floorProjectionExplicit", { value: floorProjectionValue !== undefined, enumerable: false, configurable: false });
 
-  const paramNames = params.map((param) => param.name);
-  const explicitCount = surfaces.filter((s) => s.type === "explicit").length;
-  let parametricSeen = 0;
-  let implicitSeen = 0;
-  const compiledSurfaces: CompiledPlot3D["surfaces"] = surfaces.map((surface, index) => {
-    const withContext = (
-      expression: string,
-      variables: string[],
-      fieldPath: string,
-      l1Index?: number,
-      rawExpression?: string,
-    ): CompiledExpression => {
-      try {
-        return compileExpression(expression, variables);
-      } catch (error) {
-        if (error instanceof FastVizError) {
-          const mapped = mapExpressionErrorDetail3D(error.detail, form, fieldPath, rawExpression ?? expression, l1Index);
-          throw new FastVizError(error.code, `第 ${index + 1} 个曲面：${error.message}`, mapped);
-        }
-        throw error;
-      }
-    };
-    if (surface.type === "explicit") {
-      const fieldPath = explicitCount === 1 ? "z" : `z[${index}]`;
-      return {
-        type: "explicit",
-        z: withContext(surface.z, ["x", "y", ...paramNames], fieldPath, form.form === "L1" ? index : undefined),
-        ...(surface.resolution !== undefined ? { resolution: surface.resolution } : {}),
-      };
-    }
-    if (surface.type === "implicit") {
-      const impIdx = implicitSeen++;
-      const parsed = parseImplicitEquation(surface.expr, surface.iso, `implicit[${impIdx}]`);
-      return {
-        type: "implicit",
-        expr: withContext(parsed.compileExpr, ["x", "y", "z", ...paramNames], `implicit[${impIdx}]`, undefined, surface.expr),
-        iso: parsed.iso ?? 0,
-        ...(surface.resolution !== undefined ? { resolution: surface.resolution } : {}),
-      };
-    }
-    const pIdx = parametricSeen++;
-    const variables = ["u", "v", ...paramNames];
-    return {
-      type: "parametric",
-      x: withContext(surface.x, variables, `parametric[${pIdx}].x`),
-      y: withContext(surface.y, variables, `parametric[${pIdx}].y`),
-      z: withContext(surface.z, variables, `parametric[${pIdx}].z`),
-      u: surface.u,
-      v: surface.v,
-      ...(surface.resolution !== undefined ? { resolution: surface.resolution } : {}),
-    };
+  return compilePlot3DSpec(spec, {
+    includeReadout: true,
+    isL1: form.form === "L1",
+    mapErrorDetail: (detail, fieldPath, rawExpression, l1Index) => (
+      mapExpressionErrorDetail3D(detail, form, fieldPath, rawExpression, l1Index)
+    ),
   });
-
-  const compiledCurves: CompiledPlot3D["curves"] = (curvesSpec ?? []).map((curve, index) => {
-    const withContext = (expression: string, fieldPath: string): CompiledExpression => {
-      try {
-        return compileExpression(expression, ["t", ...paramNames]);
-      } catch (error) {
-        if (error instanceof FastVizError) {
-          const mapped = mapExpressionErrorDetail3D(error.detail, form, fieldPath, expression);
-          throw new FastVizError(error.code, `第 ${index + 1} 条 3D 曲线：${error.message}`, mapped);
-        }
-        throw error;
-      }
-    };
-    return {
-      x: withContext(curve.x, `curves[${index}].x`),
-      y: withContext(curve.y, `curves[${index}].y`),
-      z: withContext(curve.z, `curves[${index}].z`),
-      t: curve.t,
-    };
-  });
-
-  const compiledPoints: CompiledPlot3D["points"] = (pointsSpec ?? []).map((point, index) => {
-    const withContext = (expression: string, fieldPath: string): CompiledExpression => {
-      try {
-        return compileExpression(expression, [...paramNames]);
-      } catch (error) {
-        if (error instanceof FastVizError) {
-          const mapped = mapExpressionErrorDetail3D(error.detail, form, fieldPath, expression);
-          throw new FastVizError(error.code, `第 ${index + 1} 个 3D 点：${error.message}`, mapped);
-        }
-        throw error;
-      }
-    };
-    return {
-      x: withContext(point.x, `points[${index}].x`),
-      y: withContext(point.y, `points[${index}].y`),
-      z: withContext(point.z, `points[${index}].z`),
-    };
-  });
-
-  const compiledVectors: CompiledPlot3D["vectors"] = (vectorsSpec ?? []).map((vec, index) => {
-    const withContext = (expression: string, fieldPath: string): CompiledExpression => {
-      try {
-        return compileExpression(expression, [...paramNames]);
-      } catch (error) {
-        if (error instanceof FastVizError) {
-          const mapped = mapExpressionErrorDetail3D(error.detail, form, fieldPath, expression);
-          throw new FastVizError(error.code, `第 ${index + 1} 个 3D 向量：${error.message}`, mapped);
-        }
-        throw error;
-      }
-    };
-    return {
-      x: withContext(vec.x, `vectors[${index}].x`),
-      y: withContext(vec.y, `vectors[${index}].y`),
-      z: withContext(vec.z, `vectors[${index}].z`),
-      dx: withContext(vec.dx, `vectors[${index}].dx`),
-      dy: withContext(vec.dy, `vectors[${index}].dy`),
-      dz: withContext(vec.dz, `vectors[${index}].dz`),
-    };
-  });
-
-  const compiledReadout: CompiledPlot3D["readout"] = (readoutSpec ?? []).map((item, index) => {
-    try {
-      return {
-        label: item.label,
-        expr: compileExpression(item.expr, [...paramNames]),
-        ...(item.precision !== undefined ? { precision: item.precision } : {}),
-      };
-    } catch (error) {
-      if (error instanceof FastVizError) {
-        const mapped = mapExpressionErrorDetail3D(error.detail, form, `readout[${index}].expr`, item.expr);
-        throw new FastVizError(error.code, `第 ${index + 1} 个读数项：${error.message}`, mapped);
-      }
-      throw error;
-    }
-  });
-
-  return {
-    spec,
-    surfaces: compiledSurfaces,
-    curves: compiledCurves,
-    points: compiledPoints,
-    vectors: compiledVectors,
-    readout: compiledReadout,
-    paramNames,
-  };
 }

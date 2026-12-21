@@ -2,7 +2,14 @@ import { FastVizError } from "../../core/errors";
 import { COLORMAPS, PLOT_STYLES, type Colormap, type PlotStyle } from "../../core/types";
 import type { TemplateLoadContext } from "../index";
 import { composeMat2, type Mat2 } from "./eigen2d";
-import { addMatrices, isNumericGrid, multiplyMatrices, type MatrixCellValue } from "./matrixMath";
+import {
+  addMatrices,
+  findMatrixEquationMismatch,
+  isNumericGrid,
+  multiplyMatrices,
+  type HeatmapNormalization,
+  type MatrixCellValue,
+} from "./matrixMath";
 
 export type MatrixMode = "matrix" | "transform";
 export type MatrixBrackets = "square" | "round" | "det" | "norm" | "none";
@@ -23,11 +30,14 @@ export interface MatrixBlockSpec {
   colormap?: Colormap;
 }
 
+export type MatrixEquationResultSource = "computed" | "manual-verified" | "manual-symbolic";
+
 export interface MatrixEquationSpec {
   op: MatrixEquationOp;
   leftIndex: number;
   rightIndex: number;
   resultIndex: number;
+  resultSource?: MatrixEquationResultSource;
 }
 
 export interface MatrixViewSpec {
@@ -37,6 +47,7 @@ export interface MatrixViewSpec {
   style?: PlotStyle;
   height?: number;
   colormap?: Colormap;
+  heatmapScale: HeatmapNormalization;
   precision: number;
   showValues: boolean;
   matrices: MatrixBlockSpec[];
@@ -99,6 +110,24 @@ function parseColormap(raw: unknown): Colormap | undefined {
   return (COLORMAPS as readonly string[]).includes(s) ? (s as Colormap) : undefined;
 }
 
+function parseHeatmapScale(raw: unknown): HeatmapNormalization {
+  if (raw === undefined || raw === null) return "local";
+  if (typeof raw !== "string") {
+    throw new FastVizError(
+      "CONFIG_INVALID",
+      "heatmapScale 必须是字符串，仅支持 local、shared 或 symmetric。",
+      { field: "heatmapScale" },
+    );
+  }
+  const s = raw.trim().toLowerCase();
+  if (s === "local" || s === "shared" || s === "symmetric") return s;
+  throw new FastVizError(
+    "CONFIG_INVALID",
+    `不支持的 heatmapScale 值「${raw.trim() || "(空)"}」：仅支持 local、shared 或 symmetric。`,
+    { field: "heatmapScale" },
+  );
+}
+
 function parseBrackets(raw: unknown, fallback: MatrixBrackets): MatrixBrackets {
   if (typeof raw !== "string") return fallback;
   const s = raw.trim().toLowerCase();
@@ -133,7 +162,7 @@ function isUnknownArray(value: unknown): value is unknown[] {
 
 function parseCellToken(raw: unknown): MatrixCellValue {
   if (typeof raw === "number" && Number.isFinite(raw)) return raw;
-  if (raw === null || raw === undefined) return 0;
+  if (raw === null || raw === undefined) return "";
   let rawText: string;
   if (typeof raw === "string") {
     rawText = raw;
@@ -147,7 +176,7 @@ function parseCellToken(raw: unknown): MatrixCellValue {
     }
   }
   const str = rawText.trim();
-  if (str.length === 0) return 0;
+  if (str.length === 0) return "";
   if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(str)) {
     const n = Number(str);
     if (Number.isFinite(n)) return n;
@@ -471,18 +500,58 @@ function buildMatrixBlock(
   };
 }
 
-function normalizeOp(raw: unknown): MatrixEquationOp {
-  if (typeof raw !== "string") return "*";
-  const s = raw.trim();
+function normalizeOp(raw: unknown, field = "op"): MatrixEquationOp {
+  if (raw === undefined || raw === null) return "*";
+  if (typeof raw !== "string") {
+    throw new FastVizError(
+      "CONFIG_INVALID",
+      `矩阵运算符字段 ${field} 必须是字符串（支持 *、+、-）。`,
+      { field },
+    );
+  }
+  const s = raw.trim().toLowerCase();
   if (s === "+" || s === "add" || s === "plus") return "+";
   if (s === "-" || s === "−" || s === "sub" || s === "minus") return "-";
-  return "*";
+  if (s === "*" || s === "×" || s === "·" || s === "mul" || s === "multiply" || s === "times" || s === "matmul") {
+    return "*";
+  }
+  throw new FastVizError(
+    "CONFIG_INVALID",
+    `不支持的矩阵运算符「${raw.trim() || "(空)"}」：仅支持乘法 (* / × / mul)、加法 (+ / add) 与减法 (- / sub)。`,
+    { field },
+  );
+}
+
+function validateEquationShapes(
+  op: MatrixEquationOp,
+  left: MatrixBlockSpec,
+  right: MatrixBlockSpec,
+): { expectedRows: number; expectedCols: number } {
+  if (op === "*") {
+    if (left.cols !== right.rows) {
+      throw new FastVizError(
+        "CONFIG_INVALID",
+        `矩阵乘法维度不匹配：A 为 ${left.rows}×${left.cols}，B 为 ${right.rows}×${right.cols}（需要 A 的列数等于 B 的行数）。`,
+        { field: "equation" },
+      );
+    }
+    return { expectedRows: left.rows, expectedCols: right.cols };
+  }
+  if (left.rows !== right.rows || left.cols !== right.cols) {
+    throw new FastVizError(
+      "CONFIG_INVALID",
+      `矩阵${op === "+" ? "加法" : "减法"}维度不匹配：A 为 ${left.rows}×${left.cols}，B 为 ${right.rows}×${right.cols}（需要形状相同）。`,
+      { field: "equation" },
+    );
+  }
+  return { expectedRows: left.rows, expectedCols: left.cols };
 }
 
 function parseMatrixViewSpec(ctx: TemplateLoadContext): MatrixViewSpec {
   const yaml = ctx.parsedYaml;
   const globalHeatmap = yaml !== null && yaml.heatmap === true;
   const globalColormap = yaml !== null ? parseColormap(yaml.colormap) : undefined;
+  const heatmapScale = yaml !== null ? parseHeatmapScale(yaml.heatmapScale) : "local";
   const globalBrackets = yaml !== null ? yaml.brackets : undefined;
   const precision =
     yaml !== null && typeof yaml.precision === "number" && Number.isInteger(yaml.precision)
@@ -547,7 +616,7 @@ function parseMatrixViewSpec(ctx: TemplateLoadContext): MatrixViewSpec {
         throw new FastVizError("CONFIG_INVALID", "equation 数组至少需要 3 项，例如 [A, '*', B]。");
       }
       rawA = eq[0];
-      op = normalizeOp(eq[1]);
+      op = normalizeOp(eq[1], "equation[1]");
       rawB = eq[2];
       if (eq.length >= 5 && eq[3] === "=") {
         rawC = eq[4];
@@ -562,7 +631,9 @@ function parseMatrixViewSpec(ctx: TemplateLoadContext): MatrixViewSpec {
       rawA = eq.A ?? eq.a ?? eq.left;
       rawB = eq.B ?? eq.b ?? eq.right;
       rawC = eq.C ?? eq.c ?? eq.result;
-      op = normalizeOp(eq.op ?? eq.operator);
+      const rawOp = eq.op !== undefined ? eq.op : eq.operator;
+      const opField = eq.op !== undefined ? "equation.op" : "equation.operator";
+      op = normalizeOp(rawOp, opField);
       labelA = parseOptionalString(eq.labelA) ?? "A";
       labelB = parseOptionalString(eq.labelB) ?? "B";
       labelC = parseOptionalString(eq.labelC) ?? (op === "*" ? "A·B" : (op === "+" ? "A+B" : "A−B"));
@@ -570,7 +641,9 @@ function parseMatrixViewSpec(ctx: TemplateLoadContext): MatrixViewSpec {
       rawA = yaml.A;
       rawB = yaml.B;
       rawC = yaml.C;
-      op = normalizeOp(yaml.op);
+      const rawOp = yaml.op !== undefined ? yaml.op : yaml.operator;
+      const opField = yaml.op !== undefined ? "op" : "operator";
+      op = normalizeOp(rawOp, opField);
       labelA = parseOptionalString(yaml.labelA) ?? "A";
       labelB = parseOptionalString(yaml.labelB) ?? "B";
       labelC = parseOptionalString(yaml.labelC) ?? (op === "*" ? "C = A·B" : `C = A ${op} B`);
@@ -578,13 +651,43 @@ function parseMatrixViewSpec(ctx: TemplateLoadContext): MatrixViewSpec {
 
     const leftBlock = resolveOperand(rawA, "A", labelA);
     const rightBlock = resolveOperand(rawB, "B", labelB);
+    const { expectedRows, expectedCols } = validateEquationShapes(op, leftBlock, rightBlock);
 
     let resultBlock: MatrixBlockSpec;
+    let resultSource: MatrixEquationResultSource;
     if (rawC !== undefined && rawC !== null) {
       resultBlock = resolveOperand(rawC, "C", labelC);
+      if (resultBlock.rows !== expectedRows || resultBlock.cols !== expectedCols) {
+        throw new FastVizError(
+          "CONFIG_INVALID",
+          `手填结果矩阵 C 形状不匹配：期望 ${expectedRows}×${expectedCols}，实际为 ${resultBlock.rows}×${resultBlock.cols}。`,
+          { field: "C" },
+        );
+      }
+      if (
+        isNumericGrid(leftBlock.data)
+        && isNumericGrid(rightBlock.data)
+        && isNumericGrid(resultBlock.data)
+      ) {
+        const mismatch = findMatrixEquationMismatch(op, leftBlock.data, rightBlock.data, resultBlock.data);
+        if (mismatch !== null) {
+          throw new FastVizError(
+            "CONFIG_INVALID",
+            `手填结果矩阵 C 第 ${mismatch.row + 1} 行第 ${mismatch.col + 1} 列（C[${mismatch.row + 1}, ${mismatch.col + 1}]）数值冲突：按运算结果应为 ${mismatch.expected}，手填为 ${mismatch.actual}。`,
+            { field: "C" },
+          );
+        }
+        resultSource = "manual-verified";
+      } else {
+        resultSource = "manual-symbolic";
+      }
     } else {
       if (!isNumericGrid(leftBlock.data) || !isNumericGrid(rightBlock.data)) {
-        throw new FastVizError("CONFIG_INVALID", "省略结果矩阵 C 时，A 和 B 必须为纯数值矩阵以自动求值。");
+        throw new FastVizError(
+          "CONFIG_INVALID",
+          "省略结果矩阵 C 时，A 和 B 必须为纯数值矩阵以自动求值；若为符号教学示意，请显式提供结果矩阵 C。",
+          { field: "C" },
+        );
       }
       const computed = op === "*"
         ? multiplyMatrices(leftBlock.data, rightBlock.data)
@@ -597,6 +700,7 @@ function parseMatrixViewSpec(ctx: TemplateLoadContext): MatrixViewSpec {
         heatmap: globalHeatmap,
         colormap: globalColormap,
       });
+      resultSource = "computed";
     }
 
     return {
@@ -606,10 +710,17 @@ function parseMatrixViewSpec(ctx: TemplateLoadContext): MatrixViewSpec {
       style: parseStyle(yaml.style),
       height: parseOptionalHeight(yaml.height),
       colormap: globalColormap,
+      heatmapScale,
       precision,
       showValues,
       matrices: [leftBlock, rightBlock, resultBlock],
-      equation: { op, leftIndex: 0, rightIndex: 1, resultIndex: 2 },
+      equation: {
+        op,
+        leftIndex: 0,
+        rightIndex: 1,
+        resultIndex: 2,
+        ...(resultSource !== "computed" ? { resultSource } : {}),
+      },
     };
   }
 
@@ -641,6 +752,7 @@ function parseMatrixViewSpec(ctx: TemplateLoadContext): MatrixViewSpec {
       style: parseStyle(yaml.style),
       height: parseOptionalHeight(yaml.height),
       colormap: globalColormap,
+      heatmapScale,
       precision,
       showValues,
       matrices: blocks,
@@ -671,6 +783,7 @@ function parseMatrixViewSpec(ctx: TemplateLoadContext): MatrixViewSpec {
     style: yaml !== null ? parseStyle(yaml.style) : undefined,
     height: yaml !== null ? parseOptionalHeight(yaml.height) : undefined,
     colormap: globalColormap,
+    heatmapScale,
     precision,
     showValues,
     matrices: [single],

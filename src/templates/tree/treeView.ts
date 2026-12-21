@@ -22,6 +22,8 @@ interface TreeSnapshot {
   collapsedIds: string[];
   traversalOrder: TraversalOrder;
   stepIndex: number;
+  selectedNodeId?: string | null;
+  selectedHeapIndex?: number | null;
 }
 
 const KIND_SUBTITLES: Readonly<Record<TreeSpec["kind"], { zh: string; en: string }>> = {
@@ -121,8 +123,8 @@ export class TreeTemplateInstance implements TemplateInstance {
         }
         : undefined,
       onExportPng: this.io.onExportPng !== undefined
-        ? () => {
-          void this.io.onExportPng?.(frame.staticLayer, this.spec.kind);
+        ? (opts) => {
+          void this.io.onExportPng?.(frame.staticLayer, this.spec.kind, opts);
         }
         : undefined,
     });
@@ -198,6 +200,8 @@ export class TreeTemplateInstance implements TemplateInstance {
       collapsedIds: [...this.collapsedIds],
       traversalOrder: this.traversalOrder,
       stepIndex: this.stepPlayer?.getIndex() ?? this.currentStepIndex,
+      selectedNodeId: this.selectedNodeId,
+      selectedHeapIndex: this.selectedHeapIndex,
     };
   }
 
@@ -219,6 +223,14 @@ export class TreeTemplateInstance implements TemplateInstance {
     }
     if (typeof snap.stepIndex === "number" && Number.isFinite(snap.stepIndex)) {
       this.currentStepIndex = Math.max(0, Math.trunc(snap.stepIndex));
+    }
+    if (snap.selectedNodeId !== undefined) {
+      this.selectedNodeId = typeof snap.selectedNodeId === "string" ? snap.selectedNodeId : null;
+    }
+    if (snap.selectedHeapIndex !== undefined) {
+      this.selectedHeapIndex = typeof snap.selectedHeapIndex === "number" && Number.isFinite(snap.selectedHeapIndex)
+        ? snap.selectedHeapIndex
+        : null;
     }
     if (this.spec.steps.length === 0 && typeof snap.traversalOrder === "string") {
       this.setTraversalOrder(snap.traversalOrder, this.currentStepIndex);
@@ -358,18 +370,29 @@ export class TreeTemplateInstance implements TemplateInstance {
       });
 
       bag.listen(group, "click", () => {
-        if (node.degree > 0 || node.isCollapsed) {
+        if (this.spec.kind === "heap") {
+          // Heap nodes always sync selection by stable nodeId + 0-based arrayIndex
+          if (this.selectedNodeId === node.id) {
+            this.selectedNodeId = null;
+            this.selectedHeapIndex = null;
+          } else {
+            this.selectedNodeId = node.id;
+            this.selectedHeapIndex = node.data.arrayIndex ?? null;
+          }
+          this.applyVisualState();
+          this.updateActiveReadouts();
+        } else if (node.degree > 0 || node.isCollapsed) {
           if (this.collapsedIds.has(node.id)) {
             this.collapsedIds.delete(node.id);
           } else {
             this.collapsedIds.add(node.id);
           }
-          this.selectedNodeId = null;
-          this.selectedHeapIndex = null;
+          // Preserve focus on the toggled node instead of losing/resetting focus to root
+          this.selectedNodeId = node.id;
+          this.selectedHeapIndex = node.data.arrayIndex ?? null;
           this.rebuildSvg(true);
           this.updateActiveReadouts();
         } else {
-          // Mobile/Desktop Tap-to-Inspect for leaf nodes (in-place highlight + readout)
           if (this.selectedNodeId === node.id) {
             this.selectedNodeId = null;
             this.selectedHeapIndex = null;
@@ -496,10 +519,21 @@ export class TreeTemplateInstance implements TemplateInstance {
 
     if (this.spec.kind === "heap" && node.data.arrayIndex !== undefined) {
       const idx = node.data.arrayIndex;
+      const step = this.activeStep();
+      const valAt = (i: number): string => {
+        const item = this.spec.heapItems[i];
+        if (item === undefined) return "";
+        return step?.values?.[item.nodeId] ?? item.label;
+      };
       const n = this.spec.heapItems.length;
       const pIdx = idx > 0 ? Math.floor((idx - 1) / 2) : -1;
       const lIdx = 2 * idx + 1;
       const rIdx = 2 * idx + 2;
+      items[0] = {
+        label: isEn ? "Node" : "节点",
+        value: Number(valAt(idx)) || 0,
+        formatted: valAt(idx),
+      };
       items.push({
         label: isEn ? "Index" : "下标",
         value: idx,
@@ -508,12 +542,12 @@ export class TreeTemplateInstance implements TemplateInstance {
       items.push({
         label: isEn ? "Parent" : "父节点",
         value: pIdx,
-        formatted: pIdx >= 0 ? `[${pIdx}]=${this.spec.heapItems[pIdx]?.label ?? ""}` : "—",
+        formatted: pIdx >= 0 ? `[${pIdx}]=${valAt(pIdx)}` : "—",
       });
       items.push({
         label: isEn ? "Children" : "左右子",
         value: lIdx,
-        formatted: `${lIdx < n ? `[${lIdx}]=${this.spec.heapItems[lIdx]?.label}` : "—"}, ${rIdx < n ? `[${rIdx}]=${this.spec.heapItems[rIdx]?.label}` : "—"}`,
+        formatted: `${lIdx < n ? `[${lIdx}]=${valAt(lIdx)}` : "—"}, ${rIdx < n ? `[${rIdx}]=${valAt(rIdx)}` : "—"}`,
       });
     }
 

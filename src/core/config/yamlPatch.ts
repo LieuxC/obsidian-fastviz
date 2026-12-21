@@ -723,15 +723,24 @@ function patchYamlCommon(
     }
   }
 
-  // 3. Nested view (yaw, pitch, distance) edits
+  // 3. Nested view (yaw, pitch, distance, target) edits
   if (ops.view !== undefined) {
     const yaw = ops.view.yaw;
     const pitch = Math.min(VIEW_PITCH_MAX, Math.max(VIEW_PITCH_MIN, ops.view.pitch));
     const distance = Math.min(VIEW_DISTANCE_MAX, Math.max(VIEW_DISTANCE_MIN, ops.view.distance));
-    const desiredView: Array<{ key: "yaw" | "pitch" | "distance"; value: string | null }> = [
-      { key: "yaw", value: yaw !== DEFAULT_VIEW.yaw ? formatNum(yaw) : null },
-      { key: "pitch", value: pitch !== DEFAULT_VIEW.pitch ? formatNum(pitch) : null },
-      { key: "distance", value: distance !== DEFAULT_VIEW.distance ? formatNum(distance) : null },
+    const rawTarget = ops.view.target;
+    const validNonZeroTarget = Array.isArray(rawTarget)
+      && rawTarget.length === 3
+      && rawTarget.every((v) => typeof v === "number" && Number.isFinite(v))
+      && Math.hypot(rawTarget[0], rawTarget[1], rawTarget[2]) > 1e-9;
+    const targetText = validNonZeroTarget
+      ? `[${formatNum(rawTarget[0])}, ${formatNum(rawTarget[1])}, ${formatNum(rawTarget[2])}]`
+      : null;
+    const desiredView: Array<{ key: "yaw" | "pitch" | "distance" | "target"; value: string | null; rawValue: string | null; allowFlow?: boolean }> = [
+      { key: "yaw", value: yaw !== DEFAULT_VIEW.yaw ? formatNum(yaw) : null, rawValue: formatNum(yaw) },
+      { key: "pitch", value: pitch !== DEFAULT_VIEW.pitch ? formatNum(pitch) : null, rawValue: formatNum(pitch) },
+      { key: "distance", value: distance !== DEFAULT_VIEW.distance ? formatNum(distance) : null, rawValue: formatNum(distance) },
+      { key: "target", value: targetText, rawValue: targetText, allowFlow: true },
     ];
     const nonNullView = desiredView.filter((item) => item.value !== null);
 
@@ -793,6 +802,7 @@ function patchYamlCommon(
       }
 
       const viewInsertions: string[] = [];
+      let lastLineDeleted = false;
       for (const item of desiredView) {
         const existing = viewParsed.entries.find((e) => e.key === item.key);
         if (existing === undefined) {
@@ -801,21 +811,25 @@ function patchYamlCommon(
           }
           continue;
         }
-        if (!isSimpleSingleLineScalar(existing)) {
+        const validScalar = item.allowFlow === true
+          ? (isSimpleSingleLineScalar(existing) || isSimpleFlowRange(existing))
+          : isSimpleSingleLineScalar(existing);
+        if (!validScalar) {
           return {
             status: "needs-preview",
             reason: "block-scalar",
             reasonText: `view.${item.key} 不是简单单行标量，已转入差异预览。`,
           };
         }
-        if (item.value === null) {
+        if (item.rawValue === null) {
           edits.push(buildLineDeletionEdit(lines, existing.line.index, existing.endLineIndex));
-        } else {
-          edits.push({ start: existing.valueStart, end: existing.valueEnd, text: item.value });
+          if (existing.endLineIndex >= viewEntry.endLineIndex) lastLineDeleted = true;
+        } else if (existing.valueText !== item.rawValue) {
+          edits.push({ start: existing.valueStart, end: existing.valueEnd, text: item.rawValue });
         }
       }
       if (viewInsertions.length > 0) {
-        const anchorLine = lines[viewEntry.endLineIndex];
+        const anchorLine = lastLineDeleted ? viewEntry.line : lines[viewEntry.endLineIndex];
         const insertPos = anchorLine.end;
         edits.push({
           start: insertPos,

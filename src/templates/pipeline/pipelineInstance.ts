@@ -7,8 +7,9 @@ import type { FrameScheduler } from "../../core/runtime/frameScheduler";
 import type { Diagnostics } from "../../core/runtime/diagnostics";
 import type { ThemeSource } from "../../core/types";
 import { applyCssProps } from "../../render/svg/svgUtil";
-import type { PipelineData, PipelineScheduleDiagnostics, PipelineState } from "./schema";
-import { getActiveEventIds, getPipelineTotalTime, formatTime } from "./palette";
+import { prefersReducedMotion } from "../../render/ui/printContext";
+import type { PipelineData, PipelineEvent, PipelineScheduleDiagnostics, PipelineState } from "./schema";
+import { createPipelinePalette, getActiveEventIds, getPipelineTotalTime, formatTime, indexPipelineConflicts } from "./palette";
 import { TopologyView } from "./topologyView";
 import { TimelineView } from "./timelineView";
 import { diagnosePipelineSchedule } from "./validate";
@@ -27,6 +28,7 @@ export interface PipelineInstanceOptions {
 export interface PipelineStateSnapshot {
   time: number;
   stepIndex: number | null;
+  selectedEventId?: string | null;
 }
 
 export class PipelineInstance {
@@ -35,9 +37,13 @@ export class PipelineInstance {
   private readonly steps: NonNullable<PipelineData["narrative"]>;
   private readonly store: Store<PipelineState>;
   private readonly timeline: TimelineController;
+  private readonly palette: ReturnType<typeof createPipelinePalette>;
+  private readonly eventById = new Map<string, PipelineEvent>();
+  private conflictReasonByEvent = new Map<string, string>();
   private topology: TopologyView | null = null;
   private timelineView: TimelineView | null = null;
   private root: HTMLElement | null = null;
+  private detailBar: HTMLDivElement | null = null;
   private timeSlider: HTMLInputElement | null = null;
   private timeLabel: HTMLSpanElement | null = null;
   private playButton: HTMLButtonElement | null = null;
@@ -49,6 +55,10 @@ export class PipelineInstance {
   constructor(private readonly options: PipelineInstanceOptions) {
     this.resources = new ResourceBag(options.diagnostics);
     this.totalTime = getPipelineTotalTime(options.data);
+    this.palette = createPipelinePalette(options.data);
+    for (const event of options.data.schedule.events) {
+      this.eventById.set(event.id, event);
+    }
     this.steps = options.data.narrative ?? [];
     const initialStep = this.steps.reduce<number | null>((current, step, index) => step.at <= 0 ? index : current, null);
     const initialFocus = initialStep !== null
@@ -95,6 +105,7 @@ export class PipelineInstance {
     const diagnostics: PipelineScheduleDiagnostics = this.options.data.diagnostics
       ?? diagnosePipelineSchedule(this.options.data.schedule.events, this.options.data.schedule.timeUnit);
     root.dataset.scheduleValid = diagnostics.scheduleValid ? "true" : "false";
+    this.conflictReasonByEvent = indexPipelineConflicts(diagnostics).reasonByEvent;
 
     root.createDiv({
       cls: "fastviz-pipeline-title",
@@ -138,6 +149,10 @@ export class PipelineInstance {
       "--fv-stage-height": `${topoHeight}px`,
     });
     const timelineHost = root.createDiv({ cls: "fastviz-pipeline-timeline-host" });
+    this.detailBar = root.createDiv({
+      cls: "fastviz-pipeline-detail",
+      attr: { "aria-live": "polite" },
+    });
     this.buildControls(root);
     this.root = root;
 
@@ -148,9 +163,12 @@ export class PipelineInstance {
       scheduler: this.options.scheduler,
       theme: this.options.theme,
       diagnostics: this.options.diagnostics,
+      scheduleDiagnostics: diagnostics,
       visibility: this.options.visibility,
       isMobile: this.options.isMobile,
       explicitHeight: topoHeight,
+      pause: () => this.timeline.pause(),
+      seek: (time) => this.timeline.seek(time),
     });
     this.timelineView = new TimelineView({
       host: timelineHost,
@@ -160,6 +178,7 @@ export class PipelineInstance {
       scheduler: this.options.scheduler,
       theme: this.options.theme,
       diagnostics: this.options.diagnostics,
+      scheduleDiagnostics: diagnostics,
       pause: () => this.timeline.pause(),
       seek: (time) => this.timeline.seek(time),
     });
@@ -174,7 +193,11 @@ export class PipelineInstance {
 
   snapshot(): PipelineStateSnapshot {
     const state = this.store.get();
-    return { time: state.time, stepIndex: state.stepIndex };
+    return {
+      time: state.time,
+      stepIndex: state.stepIndex,
+      selectedEventId: state.selectedEventId,
+    };
   }
 
   restore(snapshot: unknown): void {
@@ -188,6 +211,9 @@ export class PipelineInstance {
         ? null
         : Math.min(this.steps.length - 1, Math.max(-1, value.stepIndex));
       this.store.set({ stepIndex: next === -1 ? null : next });
+    }
+    if (value.selectedEventId === null || (typeof value.selectedEventId === "string" && this.eventById.has(value.selectedEventId))) {
+      this.store.set({ selectedEventId: value.selectedEventId });
     }
   }
 
@@ -251,7 +277,7 @@ export class PipelineInstance {
         min: "0",
         max: String(this.totalTime),
         step: String(Math.max(this.totalTime / 1000, 0.001)),
-        "aria-label": "流水线当前时间",
+        "aria-label": getUiStrings().pipeline.timeSliderAria,
       },
     });
     this.timeSlider = slider;
@@ -265,8 +291,12 @@ export class PipelineInstance {
     this.stepLabel = stepLabel;
     this.stepText = stepBody;
 
+    const toggleSafe = (): void => {
+      if (!this.store.get().playing && prefersReducedMotion(root.ownerDocument?.defaultView ?? null)) return;
+      this.timeline.toggle();
+    };
     this.resources.listen(back, "click", () => this.timeline.prev());
-    this.resources.listen(play, "click", () => this.timeline.toggle());
+    this.resources.listen(play, "click", () => toggleSafe());
     this.resources.listen(next, "click", () => this.timeline.next());
     this.resources.listen(speed, "change", () => this.timeline.setSpeed(Number(speed.value)));
     this.resources.listen(slider, "input", () => {
@@ -279,7 +309,7 @@ export class PipelineInstance {
         && target.closest("button, input, select, textarea, [contenteditable='true']") !== null) return;
       if (event.key === " ") {
         event.preventDefault();
-        this.timeline.toggle();
+        toggleSafe();
       } else if (event.key === "ArrowLeft") {
         event.preventDefault();
         this.timeline.prev();
@@ -308,6 +338,7 @@ export class PipelineInstance {
     }
     const speed = this.root?.querySelector<HTMLSelectElement>(".fastviz-pipeline-speed");
     if (speed !== null && speed !== undefined) speed.value = String(state.speed);
+    this.updateDetailBar(state);
     if (this.stepLabel !== null) this.stepLabel.hidden = this.steps.length === 0;
     if (this.steps.length > 0) {
       const step = state.stepIndex === null ? undefined : this.steps[state.stepIndex];
@@ -319,5 +350,34 @@ export class PipelineInstance {
       }
       if (this.stepText !== null) this.stepText.textContent = step?.text ?? "";
     }
+  }
+
+  private updateDetailBar(state: PipelineState): void {
+    if (this.detailBar === null) return;
+    const ui = getUiStrings().pipeline;
+    const unit = this.options.data.schedule.timeUnit;
+    const selected = state.selectedEventId !== null ? this.eventById.get(state.selectedEventId) : undefined;
+    if (selected === undefined) {
+      const activeIds = getActiveEventIds(this.options.data, state.time);
+      this.detailBar.classList.remove("is-conflict");
+      this.detailBar.textContent = activeIds.length > 0
+        ? `t = ${formatTime(state.time, unit)} · ${activeIds.slice(0, 6).join(", ")}${activeIds.length > 6 ? ` (+${activeIds.length - 6})` : ""}`
+        : `t = ${formatTime(state.time, unit)} · ${ui.detailIdle}`;
+      return;
+    }
+    const label = this.palette.labelByKind.get(selected.kind) ?? selected.kind;
+    const abbr = this.palette.abbrByKind.get(selected.kind) ?? selected.kind.slice(0, 1).toUpperCase();
+    const stageName = this.options.data.topology.stageLabels?.[selected.stage - 1] ?? `Stage ${selected.stage}`;
+    const devText = selected.devices !== undefined && selected.devices.length > 0
+      ? `D${selected.devices.join(", D")}`
+      : `${ui.allDevices} (1..${this.options.data.topology.devicesPerStage})`;
+    const depText = selected.dependsOn !== undefined && selected.dependsOn.length > 0
+      ? selected.dependsOn.join(", ")
+      : ui.noDependencies;
+    const conflict = this.conflictReasonByEvent.get(selected.id);
+    this.detailBar.classList.toggle("is-conflict", conflict !== undefined);
+    const titlePart = selected.label !== undefined ? `${selected.id} (${selected.label})` : selected.id;
+    const conflictPart = conflict !== undefined ? ` · ⚠ ${ui.conflictTag}: ${conflict}` : "";
+    this.detailBar.textContent = `${titlePart} · [${abbr}] ${label} · batch ${selected.batch} · ${formatTime(selected.start, unit)}–${formatTime(selected.start + selected.duration, unit)} (Δ${formatTime(selected.duration, unit)}) · ${stageName} · ${devText} · dep: ${depText}${conflictPart}`;
   }
 }

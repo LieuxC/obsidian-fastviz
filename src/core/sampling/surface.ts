@@ -216,3 +216,164 @@ export function sampleVector3D(
   }
   return { x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: 0, valid: false };
 }
+
+export interface AdaptiveGridQuad {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  cellRow: number;
+  cellCol: number;
+}
+
+export interface AdaptiveGridTriangle {
+  a: number;
+  b: number;
+  c: number;
+  cellRow: number;
+  cellCol: number;
+}
+
+export interface AdaptiveGridPrimitives {
+  quads: AdaptiveGridQuad[];
+  triangles: AdaptiveGridTriangle[];
+}
+
+/**
+ * Shared valid-triangle emission for one fine grid cell [i, i+1] × [j, j+1].
+ * Preserves [a, b, d] and [a, d, c] when all 4 corners are valid, and emits the single valid
+ * triangle whenever exactly 3 of the 4 corners are valid (never bridging any invalid vertex).
+ */
+export function appendValidFineCellTriangles(
+  valid: Uint8Array,
+  nu: number,
+  i: number,
+  j: number,
+  out: number[],
+): void {
+  const a = j * nu + i;
+  const b = a + 1;
+  const c = a + nu;
+  const d = c + 1;
+  const va = valid[a] === 1;
+  const vb = valid[b] === 1;
+  const vc = valid[c] === 1;
+  const vd = valid[d] === 1;
+  if (va && vb && vd && vc) {
+    out.push(a, b, d, a, d, c);
+  } else if (va && vb && vd) {
+    out.push(a, b, d);
+  } else if (va && vd && vc) {
+    out.push(a, d, c);
+  } else if (va && vb && vc) {
+    out.push(a, b, c);
+  } else if (vb && vd && vc) {
+    out.push(b, d, c);
+  }
+}
+
+/**
+ * Builds the exact fine-grid triangle index buffer shared by WebGL and index-level verification.
+ */
+export function collectValidGridTriangles(valid: Uint8Array, nu: number, nv: number): Uint32Array {
+  if (nu < 2 || nv < 2) return new Uint32Array(0);
+  const indices: number[] = [];
+  for (let j = 0; j < nv - 1; j += 1) {
+    for (let i = 0; i < nu - 1; i += 1) {
+      appendValidFineCellTriangles(valid, nu, i, j, indices);
+    }
+  }
+  return new Uint32Array(indices);
+}
+
+/**
+ * Adaptive coarse-cell decomposition for static Canvas 2D surface & floor projection rendering:
+ * - Inspects EVERY raw vertex in [i..nextI] × [j..nextJ] (not just the 4 corners!).
+ * - All valid -> simplifies into 1 coarse quad (a, b, c, d).
+ * - All invalid -> skips cleanly.
+ * - Mixed -> falls back to exact fine-cell valid triangles inside [i..nextI] × [j..nextJ],
+ *   so narrow undefined gaps (e.g. a single invalid column) are never bridged.
+ */
+export function collectAdaptiveGridPrimitives(
+  valid: Uint8Array,
+  nu: number,
+  nv: number,
+  stride: number,
+): AdaptiveGridPrimitives {
+  const quads: AdaptiveGridQuad[] = [];
+  const triangles: AdaptiveGridTriangle[] = [];
+  if (nu < 2 || nv < 2) return { quads, triangles };
+  const step = Math.max(1, Math.floor(stride));
+  const fineTriScratch: number[] = [];
+
+  let cellRow = 0;
+  for (let j = 0; j < nv - 1; j += step) {
+    const nextJ = Math.min(j + step, nv - 1);
+    let cellCol = 0;
+    for (let i = 0; i < nu - 1; i += step) {
+      const nextI = Math.min(i + step, nu - 1);
+      let validCount = 0;
+      const totalVerts = (nextI - i + 1) * (nextJ - j + 1);
+      for (let jj = j; jj <= nextJ; jj += 1) {
+        const rowOff = jj * nu;
+        for (let ii = i; ii <= nextI; ii += 1) {
+          if (valid[rowOff + ii] === 1) validCount += 1;
+        }
+      }
+
+      if (validCount === totalVerts) {
+        quads.push({
+          a: j * nu + i,
+          b: j * nu + nextI,
+          c: nextJ * nu + i,
+          d: nextJ * nu + nextI,
+          cellRow,
+          cellCol,
+        });
+      } else if (validCount > 0) {
+        for (let jj = j; jj < nextJ; jj += 1) {
+          for (let ii = i; ii < nextI; ii += 1) {
+            fineTriScratch.length = 0;
+            appendValidFineCellTriangles(valid, nu, ii, jj, fineTriScratch);
+            for (let t = 0; t + 2 < fineTriScratch.length; t += 3) {
+              triangles.push({
+                a: fineTriScratch[t],
+                b: fineTriScratch[t + 1],
+                c: fineTriScratch[t + 2],
+                cellRow,
+                cellCol,
+              });
+            }
+          }
+        }
+      }
+      cellCol += 1;
+    }
+    cellRow += 1;
+  }
+
+  return { quads, triangles };
+}
+
+/**
+ * Flattens adaptive grid primitives into a triangle index list (each quad split as [a, b, d, a, d, c])
+ * for deterministic index/coverage verification across backends.
+ */
+export function adaptivePrimitivesToTriangleIndices(primitives: AdaptiveGridPrimitives): Uint32Array {
+  const out = new Uint32Array(primitives.quads.length * 6 + primitives.triangles.length * 3);
+  let cursor = 0;
+  for (const q of primitives.quads) {
+    out[cursor++] = q.a;
+    out[cursor++] = q.b;
+    out[cursor++] = q.d;
+    out[cursor++] = q.a;
+    out[cursor++] = q.d;
+    out[cursor++] = q.c;
+  }
+  for (const t of primitives.triangles) {
+    out[cursor++] = t.a;
+    out[cursor++] = t.b;
+    out[cursor++] = t.c;
+  }
+  return out;
+}

@@ -80,6 +80,10 @@ function hasOwnValue(record: Record<string, number> | undefined, key: string): b
   return record !== undefined && Object.hasOwn(record, key);
 }
 
+function setOwnProp(obj: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(obj, key, { value, enumerable: true, configurable: true, writable: true });
+}
+
 function serializeParams(
   specs: ParamSpec[],
   overrides: Record<string, number> | undefined,
@@ -103,27 +107,15 @@ function serializeParams(
       throw new FastVizError("CONFIG_INVALID", `params.${param.name}.step 必须大于 0。`);
     }
     const paramOutput: Record<string, number> = { min, max };
-    const defaultValue = min + span / 2;
-    const defaultStep = span / 100;
-    if (boundedValue !== defaultValue) paramOutput.value = boundedValue;
-    if (step !== defaultStep) paramOutput.step = step;
-    Object.defineProperty(output, param.name, {
-      value: paramOutput,
-      enumerable: true,
-      configurable: true,
-      writable: true,
-    });
+    if (boundedValue !== min + span / 2) paramOutput.value = boundedValue;
+    if (step !== span / 100) paramOutput.step = step;
+    setOwnProp(output, param.name, paramOutput);
   }
   if (presets !== undefined && presets.length > 0) {
     output.presets = presets.map((preset, presetIndex) => {
       const values: Record<string, number> = {};
       for (const [key, val] of Object.entries(preset.values)) {
-        Object.defineProperty(values, key, {
-          value: persistFiniteNumber(val, `params.presets[${presetIndex}].values.${key}`),
-          enumerable: true,
-          configurable: true,
-          writable: true,
-        });
+        setOwnProp(values, key, persistFiniteNumber(val, `params.presets[${presetIndex}].values.${key}`));
       }
       return { label: preset.label, values };
     });
@@ -200,7 +192,10 @@ export function plot3dToYamlObject(
     finish?: Plot3DFinish | null;
     colormap?: Colormap | null;
     contours?: boolean;
+    contoursExplicit?: boolean;
     floorProjection?: boolean;
+    floorProjectionExplicit?: boolean;
+    wireframeExplicit?: boolean;
   } = {},
 ): Record<string, unknown> {
   const output: Record<string, unknown> = {};
@@ -308,9 +303,18 @@ export function plot3dToYamlObject(
     output.finish = activeFinish;
   }
   const activeContours = overrides.contours ?? (spec.contours === true);
+  const keepExplicitContoursOff = !activeContours && (
+    overrides.contoursExplicit === true || (spec.contoursExplicit === true && spec.contours !== true)
+  );
   if (activeContours) output.contours = true;
+  else if (keepExplicitContoursOff) output.contours = false;
+
   const activeFloorProjection = overrides.floorProjection ?? (spec.floorProjection === true);
+  const keepExplicitFloorOff = !activeFloorProjection && (
+    overrides.floorProjectionExplicit === true || (spec.floorProjectionExplicit === true && spec.floorProjection !== true)
+  );
   if (activeFloorProjection) output.floorProjection = true;
+  else if (keepExplicitFloorOff) output.floorProjection = false;
   if (overrides.colormap !== undefined) {
     if (overrides.colormap !== null) {
       output.colormap = overrides.colormap;
@@ -326,9 +330,13 @@ export function plot3dToYamlObject(
 
   if (spec.opacity !== undefined) output.opacity = persistFiniteNumber(spec.opacity, "opacity");
   const wireframe = overrides.wireframe ?? spec.wireframe;
+  const keepExplicitWireOff = !wireframe && (
+    overrides.wireframeExplicit === true || (spec.wireframeExplicit === true && !spec.wireframe)
+  );
   if (wireframe) output.wireframe = true;
+  else if (keepExplicitWireOff) output.wireframe = false;
 
-  const view = { ...spec.view, ...overrides.view };
+  const view = overrides.view ?? spec.view;
   const yaw = persistFiniteNumber(view.yaw, "view.yaw");
   const pitch = persistFiniteNumber(
     Math.min(VIEW_PITCH_MAX, Math.max(VIEW_PITCH_MIN, persistFiniteNumber(view.pitch, "view.pitch"))),
@@ -338,10 +346,23 @@ export function plot3dToYamlObject(
     Math.min(VIEW_DISTANCE_MAX, Math.max(VIEW_DISTANCE_MIN, persistFiniteNumber(view.distance, "view.distance"))),
     "view.distance",
   );
+  let targetOutput: [number, number, number] | undefined;
+  if (view.target !== undefined) {
+    if (!Array.isArray(view.target) || view.target.length !== 3) {
+      throw new FastVizError("CONFIG_INVALID", "保存视图失败：view.target 必须是包含恰好 3 个有限数字的数组。");
+    }
+    const tx = persistFiniteNumber(view.target[0], "view.target[0]");
+    const ty = persistFiniteNumber(view.target[1], "view.target[1]");
+    const tz = persistFiniteNumber(view.target[2], "view.target[2]");
+    if (Math.hypot(tx, ty, tz) > 1e-9) {
+      targetOutput = [tx, ty, tz];
+    }
+  }
   const viewOutput: Partial<View3D> = {};
   if (yaw !== DEFAULT_VIEW.yaw) viewOutput.yaw = yaw;
   if (pitch !== DEFAULT_VIEW.pitch) viewOutput.pitch = pitch;
   if (distance !== DEFAULT_VIEW.distance) viewOutput.distance = distance;
+  if (targetOutput !== undefined) viewOutput.target = targetOutput;
   if (Object.keys(viewOutput).length > 0) output.view = viewOutput;
 
   const height = persistFiniteNumber(spec.height, "height");

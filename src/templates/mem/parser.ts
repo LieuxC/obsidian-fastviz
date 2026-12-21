@@ -446,11 +446,13 @@ function parseBitfieldSpec(ctx: TemplateLoadContext): BitfieldSpec {
 
   const defaultBitsPerRow = presetDef?.bitsPerRow ?? (totalBits <= 32 ? totalBits : 32);
   let bitsPerRow = defaultBitsPerRow;
+  let bitsPerRowExplicit = false;
   if (yaml !== null && typeof yaml.bitsPerRow === "number" && Number.isInteger(yaml.bitsPerRow)) {
     if (yaml.bitsPerRow < 4 || yaml.bitsPerRow > 64) {
       throw new FastVizError("CONFIG_LIMIT", "bitsPerRow 必须在 4 到 64 之间。");
     }
     bitsPerRow = yaml.bitsPerRow;
+    bitsPerRowExplicit = true;
   }
 
   const ieee754: Ieee754Format | null =
@@ -493,6 +495,7 @@ function parseBitfieldSpec(ctx: TemplateLoadContext): BitfieldSpec {
     ieee754,
     bits: totalBits,
     bitsPerRow,
+    bitsPerRowExplicit,
     bitOrder,
     fields,
     interactive,

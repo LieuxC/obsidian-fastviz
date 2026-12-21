@@ -4,12 +4,29 @@ interface TimerEntry {
   cleanup: () => void;
 }
 
+export interface TimerHost {
+  setTimeout(handler: () => void, ms: number): number;
+  clearTimeout(id: number): void;
+  setInterval(handler: () => void, ms: number): number;
+  clearInterval(id: number): void;
+}
+
+const DEFAULT_TIMER_HOST: TimerHost = {
+  setTimeout: (fn, ms) => window.setTimeout(fn, ms),
+  clearTimeout: (id) => window.clearTimeout(id),
+  setInterval: (fn, ms) => window.setInterval(fn, ms),
+  clearInterval: (id) => window.clearInterval(id),
+};
+
 export class ResourceBag {
   private cleanups: Array<() => void> = [];
   private readonly timers = new Map<number, TimerEntry>();
   private isDisposed = false;
 
-  constructor(private readonly diag?: Diagnostics) {}
+  constructor(
+    private readonly diag?: Diagnostics,
+    private readonly timerHost: TimerHost = DEFAULT_TIMER_HOST,
+  ) {}
 
   get disposed(): boolean {
     return this.isDisposed;
@@ -53,13 +70,13 @@ export class ResourceBag {
       active = false;
       this.timers.delete(id);
       try {
-        window.clearTimeout(id);
+        this.timerHost.clearTimeout(id);
       } finally {
         this.removeCleanup(cleanup);
         this.diag?.dec("timers");
       }
     };
-    const timer = window.setTimeout(() => {
+    const timer = this.timerHost.setTimeout(() => {
       if (!active) return;
       active = false;
       this.timers.delete(id);
@@ -84,14 +101,14 @@ export class ResourceBag {
       return -1;
     }
 
-    const id = window.setInterval(fn, ms);
+    const id = this.timerHost.setInterval(fn, ms);
     let active = true;
     const cleanup = (): void => {
       if (!active) return;
       active = false;
       this.timers.delete(id);
       try {
-        window.clearInterval(id);
+        this.timerHost.clearInterval(id);
       } finally {
         this.removeCleanup(cleanup);
         this.diag?.dec("timers");
@@ -133,7 +150,7 @@ export class ResourceBag {
   }
 
   child(): ResourceBag {
-    const child = new ResourceBag(this.diag);
+    const child = new ResourceBag(this.diag, this.timerHost);
     this.add(() => child.dispose());
     return child;
   }

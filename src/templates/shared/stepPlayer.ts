@@ -3,6 +3,7 @@ import type { Diagnostics } from "../../core/runtime/diagnostics";
 import { ResourceBag } from "../../core/runtime/resourceBag";
 import type { VisibilityManager } from "../../core/runtime/visibility";
 import { applyCssProps } from "../../render/svg/svgUtil";
+import { prefersReducedMotion } from "../../render/ui/printContext";
 
 export interface StepItem {
   id?: string;
@@ -24,16 +25,20 @@ export interface StepPlayerOptions {
   onStepChange(index: number, step: StepItem | undefined): void;
 }
 
+export type StepPauseReason = "user" | "auto";
+
 export interface StepPlayerHandle {
   getIndex(): number;
   isPlaying(): boolean;
+  isAutoPaused(): boolean;
   getSpeed(): number;
   setSteps(steps: readonly StepItem[], initialIndex?: number): void;
   goTo(index: number): void;
   next(): void;
   prev(): void;
   play(): void;
-  pause(): void;
+  pause(reason?: StepPauseReason): void;
+  resume(reason?: StepPauseReason): void;
   toggle(): void;
   setSpeed(speed: number): void;
   dispose(): void;
@@ -48,10 +53,29 @@ export function createStepPlayer(parent: HTMLElement, options: StepPlayerOptions
 
   let steps: StepItem[] = [...options.steps];
   let currentIndex = clampIndex(options.initialIndex ?? 0, steps.length);
-  let playing = false;
+  type PlaybackState = "stopped" | "playing" | "auto-paused" | "disposed";
+  let playbackState: PlaybackState = "stopped";
   let speed = 1;
   let timerId: number | null = null;
+  let timerEpoch = 0;
+  let elementVisible = true;
   let disposed = false;
+
+  const ownerDoc = parent.ownerDocument;
+  const ownerWin = ownerDoc?.defaultView ?? null;
+  const scheduleOwnerTimeout = (fn: () => void, ms: number): number => {
+    if (ownerWin !== null && typeof ownerWin.setTimeout === "function") {
+      return ownerWin.setTimeout(fn, ms);
+    }
+    return window.setTimeout(fn, ms);
+  };
+  const cancelOwnerTimeout = (id: number): void => {
+    if (ownerWin !== null && typeof ownerWin.clearTimeout === "function") {
+      ownerWin.clearTimeout(id);
+      return;
+    }
+    window.clearTimeout(id);
+  };
 
   const root = parent.createDiv({ cls: "fastviz-step-player" });
   const bar = root.createDiv({ cls: "fastviz-step-bar" });
@@ -112,9 +136,15 @@ export function createStepPlayer(parent: HTMLElement, options: StepPlayerOptions
   }
 
   function clearTimer(): void {
+    timerEpoch += 1;
     if (timerId !== null) {
-      resources.clearTimeout(timerId);
+      const id = timerId;
       timerId = null;
+      try {
+        cancelOwnerTimeout(id);
+      } finally {
+        options.diagnostics?.dec("timers");
+      }
     }
   }
 
@@ -130,12 +160,13 @@ export function createStepPlayer(parent: HTMLElement, options: StepPlayerOptions
     const pct = maxIdx > 0 ? (currentIndex / maxIdx) * 100 : 100;
     applyCssProps(slider, { "--fv-progress": `${pct.toFixed(1)}%` });
 
+    const activeVisual = playbackState === "playing" || playbackState === "auto-paused";
     prevBtn.disabled = currentIndex <= 0;
     nextBtn.disabled = currentIndex >= maxIdx;
     playBtn.disabled = total <= 1;
-    playBtn.textContent = playing ? strings.pause : strings.play;
-    playBtn.setAttribute("aria-pressed", String(playing));
-    if (playing) playBtn.classList.add("is-active");
+    playBtn.textContent = activeVisual ? strings.pause : strings.play;
+    playBtn.setAttribute("aria-pressed", String(activeVisual));
+    if (activeVisual) playBtn.classList.add("is-active");
     else playBtn.classList.remove("is-active");
     speedSelect.value = String(speed);
 
@@ -148,11 +179,14 @@ export function createStepPlayer(parent: HTMLElement, options: StepPlayerOptions
 
   function scheduleNextTick(): void {
     clearTimer();
-    if (!playing || disposed || steps.length <= 1) return;
+    if (playbackState !== "playing" || disposed || steps.length <= 1) return;
+    const expectedEpoch = timerEpoch;
     const delay = Math.max(80, Math.round(baseIntervalMs / speed));
-    timerId = resources.timeout(() => {
+    timerId = scheduleOwnerTimeout(() => {
+      if (timerEpoch !== expectedEpoch) return;
       timerId = null;
-      if (!playing || disposed) return;
+      options.diagnostics?.dec("timers");
+      if (playbackState !== "playing" || disposed) return;
       if (currentIndex < steps.length - 1) {
         currentIndex += 1;
         syncUi();
@@ -160,40 +194,66 @@ export function createStepPlayer(parent: HTMLElement, options: StepPlayerOptions
         if (currentIndex < steps.length - 1) {
           scheduleNextTick();
         } else {
-          pause();
+          pause("user");
         }
       } else {
-        pause();
+        pause("user");
       }
     }, delay);
+    options.diagnostics?.inc("timers");
   }
 
-  function pause(): void {
+  function pause(reason: StepPauseReason = "user"): void {
+    if (disposed || playbackState === "disposed") return;
     clearTimer();
-    if (!playing) return;
-    playing = false;
+    if (reason === "auto") {
+      if (playbackState !== "playing") return;
+      playbackState = "auto-paused";
+      syncUi();
+      return;
+    }
+    if (playbackState === "stopped") return;
+    playbackState = "stopped";
     syncUi();
   }
 
+  function resume(reason: StepPauseReason = "auto"): void {
+    if (disposed || playbackState === "disposed" || steps.length <= 1) return;
+    if (prefersReducedMotion(ownerWin)) return;
+    if (reason === "auto") {
+      if (playbackState !== "auto-paused") return;
+      if (!elementVisible || ownerDoc?.hidden === true) return;
+      playbackState = "playing";
+      syncUi();
+      scheduleNextTick();
+      return;
+    }
+    play();
+  }
+
   function play(): void {
-    if (disposed || playing || steps.length <= 1) return;
+    if (disposed || playbackState === "disposed" || playbackState === "playing" || steps.length <= 1) return;
+    if (prefersReducedMotion(ownerWin)) {
+      syncUi();
+      return;
+    }
     if (currentIndex >= steps.length - 1) {
       currentIndex = 0;
       options.onStepChange(currentIndex, steps[currentIndex]);
     }
-    playing = true;
+    playbackState = "playing";
     syncUi();
     scheduleNextTick();
   }
 
   function toggle(): void {
-    if (playing) pause();
+    if (playbackState === "playing" || playbackState === "auto-paused") pause("user");
     else play();
   }
 
   function goTo(index: number): void {
     if (disposed || steps.length === 0) return;
-    pause();
+    pause("user");
     const nextIdx = clampIndex(index, steps.length);
     if (nextIdx === currentIndex) {
       syncUi();
@@ -218,12 +278,12 @@ export function createStepPlayer(parent: HTMLElement, options: StepPlayerOptions
     if (disposed || !(STEP_SPEEDS as readonly number[]).includes(nextSpeed)) return;
     speed = nextSpeed;
     syncUi();
-    if (playing) scheduleNextTick();
+    if (playbackState === "playing") scheduleNextTick();
   }
 
   function setSteps(nextSteps: readonly StepItem[], initialIndex = 0): void {
     if (disposed) return;
-    pause();
+    pause("user");
     steps = [...nextSteps];
     currentIndex = clampIndex(initialIndex, steps.length);
     syncUi();
@@ -263,15 +323,25 @@ export function createStepPlayer(parent: HTMLElement, options: StepPlayerOptions
 
   if (options.visibility !== undefined && options.observeElement !== undefined) {
     resources.add(options.visibility.observe(options.observeElement, (visible) => {
-      if (!visible) pause();
+      elementVisible = visible;
+      if (visible) resume("auto");
+      else pause("auto");
     }));
+  }
+
+  if (ownerDoc !== null && ownerDoc !== undefined && typeof ownerDoc.addEventListener === "function") {
+    resources.listen(ownerDoc, "visibilitychange", () => {
+      if (ownerDoc.hidden) pause("auto");
+      else if (elementVisible) resume("auto");
+    });
   }
 
   syncUi();
 
   return {
     getIndex: () => currentIndex,
-    isPlaying: () => playing,
+    isPlaying: () => playbackState === "playing",
+    isAutoPaused: () => playbackState === "auto-paused",
     getSpeed: () => speed,
     setSteps,
     goTo,
@@ -279,13 +349,14 @@ export function createStepPlayer(parent: HTMLElement, options: StepPlayerOptions
     prev,
     play,
     pause,
+    resume,
     toggle,
     setSpeed,
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      playbackState = "disposed";
       clearTimer();
-      playing = false;
       resources.dispose();
       root.remove();
     },

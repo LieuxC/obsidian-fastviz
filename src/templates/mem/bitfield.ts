@@ -53,6 +53,7 @@ export interface BitfieldRowSegment {
   readonly bitIndices: readonly number[];
   readonly label: string;
   readonly isContinuation: boolean;
+  readonly continuesNext: boolean;
 }
 
 export interface Ieee754QuickPreset {
@@ -588,15 +589,52 @@ export function decodeIeee754(format: Ieee754Format, rawBits: bigint): Ieee754De
   };
 }
 
+/** Maps a 0-based visual slot (left-to-right, top-to-bottom) to its real bit index. */
+export function visualSlotToBitIndex(visualSlot: number, totalBits: number, bitOrder: BitOrder): number {
+  return bitOrder === "msb" ? totalBits - 1 - visualSlot : visualSlot;
+}
+
+/** Maps a 0-based visual slot to its owning field index in spec.fields (or -1 if out of range). */
+export function visualSlotToFieldIndex(visualSlot: number, spec: BitfieldSpec): number {
+  let cursor = 0;
+  for (let i = 0; i < spec.fields.length; i += 1) {
+    const end = cursor + spec.fields[i].bits;
+    if (visualSlot >= cursor && visualSlot < end) return i;
+    cursor = end;
+  }
+  return -1;
+}
+
 /**
- * Slices bitfields into visual rows of `bitsPerRow` columns.
- * Fields are assumed to be ordered from the visual start (leftmost bit in row 0) to the visual end.
- * For `msb` order on N bits: visual slot `k` (0..N-1) maps to bitIndex `N - 1 - k`.
- * For `lsb` order on N bits (RFC headers): visual slot `k` (0..N-1) maps to bitIndex `k`.
+ * Picks responsive bits-per-row from [32, 16, 8] when bitsPerRow was not explicitly authored.
+ * Explicit user bitsPerRow is always preserved unmodified.
  */
-export function buildBitfieldRowSegments(spec: BitfieldSpec): BitfieldRowSegment[] {
+export function chooseResponsiveBitsPerRow(spec: BitfieldSpec, availableWidthPx: number): number {
+  if (spec.bitsPerRowExplicit) return spec.bitsPerRow;
+  if (!(availableWidthPx > 0)) return spec.bitsPerRow;
+  const minCellW = spec.interactive ? 32 : 20;
+  const tiers = [32, 16, 8];
+  for (const tier of tiers) {
+    const effective = Math.min(tier, spec.bitsPerRow);
+    const multiRow = spec.bits > effective;
+    const chromeW = (multiRow && effective % 8 === 0 ? 56 : 16) + 16;
+    if (effective * minCellW + chromeW <= availableWidthPx) {
+      return effective;
+    }
+  }
+  return Math.min(8, spec.bitsPerRow);
+}
+
+/**
+ * Slices bitfields into visual rows of `effectiveBitsPerRow` (defaults to `spec.bitsPerRow`).
+ * Fields are assumed to be ordered from the visual start (leftmost bit in row 0) to the visual end.
+ */
+export function buildBitfieldRowSegments(
+  spec: BitfieldSpec,
+  effectiveBitsPerRow?: number,
+): BitfieldRowSegment[] {
   const segments: BitfieldRowSegment[] = [];
-  const rowWidth = Math.max(1, spec.bitsPerRow);
+  const rowWidth = Math.max(1, effectiveBitsPerRow ?? spec.bitsPerRow);
   let cursor = 0;
 
   spec.fields.forEach((field, fieldIndex) => {
@@ -607,15 +645,13 @@ export function buildBitfieldRowSegments(spec: BitfieldSpec): BitfieldRowSegment
       const startCol = cursor % rowWidth;
       const room = rowWidth - startCol;
       const spanCols = Math.min(remaining, room);
+      const continuesNext = remaining > spanCols;
       const bitIndices: number[] = [];
       for (let i = 0; i < spanCols; i += 1) {
-        const visualSlot = cursor + i;
-        if (spec.bitOrder === "msb") {
-          bitIndices.push(spec.bits - 1 - visualSlot);
-        } else {
-          bitIndices.push(visualSlot);
-        }
+        bitIndices.push(visualSlotToBitIndex(cursor + i, spec.bits, spec.bitOrder));
       }
+      const isCont = !firstPart;
+      const baseLabel = isCont ? `← ${field.name}` : field.name;
       segments.push({
         fieldIndex,
         field,
@@ -623,8 +659,9 @@ export function buildBitfieldRowSegments(spec: BitfieldSpec): BitfieldRowSegment
         startCol,
         spanCols,
         bitIndices,
-        label: firstPart ? field.name : `${field.name} (cont.)`,
-        isContinuation: !firstPart,
+        label: continuesNext ? `${baseLabel} →` : baseLabel,
+        isContinuation: isCont,
+        continuesNext,
       });
       cursor += spanCols;
       remaining -= spanCols;

@@ -8,6 +8,7 @@ export interface Point {
 export interface DeviceGlyph {
   stage: number;
   device: number;
+  center: Point;
   top: Point[];
   left: Point[];
   right: Point[];
@@ -125,7 +126,8 @@ function isoLayout(data: PipelineData, cell: number): PipelineLayout {
         project(x1, y0, 1, cell), project(x1, y1, 1, cell),
         project(x1, y1, 0, cell), project(x1, y0, 0, cell),
       ];
-      devices.push({ stage: stageIndex + 1, device: device + 1, top, left, right });
+      const center = project((x0 + x1) / 2, (y0 + y1) / 2, 1, cell);
+      devices.push({ stage: stageIndex + 1, device: device + 1, center, top, left, right });
     }
   }
   for (let index = 0; index + 1 < stages.length; index += 1) {
@@ -171,7 +173,8 @@ function flatLayout(data: PipelineData, cell: number): PipelineLayout {
         { x: left, y: top }, { x: left + cell, y: top },
         { x: left + cell, y: top + cell }, { x: left, y: top + cell },
       ];
-      devices.push({ stage: stageIndex + 1, device: device + 1, top: points, left: [], right: [] });
+      const center = { x: left + cell / 2, y: top + cell / 2 };
+      devices.push({ stage: stageIndex + 1, device: device + 1, center, top: points, left: [], right: [] });
     }
   }
   for (let index = 0; index + 1 < stages.length; index += 1) {

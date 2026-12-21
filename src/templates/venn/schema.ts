@@ -118,6 +118,37 @@ export interface VennUniverseBox {
   readonly rx: number;
 }
 
+export type EulerAreaAccuracyStatus =
+  | "exact"
+  | "approximate"
+  | "uncertain"
+  | "empty-union"
+  | "not-applicable";
+
+export interface EulerAtomicRegionError {
+  readonly mask: number;
+  readonly expression: string;
+  readonly targetCount: number;
+  readonly targetShare: number;
+  readonly renderedShare: number;
+  readonly absShareError: number;
+  readonly existsInGeometry: boolean;
+  readonly hasPositiveCountWithoutGeometry: boolean;
+  readonly hasZeroCountWithVisibleArea: boolean;
+}
+
+export interface EulerAtomicErrorReport {
+  readonly status: EulerAreaAccuracyStatus;
+  readonly unionCount: number;
+  readonly warnThreshold: number;
+  readonly maxAbsShareError: number;
+  readonly samplingUncertainty: number;
+  readonly gridResolution: number;
+  readonly missingGeometryMasks: readonly number[];
+  readonly falsePositiveMasks: readonly number[];
+  readonly regions: readonly EulerAtomicRegionError[];
+}
+
 export interface VennLayoutResult {
   readonly viewWidth: number;
   readonly viewHeight: number;
@@ -125,8 +156,12 @@ export interface VennLayoutResult {
   readonly regions: readonly VennRegionLayout[];
   readonly setLabels: readonly VennSetLabelAnchor[];
   readonly universeBox: VennUniverseBox;
-  /** Maximum relative pairwise intersection area error for Euler mode (0 for Venn mode). */
+  /** Combined maximum error for Euler mode (max of pairwise and atomic share error; 0 for Venn mode). */
   readonly eulerMaxError: number;
+  /** Pairwise intersection relative area error reported by the circle solver (distinct from atomic total error). */
+  readonly eulerPairwiseError: number;
+  /** Atomic-region area accuracy report for Euler mode (null for Venn mode). */
+  readonly eulerAtomicError: EulerAtomicErrorReport | null;
 }
 
 export interface VennStateSnapshot {

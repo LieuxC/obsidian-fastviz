@@ -7,15 +7,9 @@ import { validatePlot2DCandidate, type Plot2DAllowedChanges } from "../src/core/
 import { hashString } from "../src/core/hash";
 import { getUiStrings } from "../src/core/i18n";
 import {
-  automaticPlot2DXRange,
-  automaticPlot2DYRange,
   buildPlot2DReadouts,
   resolvePlot2DStyle,
-  samplePlot2D,
-  samplePlot2DExtras,
-  samplePlot2DFills,
-  samplePlot2DRiemann,
-  samplePlot2DVectorField,
+  samplePlot2DInitial,
   type Plot2DModel,
 } from "../src/core/runtime/plotModel";
 import { ResourceBag } from "../src/core/runtime/resourceBag";
@@ -23,10 +17,23 @@ import type { PlotStyle } from "../src/core/types";
 import { createPlotContainer, updateReadoutBar, type PlotContainerElements } from "../src/render/ui/container";
 import { renderErrorCard, toFastVizError } from "../src/render/ui/errorCard";
 import { createParamControls } from "../src/render/ui/paramControls";
+import { isPrintContext } from "../src/render/ui/printContext";
 import { createToolbar } from "../src/render/ui/toolbar";
-import { Plot2DView } from "../src/render/svg/plot2dView";
+import { Plot2DView, type Plot2DLockedTarget } from "../src/render/svg/plot2dView";
 import type { Services } from "../src/main";
-import { copyStaticPngWithFallback, exportStaticPngToVault } from "./exportService";
+import {
+  buildAnnotatedExportConfig,
+  copyStaticPngWithFallback,
+  ExportActionLock,
+  exportStaticPngToVault,
+  ExportTargetCancelledError,
+} from "./exportService";
+import {
+  isPlot2DModelComplete,
+  preparePlot2DModelForCache,
+  resolveRecoveryIdentity,
+  type RecoveryIdentity,
+} from "./instanceCache";
 import { saveViewToBlock, saveViewWithPreview } from "./saveView";
 
 declare const __FASTVIZ_DEV__: boolean;
@@ -40,91 +47,117 @@ export interface Plot2DChildOptions {
   services: Services;
 }
 
-export function buildPlot2DSaveOverrides(model: Plot2DModel): NonNullable<Parameters<typeof plot2dToYamlObject>[1]> {
-  const paramValues: Record<string, number> = Object.create(null) as Record<string, number>;
-  model.compiled.spec.params.forEach((param, index) => {
-    Object.defineProperty(paramValues, param.name, {
-      value: model.paramValues[index] ?? param.value,
-      enumerable: true,
-      configurable: true,
-      writable: true,
-    });
-  });
-  const xChanged = Math.abs(model.xView.min - model.initialView.x.min) > 1e-9
-    || Math.abs(model.xView.max - model.initialView.x.max) > 1e-9;
-  const yChanged = Math.abs(model.yView.min - model.initialView.y.min) > 1e-9
-    || Math.abs(model.yView.max - model.initialView.y.max) > 1e-9;
+function resolveLocked2D(model: Plot2DModel, t?: Plot2DLockedTarget) {
+  const x = t !== undefined ? t.xView : model.xView;
+  const y = t !== undefined ? t.yView : model.yView;
+  return {
+    params: t !== undefined ? t.paramValues : model.paramValues,
+    x,
+    y,
+    styleReset: t !== undefined ? t.styleReset : model.styleReset === true,
+    styleOverride: t !== undefined ? t.styleOverride : model.styleOverride,
+    xChanged: Math.abs(x.min - model.initialView.x.min) > 1e-9 || Math.abs(x.max - model.initialView.x.max) > 1e-9,
+    yChanged: Math.abs(y.min - model.initialView.y.min) > 1e-9 || Math.abs(y.max - model.initialView.y.max) > 1e-9,
+  };
+}
+
+function defParam(obj: Record<string, number>, key: string, value: number): void {
+  Object.defineProperty(obj, key, { value, enumerable: true, configurable: true, writable: true });
+}
+
+export function buildPlot2DSaveOverrides(
+  model: Plot2DModel,
+  lockedTarget?: Plot2DLockedTarget,
+): NonNullable<Parameters<typeof plot2dToYamlObject>[1]> {
+  const s = resolveLocked2D(model, lockedTarget);
+  const paramValues = Object.create(null) as Record<string, number>;
+  model.compiled.spec.params.forEach((param, i) => defParam(paramValues, param.name, s.params[i] ?? param.value));
   const overrides: NonNullable<Parameters<typeof plot2dToYamlObject>[1]> = {
-    x: xChanged ? model.xView : undefined,
-    y: yChanged ? model.yView : undefined,
+    x: s.xChanged ? s.x : undefined,
+    y: s.yChanged ? s.y : undefined,
     paramValues,
   };
-  if (model.styleReset === true) {
-    overrides.style = null;
-  } else if (model.styleOverride !== null) {
-    overrides.style = model.styleOverride;
-  }
+  if (s.styleReset) overrides.style = null;
+  else if (s.styleOverride !== null) overrides.style = s.styleOverride;
   return overrides;
 }
 
-export function buildPlot2DAllowedChanges(model: Plot2DModel): Plot2DAllowedChanges {
-  const spec = model.compiled.spec;
+export function buildPlot2DAllowedChanges(
+  model: Plot2DModel,
+  lockedTarget?: Plot2DLockedTarget,
+): Plot2DAllowedChanges {
+  const s = resolveLocked2D(model, lockedTarget);
   const allowed: Plot2DAllowedChanges = {};
-
-  const xChanged = Math.abs(model.xView.min - model.initialView.x.min) > 1e-9
-    || Math.abs(model.xView.max - model.initialView.x.max) > 1e-9;
-  const yChanged = Math.abs(model.yView.min - model.initialView.y.min) > 1e-9
-    || Math.abs(model.yView.max - model.initialView.y.max) > 1e-9;
-  if (xChanged) allowed.x = { ...model.xView };
-  if (yChanged) allowed.y = { ...model.yView };
-
-  const changedParams: Record<string, number> = Object.create(null) as Record<string, number>;
+  if (s.xChanged) allowed.x = { ...s.x };
+  if (s.yChanged) allowed.y = { ...s.y };
+  const changedParams = Object.create(null) as Record<string, number>;
   let hasChangedParam = false;
-  spec.params.forEach((param, index) => {
-    const current = model.paramValues[index] ?? param.value;
+  model.compiled.spec.params.forEach((param, i) => {
+    const current = s.params[i] ?? param.value;
     if (current !== param.value) {
       hasChangedParam = true;
-      Object.defineProperty(changedParams, param.name, {
-        value: current,
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      });
+      defParam(changedParams, param.name, current);
     }
   });
   if (hasChangedParam) allowed.paramValues = changedParams;
-
-  if (model.styleReset === true) {
-    allowed.style = null;
-  } else if (model.styleOverride !== null) {
-    allowed.style = model.styleOverride;
-  }
-
+  if (s.styleReset) allowed.style = null;
+  else if (s.styleOverride !== null) allowed.style = s.styleOverride;
   return allowed;
 }
 
-export class Plot2DChild extends MarkdownRenderChild {
-  private readonly resources: ResourceBag;
-  private counted = false;
-  private failed = false;
-  private model: Plot2DModel | null = null;
-  private view: Plot2DView | null = null;
-  private container: PlotContainerElements | null = null;
+let nextPlot2DInstanceSeq = 0;
 
-  constructor(containerEl: HTMLElement, private readonly options: Plot2DChildOptions) {
+export class Plot2DChild extends MarkdownRenderChild {
+  readonly instanceId: string;
+  private _a: RecoveryIdentity | null = null;
+  private readonly _b: ResourceBag;
+  private readonly _c = new ExportActionLock();
+  private _d = false;
+  private _e = false;
+  private _f = false;
+  private _g: Plot2DModel | null = null;
+  private _h: Plot2DView | null = null;
+  private _i: PlotContainerElements | null = null;
+
+  private readonly _0: Plot2DChildOptions;
+  private readonly _2: Services;
+  constructor(containerEl: HTMLElement, options: Plot2DChildOptions) {
     super(containerEl);
-    this.resources = new ResourceBag(options.services.diagnostics);
+    this._0 = options;
+    this._2 = options.services;
+    nextPlot2DInstanceSeq += 1;
+    this.instanceId = `plot2d-inst-${nextPlot2DInstanceSeq}`;
+    this._b = new ResourceBag(options.services.diagnostics);
   }
 
   override onload(): void {
-    this.options.services.diagnostics.inc("instances");
-    this.counted = true;
+    this._2.diagnostics.inc("instances");
+    this._d = true;
     try {
-      const normalizedSource = normalizeSource(this.options.source);
+      const normalizedSource = normalizeSource(this._0.source);
       const sourceHash = hashString(normalizedSource);
-      const key = `${this.options.sourcePath}::${sourceHash}`;
-      const model = this.options.services.plot2dCache.take(key) ?? this.createModel(key, sourceHash);
-      this.model = model;
+      const recoveryIdentity = resolveRecoveryIdentity({
+        containerEl: this.containerEl,
+        sourcePath: this._0.sourcePath,
+        source: this._0.source,
+        sourceHash,
+        sectionInfo: this._0.getSectionInfo(),
+      });
+      this._a = recoveryIdentity;
+      const key = recoveryIdentity.scopeKey;
+      const cachedModel = this._2.plot2dCache.take(key, recoveryIdentity);
+      if (cachedModel !== null) this._2.diagnostics.inc("cacheHits");
+      const rect = typeof this.containerEl.getBoundingClientRect === "function"
+        ? this.containerEl.getBoundingClientRect()
+        : null;
+      const vh = this.containerEl.ownerDocument?.defaultView?.innerHeight ?? 900;
+      const offscreen = rect === null || !(rect.width > 0 && rect.height > 0) || rect.bottom < -200 || rect.top > vh + 200;
+      const canDefer = !isPrintContext(this.containerEl) && this._2.visibility.canObserve(this.containerEl) && offscreen;
+      const model = cachedModel !== null
+        ? this._j(cachedModel, canDefer)
+        : this._l(key, sourceHash, canDefer);
+      model.mountGeneration = (model.mountGeneration ?? 0) + 1;
+      this._g = model;
       const spec = model.compiled.spec;
       const expressions = spec.curves.map((curve) => {
         if (curve.type === "function") return `y = ${curve.y}`;
@@ -157,264 +190,363 @@ export class Plot2DChild extends MarkdownRenderChild {
         title: spec.title,
         subtitle,
         ariaLabel: `2D 函数图：${ariaBody}；x ∈ [${model.xView.min}, ${model.xView.max}]`,
+        resources: this._b,
       });
-      this.container = elements;
+      this._i = elements;
 
-      const defaultStyle = (): PlotStyle => this.options.services.settings().defaultPlotStyle;
-      const lineStart = this.options.getSectionInfo()?.lineStart ?? 0;
+      const defaultStyle = (): PlotStyle => this._2.settings().defaultPlotStyle;
+      const lineStart = this._0.getSectionInfo()?.lineStart ?? 0;
       const view = new Plot2DView({
         model,
         root: elements.root,
         stage: elements.stage,
         staticLayer: elements.staticLayer,
+        legendBar: elements.legendBar,
+        hint: elements.hint,
+        statusBar: elements.statusBar,
         badge: elements.badge,
         readoutBar: elements.readoutBar,
-        scheduler: this.options.services.scheduler,
-        clipId: `fastviz-clip-${hashString(`${key}::${lineStart}`)}`,
-        diagnostics: this.options.services.diagnostics,
-        theme: this.options.services.theme,
+        scheduler: this._2.scheduler,
+        clipId: `fastviz-clip-${hashString(`${key}::${lineStart}::${this.instanceId}`)}`,
+        diagnostics: this._2.diagnostics,
+        theme: this._2.theme,
         defaultStyle,
-        showDiagnosticsBadge: () => this.options.services.settings().showDiagnosticsBadge,
-        isMobile: Boolean(this.options.services.isMobile),
-        visibility: this.options.services.visibility,
+        showDiagnosticsBadge: () => this._2.settings().showDiagnosticsBadge,
+        isMobile: Boolean(this._2.isMobile),
+        visibility: this._2.visibility,
+        instanceId: this.instanceId,
+        generation: model.mountGeneration,
+        materializeModel: () => this._k(model),
       });
-      this.view = view;
-      this.resources.add(() => view.dispose());
+      this._h = view;
+      this._b.add(() => view.dispose());
 
       const toolbar = createToolbar(elements.toolbar, {
         kind: "plot",
-        diagnostics: this.options.services.diagnostics,
+        diagnostics: this._2.diagnostics,
         style: resolvePlot2DStyle(model, defaultStyle()),
         onStyleChange: (style) => view.setStyleOverride(style),
         onEqualizeAspect: () => view.equalizeAspect(),
         onResetView: () => view.resetView(),
-        onCopyPng: () => { void this.copyPng(); },
-        onExportPng: () => { void this.exportPng(); },
-        onSaveView: () => { void this.saveView(); },
+        onCopyPng: () => { void this._n(); },
+        onExportPng: () => { void this._o(false); },
+        onExportAnnotatedPng: () => { void this._o(true); },
+        onSaveView: () => { void this._p(); },
       });
-      this.resources.add(toolbar);
+      this._b.add(toolbar);
 
       if (spec.params.length > 0 || (spec.paramPresets?.length ?? 0) > 0) {
-        const applyParams = (values: number[]): void => {
-          view.setParamValues(values);
-          updateReadoutBar(elements.readoutBar, buildPlot2DReadouts(model));
-        };
-        this.resources.add(createParamControls(elements.params, {
+        const paramControls = createParamControls(elements.params, {
           params: spec.params,
           presets: spec.paramPresets,
-          values: model.paramValues,
-          diagnostics: this.options.services.diagnostics,
-          scheduler: this.options.services.scheduler,
-          onInput: applyParams,
-          onChange: applyParams,
+          values: [...(model.targetParamValues ?? model.paramValues)],
+          diagnostics: this._2.diagnostics,
+          scheduler: this._2.scheduler,
+          onInput: (values) => view.setParamValues(values, false),
+          onChange: (values) => view.setParamValues(values, true),
+        });
+        this._b.add(paramControls);
+        this._b.add(this._2.visibility.observe(elements.stage, (visible) => {
+          if (visible) paramControls.resume("auto");
+          else paramControls.pause("auto");
         }));
       }
 
       updateReadoutBar(elements.readoutBar, buildPlot2DReadouts(model));
+      if (this._2.diagnostics.isEnabled() && model.presentedQuality === "final") {
+        this._2.diagnostics.recordStage("finalFrame", 0, {
+          instanceId: this.instanceId,
+          generation: model.mountGeneration,
+          revision: model.frameRevision,
+          quality: "final",
+          outcome: "ok",
+          work: model.data.length,
+        });
+      }
 
-      if (this.options.services.onSettingsChange !== undefined) {
-        this.resources.add(this.options.services.onSettingsChange((settings) => {
+      if (this._2.onSettingsChange !== undefined) {
+        this._b.add(this._2.onSettingsChange((settings) => {
           toolbar.setStyle(resolvePlot2DStyle(model, settings.defaultPlotStyle));
           view.refreshSettings();
         }));
       }
     } catch (error) {
-      this.failed = true;
-      this.resources.dispose();
-      renderErrorCard(this.containerEl, toFastVizError(error), this.options.source);
+      this._e = true;
+      this._b.dispose();
+      renderErrorCard(this.containerEl, toFastVizError(error), this._0.source);
     }
   }
 
   override onunload(): void {
-    this.resources.dispose();
-    this.view = null;
-    const model = this.model;
+    if (this._f) return;
+    this._f = true;
+    this._b.dispose();
+    this._h = null;
+    const model = this._g;
     if (model !== null) {
-      if (!this.failed) {
+      if (!this._e) {
+        preparePlot2DModelForCache(model);
+        const latestIdentity = resolveRecoveryIdentity({
+          containerEl: this.containerEl,
+          sourcePath: this._0.sourcePath,
+          source: this._0.source,
+          sourceHash: model.sourceHash,
+          sectionInfo: this._0.getSectionInfo(),
+        });
+        const cacheIdentity = latestIdentity.reliable
+          ? latestIdentity
+          : (this._a ?? latestIdentity);
         try {
-          this.options.services.plot2dCache.put(model.key, model);
+          this._2.plot2dCache.put(cacheIdentity.scopeKey, model, cacheIdentity);
         } catch (error) {
           console.error("[FastViz] failed to cache 2D plot model", error);
         }
       }
     }
-    if (this.counted) {
-      this.counted = false;
-      this.options.services.diagnostics.dec("instances");
+    this._a = null;
+    if (this._d) {
+      this._d = false;
+      this._2.diagnostics.dec("instances");
     }
-    this.model = null;
-    this.container = null;
+    this._g = null;
+    this._i = null;
   }
 
-  private createModel(key: string, sourceHash: string): Plot2DModel {
-    const compiled = parsePlot2D(this.options.source, this.options.parseYaml);
+  private _j(model: Plot2DModel, deferSampling = false): Plot2DModel {
+    if (isPlot2DModelComplete(model)) {
+      model.targetParamValues = [...model.paramValues];
+      model.targetRevision = 0;
+      model.frameRevision = 0;
+      model.presentedQuality = "final";
+      model.needsRecompute = false;
+      return model;
+    }
+    if (deferSampling) {
+      model.data = [];
+      model.vectorsData = [];
+      model.pointsData = [];
+      model.fillsData = [];
+      model.riemannData = null;
+      model.vectorFieldData = null;
+      model.targetRevision = 0;
+      model.frameRevision = 0;
+      model.presentedQuality = "preview";
+      model.needsRecompute = true;
+      return model;
+    }
+    return this._k(model);
+  }
+
+  private _k(model: Plot2DModel): Plot2DModel {
+    const diag = this._2.diagnostics;
+    const trace = diag.isEnabled();
+    const tSample = trace ? diag.now() : 0;
+    const targetParams = [...(model.targetParamValues ?? model.paramValues)];
+    const sampled = samplePlot2DInitial(model.compiled, targetParams, {
+      xView: model.xView,
+      yView: model.compiled.spec.y !== null ? model.yView : null,
+      userSeeds: model.userSeeds,
+    });
+    if (trace) {
+      diag.recordStage("sample", diag.now() - tSample, {
+        instanceId: this.instanceId,
+        generation: model.mountGeneration,
+        quality: "final",
+        outcome: "ok",
+        work: sampled.stats.curveSamples + sampled.stats.fillSamples,
+      });
+    }
+
+    model.paramValues = [...targetParams];
+    model.targetParamValues = [...targetParams];
+    model.xView = sampled.xView;
+    model.yView = sampled.yView;
+    model.initialView = { x: { ...sampled.xView }, y: { ...sampled.yView } };
+    model.data = sampled.data;
+    model.vectorsData = sampled.vectorsData;
+    model.pointsData = sampled.pointsData;
+    model.fillsData = sampled.fillsData;
+    model.riemannData = sampled.riemannData;
+    model.vectorFieldData = sampled.vectorFieldData;
+    model.targetRevision = 0;
+    model.frameRevision = 0;
+    model.presentedQuality = "final";
+    model.needsRecompute = false;
+    return model;
+  }
+
+  private _l(key: string, sourceHash: string, deferSampling = false): Plot2DModel {
+    const diag = this._2.diagnostics;
+    const trace = diag.isEnabled();
+    const tParse = trace ? diag.now() : 0;
+    const compiled = parsePlot2D(this._0.source, this._0.parseYaml);
+    if (trace) {
+      diag.recordStage("parse", diag.now() - tParse, { instanceId: this.instanceId, outcome: "ok", work: compiled.curves.length });
+    }
     const paramValues = compiled.spec.params.map((param) => param.value);
-    const extras = samplePlot2DExtras(compiled, paramValues);
-    const riemannData = samplePlot2DRiemann(compiled, paramValues);
-
-    const hasFunctions = compiled.spec.curves.some((curve) => curve.type === "function");
-    const hasVectorField = compiled.vectorField !== null;
-    const allPolar = compiled.spec.curves.length > 0
-      && compiled.spec.curves.every((curve) => curve.type === "polar");
-    const autoFitX = compiled.spec.xExplicit !== true
-      && !hasFunctions
-      && !hasVectorField
-      && (compiled.spec.curves.length > 0
-        || (compiled.spec.vectors?.length ?? 0) > 0
-        || (compiled.spec.points?.length ?? 0) > 0
-        || riemannData !== null);
-
-    let xView = { ...compiled.spec.x };
-    if (__FASTVIZ_DEV__) console.debug(`[FastViz] sample ${key}`);
-    const firstData = samplePlot2D(compiled, paramValues, xView, compiled.spec.y);
-    if (autoFitX) {
-      const hasFiniteGeometry = firstData.some((c) => c.yFinite !== null)
-        || extras.vectors.some((v) => v.valid)
-        || extras.points.some((p) => p.valid)
-        || (riemannData !== null && Number.isFinite(riemannData.domain.min));
-      if (hasFiniteGeometry) {
-        xView = automaticPlot2DXRange(firstData, extras.vectors, extras.points, riemannData);
-      }
-    }
-
-    const firstFills = samplePlot2DFills(compiled, paramValues, xView);
-    let yView = compiled.spec.y !== null
-      ? { ...compiled.spec.y }
-      : (hasVectorField
-        && compiled.spec.curves.length === 0
-        && extras.vectors.length === 0
-        && extras.points.length === 0
-        && firstFills.length === 0
-        && riemannData === null)
-        ? { ...xView }
-        : automaticPlot2DYRange(firstData, extras.vectors, extras.points, firstFills, riemannData);
-
-    // Polar grid / polar-only scenes auto-fit a 1:1 square range when x & yRange are omitted.
-    if (compiled.spec.xExplicit !== true && compiled.spec.y === null && (compiled.spec.polarGrid === true || allPolar)) {
-      const cx = (xView.min + xView.max) * 0.5;
-      const cy = (yView.min + yView.max) * 0.5;
-      const halfSpan = Math.max(xView.max - xView.min, yView.max - yView.min) * 0.5;
-      if (Number.isFinite(halfSpan) && halfSpan > 0) {
-        xView = { min: cx - halfSpan, max: cx + halfSpan };
-        yView = { min: cy - halfSpan, max: cy + halfSpan };
-      }
-    }
-
-    const needResampleCurves = compiled.spec.y === null || autoFitX;
-    const data = needResampleCurves
-      ? samplePlot2D(compiled, paramValues, xView, yView)
-      : firstData;
-    const fillsData = needResampleCurves
-      ? samplePlot2DFills(compiled, paramValues, xView)
-      : firstFills;
-    const userSeeds: Array<[number, number]> = [];
-    const vectorFieldData = samplePlot2DVectorField(compiled, paramValues, xView, yView, userSeeds);
-
-    return {
+    const xView = { ...compiled.spec.x };
+    const yView = compiled.spec.y !== null ? { ...compiled.spec.y } : { min: -1, max: 1 };
+    const model: Plot2DModel = {
       kind: "plot",
       key,
       sourceHash,
       compiled,
       paramValues,
+      targetParamValues: [...paramValues],
+      mountGeneration: 0,
+      targetRevision: 0,
+      frameRevision: 0,
+      presentedQuality: deferSampling ? "preview" : "final",
+      needsRecompute: deferSampling,
       styleOverride: null,
       styleReset: false,
       hiddenCurves: new Set<number>(),
       xView,
       yView,
       initialView: { x: { ...xView }, y: { ...yView } },
-      data,
-      vectorsData: extras.vectors,
-      pointsData: extras.points,
-      fillsData,
-      riemannData,
-      vectorFieldData,
-      userSeeds,
+      data: [],
+      vectorsData: [],
+      pointsData: [],
+      fillsData: [],
+      riemannData: null,
+      vectorFieldData: null,
+      userSeeds: [],
     };
+    if (deferSampling) return model;
+    if (__FASTVIZ_DEV__) console.debug(`[FastViz] sample ${key}`);
+    return this._k(model);
   }
 
-  private async copyPng(): Promise<void> {
-    const model = this.model;
-    const container = this.container;
-    if (model === null || container === null) return;
-    await copyStaticPngWithFallback({
-      app: this.options.app,
-      sourcePath: this.options.sourcePath,
-      sourceHash: model.sourceHash,
-      layer: container.staticLayer,
-      backgroundColor: this.options.services.theme.current.backgroundColor,
-      isMobile: this.options.services.isMobile,
-      logLabel: "2D PNG",
-    });
-  }
-
-  private async exportPng(): Promise<void> {
-    const model = this.model;
-    const container = this.container;
-    if (model === null || container === null) return;
-    await exportStaticPngToVault({
-      app: this.options.app,
-      sourcePath: this.options.sourcePath,
-      sourceHash: model.sourceHash,
-      layer: container.staticLayer,
-      backgroundColor: this.options.services.theme.current.backgroundColor,
-      logLabel: "2D PNG",
-    });
-  }
-
-  private async saveView(): Promise<void> {
-    const model = this.model;
-    if (model === null) return;
-    const overrides = buildPlot2DSaveOverrides(model);
-    const allowedChanges = buildPlot2DAllowedChanges(model);
-    let fullCandidate: string;
-    try {
-      fullCandidate = stringifyYaml(plot2dToYamlObject(model.compiled.spec, overrides)).trimEnd();
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      new Notice(getUiStrings().notices.saveFailed(message));
-      return;
+  private _m(model: Plot2DModel): Plot2DLockedTarget {
+    if (this._h === null || this._f) {
+      throw new ExportTargetCancelledError("unloaded");
     }
-    const plan = planPlot2DSave(this.options.source, allowedChanges, fullCandidate, this.options.parseYaml);
-    if (plan.mode === "invalid") {
-      new Notice(getUiStrings().notices.saveFailed(plan.validation?.summary ?? "候选配置复验失败"));
-      return;
+    const target = this._h.captureLockedTarget();
+    if (!this._h.flushLockedTarget(target)) {
+      throw new ExportTargetCancelledError("superseded");
     }
-    if (plan.mode === "needs-preview") {
-      await saveViewWithPreview(
-        this.options.app,
-        this.options.sourcePath,
-        this.options.getSectionInfo,
-        this.options.source,
+    if (this._f || this._g !== model) {
+      throw new ExportTargetCancelledError("unloaded");
+    }
+    return target;
+  }
+
+  private async _n(): Promise<void> {
+    const model = this._g;
+    const container = this._i;
+    if (model === null || container === null || this._f) return;
+    await this._c.run(async () => {
+      try {
+        this._m(model);
+      } catch (error) {
+        if (error instanceof ExportTargetCancelledError) {
+          if (error.reason !== "unloaded") new Notice(error.message);
+          return;
+        }
+        throw error;
+      }
+      await copyStaticPngWithFallback({
+        app: this._0.app,
+        sourcePath: this._0.sourcePath,
+        sourceHash: model.sourceHash,
+        layer: container.staticLayer,
+        backgroundColor: this._2.theme.current.backgroundColor,
+        shouldAbort: () => this._f || this._g !== model,
+        isMobile: this._2.isMobile,
+        logLabel: "2D PNG",
+      });
+    }, { root: container.root, toolbar: container.toolbar });
+  }
+
+  private async _o(annotated = false): Promise<void> {
+    const model = this._g;
+    const container = this._i;
+    if (model === null || container === null || this._f) return;
+    await this._c.run(async () => {
+      try {
+        this._m(model);
+      } catch (error) {
+        if (error instanceof ExportTargetCancelledError) {
+          if (error.reason !== "unloaded") new Notice(error.message);
+          return;
+        }
+        throw error;
+      }
+      const theme = this._2.theme.current;
+      await exportStaticPngToVault({
+        app: this._0.app,
+        sourcePath: this._0.sourcePath,
+        sourceHash: model.sourceHash,
+        layer: container.staticLayer,
+        backgroundColor: theme.backgroundColor,
+        annotated: annotated ? buildAnnotatedExportConfig(container.root, theme) : undefined,
+        shouldAbort: () => this._f || this._g !== model,
+        logLabel: "2D PNG",
+      });
+    }, { root: container.root, toolbar: container.toolbar });
+  }
+
+  private async _p(): Promise<void> {
+    const model = this._g;
+    const container = this._i;
+    if (model === null || this._f) return;
+    await this._c.run(async () => {
+      let target: Plot2DLockedTarget;
+      try {
+        target = this._m(model);
+      } catch (error) {
+        if (error instanceof ExportTargetCancelledError) {
+          if (error.reason !== "unloaded") new Notice(error.message);
+          return;
+        }
+        throw error;
+      }
+      const overrides = buildPlot2DSaveOverrides(model, target);
+      const allowedChanges = buildPlot2DAllowedChanges(model, target);
+      let fullCandidate: string;
+      try {
+        fullCandidate = stringifyYaml(plot2dToYamlObject(model.compiled.spec, overrides)).trimEnd();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        new Notice(getUiStrings().notices.saveFailed(message));
+        return;
+      }
+      const plan = planPlot2DSave(this._0.source, allowedChanges, fullCandidate, this._0.parseYaml);
+      if (plan.mode === "invalid") {
+        new Notice(getUiStrings().notices.saveFailed(plan.validation?.summary ?? "候选配置复验失败"));
+        return;
+      }
+      const validateCandidate = (candidate: string) => validatePlot2DCandidate(
+        this._0.source,
+        candidate,
+        this._0.parseYaml,
+        allowedChanges,
+      );
+      if (plan.mode === "needs-preview") {
+        await saveViewWithPreview(
+          this._0.app,
+          this._0.sourcePath,
+          this._0.getSectionInfo,
+          this._0.source,
+          plan.candidateBody,
+          "plot",
+          {
+            reasonText: plan.reasonText,
+            isL1ToL2: plan.reason === "l1-to-l2",
+            validateCandidate,
+          },
+        );
+        return;
+      }
+      await saveViewToBlock(
+        this._0.app,
+        this._0.sourcePath,
+        this._0.getSectionInfo,
+        this._0.source,
         plan.candidateBody,
         "plot",
-        {
-          reasonText: plan.reasonText,
-          isL1ToL2: plan.reason === "l1-to-l2",
-          validateCandidate: (candidate) => validatePlot2DCandidate(
-            this.options.source,
-            candidate,
-            this.options.parseYaml,
-            allowedChanges,
-          ),
-        },
+        { validateCandidate },
       );
-      return;
-    }
-    await saveViewToBlock(
-      this.options.app,
-      this.options.sourcePath,
-      this.options.getSectionInfo,
-      this.options.source,
-      plan.candidateBody,
-      "plot",
-      {
-        validateCandidate: (candidate) => validatePlot2DCandidate(
-          this.options.source,
-          candidate,
-          this.options.parseYaml,
-          allowedChanges,
-        ),
-      },
-    );
+    }, { root: container?.root, toolbar: container?.toolbar });
   }
 }

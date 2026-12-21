@@ -1,12 +1,18 @@
+import {
+  CAMERA_MAX_DISTANCE,
+  CAMERA_MAX_PITCH,
+  CAMERA_MIN_DISTANCE,
+  CAMERA_MIN_PITCH,
+} from "../../core/math";
 import { clearLiveSnapshot, type Plot3DModel } from "../../core/runtime/plotModel";
 import type { ResourceBag } from "../../core/runtime/resourceBag";
 import type { View3D } from "../../core/types";
 
 const ORBIT_SENSITIVITY = 0.45;
-const MIN_PITCH = -89;
-const MAX_PITCH = 89;
-const MIN_DISTANCE = 1.2;
-const MAX_DISTANCE = 10;
+const MIN_PITCH = CAMERA_MIN_PITCH;
+const MAX_PITCH = CAMERA_MAX_PITCH;
+const MIN_DISTANCE = CAMERA_MIN_DISTANCE;
+const MAX_DISTANCE = CAMERA_MAX_DISTANCE;
 const TAP_SLOP_PX = 10;
 
 interface PointerPoint {
@@ -248,6 +254,7 @@ export class Plot3DStaticOrbit {
 
     const current = this.options.model.view;
     this.options.model.view = {
+      ...current,
       yaw: current.yaw - dx * ORBIT_SENSITIVITY,
       pitch: clamp(current.pitch + dy * ORBIT_SENSITIVITY, MIN_PITCH, MAX_PITCH),
       distance: current.distance,

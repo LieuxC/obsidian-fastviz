@@ -47,6 +47,11 @@ describe("bilingual UI i18n facade", () => {
       expect(s.stepPlayer.stepCounter(2, 5, "Visit").length).toBeGreaterThan(0);
       expect(s.notices.pngExported("a.png")).toContain("a.png");
       expect(s.notices.pngCopyFailed("err")).toContain("err");
+      expect(s.toolbar.more.length).toBeGreaterThan(0);
+      expect(s.toolbar.moreAria(s.chartNames.plot).length).toBeGreaterThan(0);
+      expect(s.toolbar.moreMenuAria(s.chartNames.plot).length).toBeGreaterThan(0);
+      expect(s.toolbar.help.length).toBeGreaterThan(0);
+      expect(s.toolbar.helpAria(s.chartNames.plot).length).toBeGreaterThan(0);
       expect(s.savePreview.title.length).toBeGreaterThan(0);
       expect(s.savePreview.confirmBtn.length).toBeGreaterThan(0);
       expect(s.savePreview.cancelBtn.length).toBeGreaterThan(0);
@@ -54,6 +59,21 @@ describe("bilingual UI i18n facade", () => {
       expect(s.savePreview.copyFailedNotice.length).toBeGreaterThan(0);
       expect(s.savePreview.noPreviewNotice.length).toBeGreaterThan(0);
       expect(s.savePreview.semanticInvalidNotice.length).toBeGreaterThan(0);
+      // S4.1d: implicit sampling strings exist, guide range/resolution tuning, and never claim "no solution"
+      const imp = s.implicitSampling;
+      for (const text of [
+        imp.partial2d(3),
+        imp.partial3d(3),
+        imp.budgetExhausted2d,
+        imp.budgetExhausted3d,
+        imp.unresolved2d,
+        imp.unresolved3d,
+        imp.empty2d,
+        imp.empty3d,
+      ]) {
+        expect(text.length).toBeGreaterThan(0);
+        expect(text).not.toMatch(/无解|no solution/i);
+      }
     }
   });
 });

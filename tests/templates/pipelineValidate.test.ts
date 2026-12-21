@@ -1,4 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+vi.mock("obsidian", () => ({
+  MarkdownRenderChild: class {
+    constructor(public containerEl: HTMLElement) {}
+    onload(): void {}
+    onunload(): void {}
+  },
+  Notice: class {},
+  Modal: class {},
+}));
+import { TemplateChild } from "../../obsidian/templateChild";
+import { createPipelinePalette } from "../../src/templates/pipeline/palette";
 import { PipelineInstance } from "../../src/templates/pipeline/pipelineInstance";
 import { diagnosePipelineSchedule, parsePipelineData, validatePipelineData } from "../../src/templates/pipeline/validate";
 import { createMockDom, createMockServices, type MockElement } from "../sandbox/domStub";
@@ -407,6 +418,175 @@ describe("validatePipelineData", () => {
       expect(banner?.textContent).toContain("ms");
       inst.dispose();
     }
+  });
+
+  it("S8.7a: syncs topology & timeline selection, kind abbreviations, tiny-event hit test, conflict rendering, 5000-event stress, and slow-load cancellation", async () => {
+    const validated = validatePipelineData({
+      schemaVersion: 1,
+      template: "pipeline-schedule",
+      title: "S8.7a Sync & Conflict",
+      topology: { stages: 2, devicesPerStage: 2, layout: "isometric", stageLabels: ["Encoder", "Decoder"] },
+      schedule: {
+        timeUnit: "ms",
+        events: [
+          { id: "e_base", stage: 1, batch: 0, kind: "forward", start: 0, duration: 20, devices: [1] },
+          // Same-start legal overlap on device 2 (no dependsOn -> NOT a conflict)
+          { id: "e_legal_overlap", stage: 1, batch: 1, kind: "custom_sync", start: 0, duration: 20, devices: [2] },
+          // Tiny event (0.05ms in 100ms span)
+          { id: "e_tiny", stage: 1, batch: 2, kind: "comm", start: 50, duration: 0.05, devices: [1] },
+          // Illegal early start depending on e_base (ends at 20, starts at 15 -> 5ms conflict)
+          { id: "e_conflict", stage: 2, batch: 0, kind: "backward", start: 15, duration: 25, devices: [2], dependsOn: ["e_base"] },
+          { id: "e_tail", stage: 2, batch: 1, kind: "optimizer", start: 90, duration: 10, devices: [1, 2] },
+        ],
+        kinds: {
+          forward: { label: "Forward", color: "#2563eb" },
+          custom_sync: { label: "AllReduce", color: "#0d9488" },
+        },
+      },
+    });
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+    expect(validated.scheduleValid).toBe(false);
+    expect(validated.diagnostics.timingViolations).toHaveLength(1);
+    expect(validated.diagnostics.timingViolations[0]?.eventId).toBe("e_conflict");
+    // Legal overlap is NOT reported as a conflict
+    expect(validated.diagnostics.timingViolations.some((v) => v.eventId === "e_legal_overlap")).toBe(false);
+
+    const palette = createPipelinePalette(validated.data);
+    expect(palette.colorByKind.get("custom_sync")).toBe("#0d9488");
+    expect(palette.abbrByKind.get("forward")).toBe("F");
+    expect(palette.abbrByKind.get("backward")).toBe("B");
+    expect(palette.abbrByKind.get("comm")).toBe("C");
+    expect(palette.abbrByKind.get("custom_sync")).toBe("A");
+
+    const { doc, host } = createMockDom();
+    const origCreate = doc.createElement.bind(doc);
+    const patchCanvas = (el: MockElement): MockElement => {
+      (el as unknown as { getContext?: () => null }).getContext = () => null;
+      return el;
+    };
+    (doc as unknown as {
+      createElement: (tag: string) => MockElement;
+      createElementNS: (ns: string, tag: string) => MockElement;
+    }).createElement = (tag: string) => patchCanvas(origCreate(tag));
+    (doc as unknown as { createElementNS: (ns: string, tag: string) => MockElement }).createElementNS = (
+      _ns: string,
+      tag: string,
+    ) => patchCanvas(origCreate(tag));
+    const env = createMockServices();
+    const inst = new PipelineInstance({
+      data: validated.data,
+      height: 480,
+      scheduler: env.services.scheduler,
+      theme: env.services.theme,
+      diagnostics: env.services.diagnostics,
+    });
+    inst.mount(host);
+    const mockHost = host as unknown as MockElement;
+
+    // Kind legend includes text abbreviations for grayscale/color-blind legibility
+    const abbrBadges = mockHost.findAll((el) => el.classList.contains("fastviz-pipeline-kind-abbr"));
+    expect(abbrBadges.map((b) => b.textContent)).toContain("A");
+    expect(abbrBadges.map((b) => b.textContent)).toContain("F");
+
+    // Device glyphs in TopologyView have labels and clicking device (stage 2, device 2) selects e_conflict
+    const s2d2 = mockHost.findAll((el) => el.classList.contains("fastviz-pipeline-device"))
+      .find((el) => el.getAttribute("data-stage") === "2" && el.getAttribute("data-device") === "2");
+    expect(s2d2).toBeDefined();
+    s2d2?.dispatchEvent({ type: "click" });
+    await Promise.resolve();
+    const snapAfterClick = inst.snapshot();
+    expect(snapAfterClick.selectedEventId).toBe("e_conflict");
+    expect(snapAfterClick.time).toBe(15);
+
+    const detail = mockHost.querySelector(".fastviz-pipeline-detail");
+    expect(detail?.textContent).toContain("e_conflict");
+    expect(detail?.textContent).toContain("ms");
+    expect(detail?.textContent).toContain("Decoder");
+    expect(detail?.textContent).toContain("D2");
+    expect(detail?.textContent).toContain("e_base");
+    expect(detail?.classList.contains("is-conflict")).toBe(true);
+
+    // Tiny event expanded hit test: click 2px off-center from tiny event at t=50 (stage 1) still hits e_tiny
+    const overlay = mockHost.querySelector(".fastviz-pipeline-timeline-overlay")!;
+    (overlay as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () => ({
+      left: 0, top: 0, width: 640, height: 100, right: 640, bottom: 100, x: 0, y: 0, toJSON: () => ({}),
+    });
+    // plotWidth = 640 - 82 - 12 = 546; t=50 / 100 -> x = 82 + 273 = 355; click at x=357 (+2px) on stage 1 (y=20)
+    overlay.dispatchEvent({ type: "pointerdown", button: 0, pointerId: 1, clientX: 357, clientY: 20 });
+    overlay.dispatchEvent({ type: "pointerup", button: 0, pointerId: 1, clientX: 357, clientY: 20 });
+    await Promise.resolve();
+    expect(inst.snapshot().selectedEventId).toBe("e_tiny");
+    // Real duration is NEVER mutated
+    expect(validated.data.schedule.events.find((e) => e.id === "e_tiny")?.duration).toBe(0.05);
+    expect(detail?.textContent).toContain("0.05 ms");
+
+    // Snapshot/restore preserves selectedEventId
+    const savedSnap = inst.snapshot();
+    inst.restore({ time: 0, stepIndex: null, selectedEventId: "e_base" });
+    expect(inst.snapshot().selectedEventId).toBe("e_base");
+    inst.restore(savedSnap);
+    expect(inst.snapshot().selectedEventId).toBe("e_tiny");
+    inst.dispose();
+
+    // 5000-event stress sample loads & disposes within reasonable budget
+    const stressEvents = Array.from({ length: 5000 }, (_, i) => ({
+      id: `ev_${i}`,
+      stage: (i % 4) + 1,
+      batch: Math.floor(i / 4),
+      kind: i % 2 === 0 ? "forward" : "backward",
+      start: i * 0.5,
+      duration: 0.4,
+    }));
+    const stressStart = performance.now();
+    const stressValidated = validatePipelineData({
+      schemaVersion: 1,
+      template: "pipeline-schedule",
+      topology: { stages: 4, devicesPerStage: 2 },
+      schedule: { timeUnit: "ms", events: stressEvents },
+    });
+    expect(stressValidated.ok).toBe(true);
+    if (stressValidated.ok) {
+      const stressInst = new PipelineInstance({
+        data: stressValidated.data,
+        height: 480,
+        scheduler: env.services.scheduler,
+        theme: env.services.theme,
+        diagnostics: env.services.diagnostics,
+      });
+      stressInst.mount(host);
+      const stressMs = performance.now() - stressStart;
+      expect(stressMs).toBeLessThan(3000);
+      stressInst.dispose();
+    }
+
+    // Slow-load cancellation: unloading TemplateChild before slow read resolves does NOT mount stale diagram
+    let resolveSlowRead: (v: string) => void = () => undefined;
+    const slowApp = {
+      vault: {
+        getAbstractFileByPath: () => ({ path: "slow.json", stat: { size: 200 } }),
+        cachedRead: () => new Promise<string>((resolve) => { resolveSlowRead = resolve; }),
+        on: () => ({}),
+        offref: () => undefined,
+      },
+      metadataCache: {
+        getFirstLinkpathDest: () => ({ path: "slow.json", stat: { size: 200 } }),
+      },
+    };
+    const { host: slowHost } = createMockDom();
+    const child = new TemplateChild(slowHost, {
+      source: "template: pipeline-schedule\ndata: slow.json",
+      sourcePath: "note.md",
+      app: slowApp as never,
+      parseYaml: () => ({ template: "pipeline-schedule", data: "slow.json" }),
+      services: env.services,
+    });
+    child.onload();
+    child.onunload();
+    resolveSlowRead(JSON.stringify(validPayload()));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect((slowHost as unknown as MockElement).querySelector(".fastviz-pipeline")).toBeNull();
   });
 });
 

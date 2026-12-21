@@ -1,5 +1,5 @@
 import { FastVizError } from "../core/errors";
-import type { Colormap } from "../core/types";
+import type { Colormap, Range } from "../core/types";
 
 const FRESH = ["#1e40af", "#0284c7", "#0d9488", "#2dd4bf", "#86efac", "#fef08a"];
 const OCEAN = ["#0f172a", "#1e3a8a", "#0369a1", "#06b6d4", "#5eead4", "#e0f2fe"];
@@ -67,4 +67,25 @@ export function sampleColormap(name: Colormap, t: number, out: Float32Array, off
   out[offset] = (lowColor[0] ?? 0) + ((highColor[0] ?? 0) - (lowColor[0] ?? 0)) * amount;
   out[offset + 1] = (lowColor[1] ?? 0) + ((highColor[1] ?? 0) - (lowColor[1] ?? 0)) * amount;
   out[offset + 2] = (lowColor[2] ?? 0) + ((highColor[2] ?? 0) - (lowColor[2] ?? 0)) * amount;
+}
+
+/** Unified mapping from raw z value to normalized height t ∈ [0, 1], with safe handling for constant/degenerate z domains. */
+export function normalizeZToT(z: number, zRange: Range): number {
+  if (!Number.isFinite(z) || !Number.isFinite(zRange.min) || !Number.isFinite(zRange.max)) return 0.5;
+  const span = zRange.max - zRange.min;
+  if (!(span > 1e-12) || !Number.isFinite(span)) return 0.5;
+  const t = (z - zRange.min) / span;
+  return t <= 0 ? 0 : t >= 1 ? 1 : t;
+}
+
+/** IEC 61966-2-1 exact sRGB [0, 1] to Linear-sRGB [0, 1] transfer. */
+export function srgbChannelToLinear(c: number): number {
+  const clamped = c <= 0 ? 0 : c >= 1 ? 1 : c;
+  return clamped <= 0.04045 ? clamped / 12.92 : Math.pow((clamped + 0.055) / 1.055, 2.4);
+}
+
+/** IEC 61966-2-1 exact Linear-sRGB [0, 1] to sRGB [0, 1] transfer. */
+export function linearChannelToSrgb(c: number): number {
+  const clamped = c <= 0 ? 0 : c >= 1 ? 1 : c;
+  return clamped <= 0.0031308 ? clamped * 12.92 : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
 }

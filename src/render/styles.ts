@@ -1,11 +1,16 @@
+import { formatAxisTicks } from "../core/math";
 import {
   STYLE_DEFAULT_COLORMAP,
   type Colormap,
+  type Curve2D,
   type Plot3DFinish,
   type Plot3DSpec,
   type PlotStyle,
+  type Range,
   type ThemeInfo,
 } from "../core/types";
+import { colormapCssGradient } from "./colormap";
+import { contrastRatio, parseCssColor } from "./theme";
 
 export interface PlotStylePreset {
   readonly id: PlotStyle;
@@ -74,101 +79,46 @@ const CURVE_PALETTES: Readonly<Record<PlotStyle, { light: readonly string[]; dar
     dark: ["#38bdf8", "#2dd4bf", "#818cf8", "#60a5fa", "#5eead4", "#a5b4fc", "#7dd3fc", "#67e8f9"],
   },
   sunset: {
-    light: ["#e11d48", "#ea580c", "#9333ea", "#d97706", "#db2777", "#dc2626", "#7c3aed", "#ca8a04"],
+    light: ["#e11d48", "#ea580c", "#9333ea", "#d97706", "#db2777", "#dc2626", "#7c3aed", "#92400e"],
     dark: ["#fb7185", "#fb923c", "#c084fc", "#fbbf24", "#f472b6", "#f87171", "#a78bfa", "#facc15"],
   },
   academic: {
-    light: ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#332288", "#882255"],
+    light: ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#996500", "#147da5", "#332288", "#882255"],
     dark: ["#56B4E9", "#f48c42", "#2dd4bf", "#e89ac7", "#F0E442", "#7cc6f2", "#8899ee", "#d46a9e"],
   },
   monochrome: {
-    light: ["#0f172a", "#475569", "#0284c7", "#64748b", "#334155", "#0369a1", "#1e293b", "#94a3b8"],
-    dark: ["#f8fafc", "#94a3b8", "#38bdf8", "#cbd5e1", "#64748b", "#7dd3fc", "#e2e8f0", "#475569"],
+    light: ["#0f172a", "#475569", "#0284c7", "#64748b", "#334155", "#0369a1", "#1e293b", "#303030"],
+    dark: ["#f8fafc", "#94a3b8", "#38bdf8", "#cbd5e1", "#64748b", "#7dd3fc", "#e2e8f0", "#919191"],
   },
+};
+
+const STYLE_TUNING: Readonly<Record<PlotStyle, readonly [number, number, number, number, number, number, number, number, number]>> = {
+  // [strokeW, glowLight, glowDark, contourLight, contourDark, floorLight, floorDark, shininess, specularHex]
+  fresh: [2.35, 0.14, 0.22, 0.09, 0.12, 0.55, 0.42, 32, 0x2a3a44],
+  ocean: [2.35, 0.14, 0.24, 0.09, 0.13, 0.55, 0.45, 38, 0x264057],
+  sunset: [2.35, 0.14, 0.22, 0.08, 0.10, 0.52, 0.40, 28, 0x3d2838],
+  academic: [2.0, 0, 0, 0, 0, 0.65, 0.50, 18, 0x181818],
+  monochrome: [2.1, 0.06, 0.12, 0.13, 0.16, 0.50, 0.38, 22, 0x222222],
 };
 
 export function getPlotStylePreset(style: PlotStyle, theme: ThemeInfo): PlotStylePreset {
   const isDark = theme.mode === "dark";
   const palette = CURVE_PALETTES[style];
-  const contourColor = isDark ? "#f8fafc" : "#0f172a";
-
-  switch (style) {
-    case "fresh":
-      return {
-        id: style,
-        label: PLOT_STYLE_LABELS[style],
-        shortLabel: PLOT_STYLE_SHORT_LABELS[style],
-        colormap: STYLE_DEFAULT_COLORMAP[style],
-        curveColors: isDark ? palette.dark : palette.light,
-        curveStrokeWidth: 2.35,
-        curveGlowOpacity: isDark ? 0.22 : 0.14,
-        contourOpacity: isDark ? 0.12 : 0.09,
-        contourColor,
-        floorGridOpacity: isDark ? 0.42 : 0.55,
-        shininess: 32,
-        specularColor: 0x2a3a44,
-      };
-    case "ocean":
-      return {
-        id: style,
-        label: PLOT_STYLE_LABELS[style],
-        shortLabel: PLOT_STYLE_SHORT_LABELS[style],
-        colormap: STYLE_DEFAULT_COLORMAP[style],
-        curveColors: isDark ? palette.dark : palette.light,
-        curveStrokeWidth: 2.35,
-        curveGlowOpacity: isDark ? 0.24 : 0.14,
-        contourOpacity: isDark ? 0.13 : 0.09,
-        contourColor,
-        floorGridOpacity: isDark ? 0.45 : 0.55,
-        shininess: 38,
-        specularColor: 0x264057,
-      };
-    case "sunset":
-      return {
-        id: style,
-        label: PLOT_STYLE_LABELS[style],
-        shortLabel: PLOT_STYLE_SHORT_LABELS[style],
-        colormap: STYLE_DEFAULT_COLORMAP[style],
-        curveColors: isDark ? palette.dark : palette.light,
-        curveStrokeWidth: 2.35,
-        curveGlowOpacity: isDark ? 0.22 : 0.14,
-        contourOpacity: isDark ? 0.10 : 0.08,
-        contourColor,
-        floorGridOpacity: isDark ? 0.40 : 0.52,
-        shininess: 28,
-        specularColor: 0x3d2838,
-      };
-    case "academic":
-      return {
-        id: style,
-        label: PLOT_STYLE_LABELS[style],
-        shortLabel: PLOT_STYLE_SHORT_LABELS[style],
-        colormap: STYLE_DEFAULT_COLORMAP[style],
-        curveColors: isDark ? palette.dark : palette.light,
-        curveStrokeWidth: 2.0,
-        curveGlowOpacity: 0,
-        contourOpacity: 0,
-        contourColor,
-        floorGridOpacity: isDark ? 0.50 : 0.65,
-        shininess: 18,
-        specularColor: 0x181818,
-      };
-    case "monochrome":
-      return {
-        id: style,
-        label: PLOT_STYLE_LABELS[style],
-        shortLabel: PLOT_STYLE_SHORT_LABELS[style],
-        colormap: STYLE_DEFAULT_COLORMAP[style],
-        curveColors: isDark ? palette.dark : palette.light,
-        curveStrokeWidth: 2.1,
-        curveGlowOpacity: isDark ? 0.12 : 0.06,
-        contourOpacity: isDark ? 0.16 : 0.13,
-        contourColor,
-        floorGridOpacity: isDark ? 0.38 : 0.50,
-        shininess: 22,
-        specularColor: 0x222222,
-      };
-  }
+  const t = STYLE_TUNING[style];
+  return {
+    id: style,
+    label: PLOT_STYLE_LABELS[style],
+    shortLabel: PLOT_STYLE_SHORT_LABELS[style],
+    colormap: STYLE_DEFAULT_COLORMAP[style],
+    curveColors: isDark ? palette.dark : palette.light,
+    curveStrokeWidth: t[0],
+    curveGlowOpacity: isDark ? t[2] : t[1],
+    contourOpacity: isDark ? t[4] : t[3],
+    contourColor: isDark ? "#f8fafc" : "#0f172a",
+    floorGridOpacity: isDark ? t[6] : t[5],
+    shininess: t[7],
+    specularColor: t[8],
+  };
 }
 
 export interface SandboxPalette {
@@ -198,45 +148,19 @@ const STYLE_ACCENTS: Readonly<Record<PlotStyle, { light: string; dark: string }>
   monochrome: { light: "#64748b", dark: "#94a3b8" },
 };
 
-function parseCssColorRgb(color: string): [number, number, number] | null {
-  const trimmed = color.trim();
-  if (/^#[0-9a-f]{3}$/i.test(trimmed)) {
-    const r = Number.parseInt(`${trimmed[1] ?? "0"}${trimmed[1] ?? "0"}`, 16);
-    const g = Number.parseInt(`${trimmed[2] ?? "0"}${trimmed[2] ?? "0"}`, 16);
-    const b = Number.parseInt(`${trimmed[3] ?? "0"}${trimmed[3] ?? "0"}`, 16);
-    return [r, g, b];
-  }
-  if (/^#[0-9a-f]{6}$/i.test(trimmed)) {
-    const r = Number.parseInt(trimmed.slice(1, 3), 16);
-    const g = Number.parseInt(trimmed.slice(3, 5), 16);
-    const b = Number.parseInt(trimmed.slice(5, 7), 16);
-    return [r, g, b];
-  }
-  const rgbMatch = /^rgba?\(\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})(?:\s*[,/]\s*[\d.]+%?)?\s*\)$/i.exec(trimmed);
-  if (rgbMatch !== null) {
-    const r = Math.min(255, Math.max(0, Number(rgbMatch[1])));
-    const g = Math.min(255, Math.max(0, Number(rgbMatch[2])));
-    const b = Math.min(255, Math.max(0, Number(rgbMatch[3])));
-    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
-      return [r, g, b];
-    }
-  }
-  return null;
-}
-
 function rgbToHex(rgb: readonly [number, number, number]): string {
   const channel = (n: number): string => Math.min(255, Math.max(0, Math.round(n))).toString(16).padStart(2, "0");
   return `#${channel(rgb[0])}${channel(rgb[1])}${channel(rgb[2])}`;
 }
 
 function blendColors(base: string, target: string, ratio: number, fallback: string): string {
-  const a = parseCssColorRgb(base);
-  const b = parseCssColorRgb(target);
+  const a = parseCssColor(base);
+  const b = parseCssColor(target);
   if (a === null || b === null) return fallback;
   return rgbToHex([
-    a[0] + (b[0] - a[0]) * ratio,
-    a[1] + (b[1] - a[1]) * ratio,
-    a[2] + (b[2] - a[2]) * ratio,
+    a.r + (b.r - a.r) * ratio,
+    a.g + (b.g - a.g) * ratio,
+    a.b + (b.b - a.b) * ratio,
   ]);
 }
 
@@ -274,6 +198,134 @@ export function getSandboxStylePalette(
     c4: curvePalette[3] ?? "#f59e0b",
     c5: curvePalette[4] ?? "#8b5cf6",
     c6: curvePalette[5] ?? "#06b6d4",
+  };
+}
+
+export interface ResolvedCurveAppearance {
+  readonly seriesId: string;
+  readonly originalIndex: number;
+  readonly seriesCount: number;
+  readonly color: string;
+  readonly explicitColor: boolean;
+  readonly lowContrastColor: boolean;
+  readonly strokeWidth: number;
+  readonly explicitWidth: boolean;
+  readonly opacity: number;
+  readonly explicitOpacity: boolean;
+  readonly dashArray: string | null;
+  readonly hasGlow: boolean;
+  readonly glowWidth: number;
+  readonly glowOpacity: number;
+  readonly shortLabel: string;
+  readonly fullLabel: string;
+}
+
+export const AUTO_REUSE_DASH_PATTERNS = ["9 4", "4 3", "9 3 2 3", "2 3"] as const;
+
+export function formatCurveLabels(curve: Curve2D | undefined, originalIndex: number): { shortLabel: string; fullLabel: string } {
+  if (curve === undefined) {
+    const fallback = `#${originalIndex + 1}`;
+    return { shortLabel: fallback, fullLabel: fallback };
+  }
+  if (curve.label !== undefined) {
+    const full = curve.label;
+    const short = full.length > 28 ? `${full.slice(0, 26)}…` : full;
+    return { shortLabel: short, fullLabel: full };
+  }
+  if (curve.type === "function") {
+    const full = `y = ${curve.y}`;
+    const short = curve.y.length > 26 ? `y = ${curve.y.slice(0, 24)}…` : full;
+    return { shortLabel: short, fullLabel: full };
+  }
+  if (curve.type === "polar") {
+    const full = `r = ${curve.r}`;
+    const short = curve.r.length > 26 ? `r = ${curve.r.slice(0, 24)}…` : full;
+    return { shortLabel: short, fullLabel: full };
+  }
+  if (curve.type === "implicit") {
+    const full = curve.expr.includes("=") ? curve.expr : `${curve.expr} = ${curve.iso ?? 0}`;
+    const short = full.length > 28 ? `${full.slice(0, 26)}…` : full;
+    return { shortLabel: short, fullLabel: full };
+  }
+  const full = `(${curve.x}, ${curve.y})`;
+  const short = full.length > 28 ? `${full.slice(0, 26)}…` : full;
+  return { shortLabel: short, fullLabel: full };
+}
+
+/**
+ * Pure single source of truth for 2D curve visual identity (color, dash, width, opacity, glow, labels).
+ * Always keys off originalIndex and pre-hide seriesCount so hiding sibling curves never shifts style.
+ */
+export function resolveCurveAppearance(
+  curve: Curve2D | undefined,
+  originalIndex: number,
+  seriesCount: number,
+  preset: PlotStylePreset,
+  theme: ThemeInfo,
+  options?: { grayscale?: boolean },
+): ResolvedCurveAppearance {
+  const paletteLen = Math.max(1, preset.curveColors.length);
+  const explicitColor = curve?.color !== undefined;
+  const color = curve?.color ?? preset.curveColors[originalIndex % paletteLen] ?? "#0284c7";
+  const ratio = contrastRatio(color, theme.backgroundColor);
+  const lowContrastColor = explicitColor && ratio !== null && ratio < 3.0;
+
+  let dashArray: string | null = null;
+  if (curve?.dashed === true) {
+    dashArray = "6 4";
+  } else if (curve?.dashed === false) {
+    dashArray = null;
+  } else if (options?.grayscale === true) {
+    dashArray = originalIndex === 0 ? null : AUTO_REUSE_DASH_PATTERNS[(originalIndex - 1) % AUTO_REUSE_DASH_PATTERNS.length];
+  } else if (originalIndex >= paletteLen) {
+    dashArray = AUTO_REUSE_DASH_PATTERNS[(originalIndex - paletteLen) % AUTO_REUSE_DASH_PATTERNS.length];
+  }
+
+  const totalSeries = Math.max(seriesCount, originalIndex + 1);
+  const explicitWidth = curve?.width !== undefined;
+  const densityWidth = totalSeries <= 3
+    ? Math.min(2.4, preset.curveStrokeWidth)
+    : totalSeries <= 8
+      ? Math.min(2.0, preset.curveStrokeWidth)
+      : Math.min(1.85, preset.curveStrokeWidth);
+  const strokeWidth = curve?.width ?? densityWidth;
+  const explicitOpacity = curve?.opacity !== undefined;
+  const opacity = curve?.opacity ?? 1;
+
+  const isAcademic = preset.id === "academic";
+  const isMono = preset.id === "monochrome";
+  const baseGlow = isAcademic || preset.curveGlowOpacity <= 0
+    ? 0
+    : theme.mode === "dark"
+      ? (isMono ? 0.06 : 0.12)
+      : (isMono ? 0.04 : 0.08);
+  const densityGlow = totalSeries <= 3
+    ? baseGlow
+    : totalSeries <= 8
+      ? baseGlow * 0.5
+      : 0;
+  const hasGlow = densityGlow > 0 && dashArray === null;
+  const glowWidth = strokeWidth * 2.0;
+  const glowOpacity = hasGlow ? densityGlow * opacity : 0;
+  const { shortLabel, fullLabel } = formatCurveLabels(curve, originalIndex);
+
+  return {
+    seriesId: `curve-${originalIndex}`,
+    originalIndex,
+    seriesCount: totalSeries,
+    color,
+    explicitColor,
+    lowContrastColor,
+    strokeWidth,
+    explicitWidth,
+    opacity,
+    explicitOpacity,
+    dashArray,
+    hasGlow,
+    glowWidth,
+    glowOpacity,
+    shortLabel,
+    fullLabel,
   };
 }
 
@@ -362,5 +414,244 @@ export function resolveSurfaceAppearance(
     legendColor,
     label: defaultSurfaceLabel(spec, index),
   };
+}
+
+export interface Plot3DColorbarState {
+  readonly visible: boolean;
+  readonly visibleColormapIndices: readonly number[];
+  readonly minLabel: string;
+  readonly maxLabel: string;
+  readonly zeroFraction: number | null;
+  readonly gradientCss: string;
+  readonly ariaLabel: string;
+}
+
+export interface Plot3DLegendDescriptor {
+  readonly index: number;
+  readonly label: string;
+  readonly hidden: boolean;
+  readonly useColormap: boolean;
+  readonly swatchKind: "gradient" | "solid";
+  readonly swatchCss: string;
+}
+
+export function resolvePlot3DColorbarState(
+  spec: Plot3DSpec,
+  hiddenSurfaces: ReadonlySet<number>,
+  zRange: Range,
+  preset: PlotStylePreset,
+  colormap: Colormap,
+  locale: "zh" | "en" = "en",
+): Plot3DColorbarState {
+  const visibleColormapIndices: number[] = [];
+  for (let i = 0; i < spec.surfaces.length; i += 1) {
+    if (hiddenSurfaces.has(i)) continue;
+    const visual = resolveSurfaceAppearance(spec, i, preset);
+    if (visual.useColormap) visibleColormapIndices.push(i);
+  }
+  const span = zRange.max - zRange.min;
+  const step = Number.isFinite(span) && span > 0 ? span / 4 : 1;
+  const formatted = formatAxisTicks([zRange.min, zRange.max], step, { allowAxisFactor: false });
+  const minLabel = formatted.labels[0] ?? "0";
+  const maxLabel = formatted.labels[1] ?? "0";
+  const zeroFraction = Number.isFinite(span) && span > 0 && zRange.min < 0 && zRange.max > 0
+    ? (0 - zRange.min) / span
+    : null;
+  const gradientCss = colormapCssGradient(colormap, "to right");
+  const ariaLabel = locale === "zh"
+    ? `Z 高度色标：${minLabel} 至 ${maxLabel}`
+    : `Z color scale: ${minLabel} to ${maxLabel}`;
+  return {
+    visible: visibleColormapIndices.length > 0,
+    visibleColormapIndices,
+    minLabel,
+    maxLabel,
+    zeroFraction,
+    gradientCss,
+    ariaLabel,
+  };
+}
+
+export interface SurfaceAidInput {
+  readonly finish: Plot3DFinish;
+  readonly isMesh: boolean;
+  readonly contourOpacity: number;
+  readonly contours: boolean;
+  readonly contoursExplicit: boolean;
+  readonly wireframe: boolean;
+  readonly wireframeExplicit: boolean;
+  readonly surfaceWireframe?: boolean;
+  readonly floorProjection: boolean;
+}
+
+export interface SurfaceAidDecision {
+  readonly showWireframe: boolean;
+  readonly showAmbientGrid: boolean;
+  readonly showContours: boolean;
+  readonly showHoloDecorRings: boolean;
+  readonly showFloorProjection: boolean;
+}
+
+/**
+ * Single source of truth for 3D surface auxiliary layers across Canvas, WebGL, and HUD.
+ * Preserves legacy omitted-field decorations while strictly honoring explicit `false` opt-outs.
+ */
+export function resolveSurfaceAidLayers(input: SurfaceAidInput): SurfaceAidDecision {
+  const showContours = input.contours;
+  const hasSurfaceWire = input.surfaceWireframe !== undefined;
+  const showWireframe = hasSurfaceWire ? input.surfaceWireframe === true : input.wireframe;
+  const wireExplicitOff = (hasSurfaceWire && input.surfaceWireframe === false)
+    || (!hasSurfaceWire && !input.wireframe && input.wireframeExplicit);
+  const showAmbientGrid = !input.isMesh
+    && input.finish === "standard"
+    && !showContours
+    && !showWireframe
+    && !wireExplicitOff
+    && input.contourOpacity > 0;
+  const showHoloDecorRings = input.finish === "holo"
+    && !showContours
+    && !input.contoursExplicit;
+  return {
+    showWireframe,
+    showAmbientGrid,
+    showContours,
+    showHoloDecorRings,
+    showFloorProjection: input.floorProjection,
+  };
+}
+
+/** Shared numerical data contour specification across Canvas 2D, WebGL surfaces, and floor projection. */
+export const DATA_CONTOUR_DIVISIONS = 12;
+export const DATA_CONTOUR_MAJOR_EVERY = 3;
+
+export interface DataContourLevel {
+  readonly k: number;
+  readonly t: number;
+  readonly z: number;
+  readonly major: boolean;
+}
+
+/**
+ * Generates shared interior numerical contour levels k = 1..(divisions-1), with major lines at k = 3, 6, 9.
+ * Returns an empty array for constant or degenerate z domains (no ink blotches on flat planes).
+ */
+export function computeDataContourLevels(
+  zRange: Range,
+  divisions = DATA_CONTOUR_DIVISIONS,
+  majorEvery = DATA_CONTOUR_MAJOR_EVERY,
+): DataContourLevel[] {
+  const span = zRange.max - zRange.min;
+  if (!Number.isFinite(span) || !(span > 1e-12) || divisions < 2) return [];
+  const levels: DataContourLevel[] = [];
+  for (let k = 1; k < divisions; k += 1) {
+    const t = k / divisions;
+    levels.push({
+      k,
+      t,
+      z: zRange.min + t * span,
+      major: majorEvery > 0 && k % majorEvery === 0,
+    });
+  }
+  return levels;
+}
+
+export type FloorProjectionReason =
+  | "ok"
+  | "no-surface"
+  | "all-hidden"
+  | "mesh-only"
+  | "flat-surface"
+  | "secondary-solid-only";
+
+export interface SurfaceFloorEligibility {
+  readonly eligible: boolean;
+  readonly reason: FloorProjectionReason;
+}
+
+export interface Plot3DFloorProjectionState {
+  readonly available: boolean;
+  readonly reason: FloorProjectionReason;
+  readonly eligibleIndices: readonly number[];
+}
+
+export function evaluateSurfaceFloorEligibility(
+  surface: { kind?: "grid" | "mesh"; bounds: { z: Range } } | undefined,
+  index: number,
+  useColormap: boolean,
+  zRange: Range,
+  hidden = false,
+): SurfaceFloorEligibility {
+  if (surface === undefined) return { eligible: false, reason: "no-surface" };
+  if (hidden) return { eligible: false, reason: "all-hidden" };
+  if (surface.kind === "mesh") return { eligible: false, reason: "mesh-only" };
+  if (index > 0 && !useColormap) return { eligible: false, reason: "secondary-solid-only" };
+  const surfaceZSpan = surface.bounds.z.max - surface.bounds.z.min;
+  const totalZSpan = Math.max(1e-6, zRange.max - zRange.min);
+  if (!Number.isFinite(surfaceZSpan) || !(surfaceZSpan > totalZSpan * 1e-3)) {
+    return { eligible: false, reason: "flat-surface" };
+  }
+  return { eligible: true, reason: "ok" };
+}
+
+export function evaluatePlot3DFloorProjectionState(
+  spec: Plot3DSpec,
+  surfaces: readonly { kind?: "grid" | "mesh"; bounds: { z: Range } }[],
+  hiddenSurfaces: ReadonlySet<number>,
+  zRange: Range,
+  preset: PlotStylePreset,
+): Plot3DFloorProjectionState {
+  if (spec.surfaces.length === 0 || surfaces.length === 0) {
+    return { available: false, reason: "no-surface", eligibleIndices: [] };
+  }
+  const eligibleIndices: number[] = [];
+  let visibleCount = 0;
+  let sawMesh = false;
+  let sawFlat = false;
+  let sawSecondarySolid = false;
+
+  for (let i = 0; i < surfaces.length; i += 1) {
+    const hidden = hiddenSurfaces.has(i);
+    if (!hidden) visibleCount += 1;
+    const visual = resolveSurfaceAppearance(spec, i, preset);
+    const res = evaluateSurfaceFloorEligibility(surfaces[i], i, visual.useColormap, zRange, hidden);
+    if (res.eligible) {
+      eligibleIndices.push(i);
+    } else if (!hidden) {
+      if (res.reason === "mesh-only") sawMesh = true;
+      else if (res.reason === "flat-surface") sawFlat = true;
+      else if (res.reason === "secondary-solid-only") sawSecondarySolid = true;
+    }
+  }
+
+  if (eligibleIndices.length > 0) {
+    return { available: true, reason: "ok", eligibleIndices };
+  }
+  if (visibleCount === 0) {
+    return { available: false, reason: "all-hidden", eligibleIndices };
+  }
+  if (sawFlat) return { available: false, reason: "flat-surface", eligibleIndices };
+  if (sawMesh) return { available: false, reason: "mesh-only", eligibleIndices };
+  if (sawSecondarySolid) return { available: false, reason: "secondary-solid-only", eligibleIndices };
+  return { available: false, reason: "no-surface", eligibleIndices };
+}
+
+export function getPlot3DLegendDescriptors(
+  spec: Plot3DSpec,
+  hiddenSurfaces: ReadonlySet<number>,
+  preset: PlotStylePreset,
+  colormap: Colormap,
+): Plot3DLegendDescriptor[] {
+  const gradientCss = colormapCssGradient(colormap, "to right");
+  return spec.surfaces.map((_, index) => {
+    const visual = resolveSurfaceAppearance(spec, index, preset);
+    return {
+      index,
+      label: visual.label,
+      hidden: hiddenSurfaces.has(index),
+      useColormap: visual.useColormap,
+      swatchKind: visual.useColormap ? "gradient" : "solid",
+      swatchCss: visual.useColormap ? gradientCss : visual.solidHex,
+    };
+  });
 }
 

@@ -1,16 +1,27 @@
 import { describe, expect, it } from "vitest";
+import { setActiveLocale } from "../../src/core/i18n";
 import { parsePlot3D } from "../../src/core/config/plot3dConfig";
 import { parsePlot2D } from "../../src/core/config/plot2dConfig";
 import {
   automaticPlot2DXRange,
   automaticPlot2DYRange,
+  buildPlot2DReadouts,
+  buildPlot3DFrameCommit,
+  buildPlot3DReadouts,
+  commitPlot3DFrame,
   computeStablePlot3DZRange,
+  createFrameCommitState,
   evaluateReadouts,
+  isFrameUpdating,
+  resamplePlot2D,
   resolvePlot3DBounds,
   samplePlot2D,
   samplePlot2DExtras,
+  samplePlot2DRiemann,
   samplePlot3D,
   samplePlot3DExtras,
+  type Plot2DModel,
+  type Plot3DModel,
 } from "../../src/core/runtime/plotModel";
 
 describe("3D model resampling", () => {
@@ -154,5 +165,392 @@ describe("2D model sampling", () => {
       { label: "简洁", value: 1.5, formatted: "1.5" },
       { label: "奇异", value: Number.POSITIVE_INFINITY, formatted: "—" },
     ]);
+  });
+
+  it("S3.2a: clears stale error readouts when domain transitions from valid to invalid", () => {
+    const compiled = parsePlot2D("riemann: ...", () => ({
+      riemann: { expr: "x", domain: [0, "b"], n: 2, method: "left" },
+      params: { b: [-1, 2, 1] },
+    }));
+    const model: Plot2DModel = {
+      kind: "plot",
+      key: "r-domain",
+      sourceHash: "h",
+      compiled,
+      paramValues: [1],
+      styleOverride: null,
+      hiddenCurves: new Set(),
+      xView: { min: -1, max: 2 },
+      yView: { min: -1, max: 2 },
+      initialView: { x: { min: -1, max: 2 }, y: { min: -1, max: 2 } },
+      data: [],
+      vectorsData: [],
+      pointsData: [],
+      fillsData: [],
+      riemannData: samplePlot2DRiemann(compiled, [1]),
+      vectorFieldData: null,
+      userSeeds: [],
+    };
+
+    const validReadouts = buildPlot2DReadouts(model);
+    expect(validReadouts[0]?.value).toBeCloseTo(0.25, 10);
+    expect(validReadouts[1]?.value).toBeCloseTo(0.5, 10);
+    expect(validReadouts[2]?.value).toBeCloseTo(0.25, 10);
+
+    // Transition to invalid domain b = -0.5 -> old values must not linger
+    model.paramValues = [-0.5];
+    resamplePlot2D(model, "params");
+    expect(model.riemannData?.sumStatus).toBe("invalid-domain");
+    expect(model.riemannData?.reference.status).toBe("invalid-input");
+    const invalidReadouts = buildPlot2DReadouts(model);
+    expect(invalidReadouts.every((r) => !Number.isFinite(r.value))).toBe(true);
+    expect(invalidReadouts.some((r) => r.label === "|误差|" || r.label === "|error|")).toBe(false);
+    expect(invalidReadouts.every((r) => !/NaN|Infinity|已证明发散|proven divergent/i.test(r.formatted))).toBe(true);
+  });
+
+  it("S3.2c: formats zh/en status reasons for suspected discontinuity and budget exhaustion without NaN or bogus error", () => {
+    const compiled = parsePlot2D("riemann: ...", () => ({
+      riemann: { expr: "1/(x - a)", domain: [-1, 1], n: 10, method: "left" },
+      params: { a: [-2, 2, 0.03] },
+    }));
+    const model: Plot2DModel = {
+      kind: "plot",
+      key: "r-status",
+      sourceHash: "h",
+      compiled,
+      paramValues: [0.03],
+      styleOverride: null,
+      hiddenCurves: new Set(),
+      xView: { min: -1, max: 1 },
+      yView: { min: -10, max: 10 },
+      initialView: { x: { min: -1, max: 1 }, y: { min: -10, max: 10 } },
+      data: [],
+      vectorsData: [],
+      pointsData: [],
+      fillsData: [],
+      riemannData: samplePlot2DRiemann(compiled, [0.03]),
+      vectorFieldData: null,
+      userSeeds: [],
+    };
+
+    try {
+      setActiveLocale("zh");
+      const zhReadouts = buildPlot2DReadouts(model);
+      expect(zhReadouts[0]?.label).toBe("S_n");
+      expect(zhReadouts[0]?.formatted).toBe("-6.4263");
+      expect(zhReadouts[1]?.formatted).toContain("未收敛");
+      expect(zhReadouts[1]?.formatted).not.toContain("已证明发散");
+      expect(zhReadouts[2]?.label).toBe("分块");
+      expect(zhReadouts[2]?.formatted).toContain("10/10");
+      expect(zhReadouts.some((r) => r.label === "|误差|")).toBe(false);
+
+      setActiveLocale("en");
+      const enReadouts = buildPlot2DReadouts(model);
+      expect(enReadouts[0]?.formatted).toBe("-6.4263");
+      expect(enReadouts[1]?.formatted).toContain("Not converged");
+      expect(enReadouts[2]?.label).toBe("Cells");
+      expect(enReadouts.some((r) => r.label === "|error|")).toBe(false);
+    } finally {
+      setActiveLocale("zh");
+    }
+  });
+
+  it("S4.1d: reports 2D and 3D implicit sampling status from metadata without asserting no-solution", () => {
+    const build2d = (obj: Record<string, unknown>): Plot2DModel => {
+      const compiled = parsePlot2D("implicit: ...", () => obj);
+      const xView = { ...compiled.spec.x };
+      const yView = compiled.spec.y ?? { ...xView };
+      return {
+        kind: "plot",
+        key: "imp2d",
+        sourceHash: "h",
+        compiled,
+        paramValues: [],
+        styleOverride: null,
+        hiddenCurves: new Set(),
+        xView,
+        yView,
+        initialView: { x: { ...xView }, y: { ...yView } },
+        data: samplePlot2D(compiled, [], xView, yView),
+        vectorsData: [],
+        pointsData: [],
+        fillsData: [],
+        riemannData: null,
+        vectorFieldData: null,
+        userSeeds: [],
+      };
+    };
+
+    expect(buildPlot2DReadouts(build2d({ implicit: "x^2 + y^2 - 0.5 = 0", x: [-1, 1], yRange: [-1, 1] }))).toEqual([]);
+
+    const pole2d = buildPlot2DReadouts(build2d({ implicit: "1/(x - 0.03) = 0", x: [-1, 1], yRange: [-1, 1] }));
+    expect(pole2d).toHaveLength(1);
+    expect(pole2d[0]?.status).toBe("warning");
+    expect(pole2d[0]?.formatted).toContain("极点或间断");
+    expect(pole2d[0]?.formatted).not.toMatch(/无解|no solution/i);
+
+    const even2d = buildPlot2DReadouts(build2d({ implicit: "(x - 0.03)^2 = 0", x: [-1, 1], yRange: [-1, 1] }));
+    expect(even2d).toHaveLength(1);
+    expect(even2d[0]?.status).toBe("warning");
+    expect(even2d[0]?.formatted).toContain("未检测到等值线");
+    expect(even2d[0]?.formatted).not.toMatch(/无解|no solution/i);
+
+    const partial2d = buildPlot2DReadouts(build2d({ implicit: "(x - 0.2)/(x - 0.03) = 0", x: [-1, 1], yRange: [-1, 1] }));
+    expect(partial2d).toHaveLength(1);
+    expect(partial2d[0]?.formatted).toContain("部分区域未确认");
+
+    const multi2dModel = build2d({
+      y: "x",
+      implicit: { expr: "1/(x - 0.03) = 0", label: "PoleCurve" },
+      x: [-1, 1],
+      yRange: [-1, 1],
+    });
+    expect(multi2dModel.data[0]?.points.length).toBeGreaterThan(10);
+    const multi2dReadouts = buildPlot2DReadouts(multi2dModel);
+    expect(multi2dReadouts).toHaveLength(1);
+    expect(multi2dReadouts[0]?.label).toBe("PoleCurve");
+
+    const budgetModel = build2d({ implicit: "x - 0.03 = 0", x: [-1, 1], yRange: [-1, 1] });
+    budgetModel.data[0] = {
+      ...budgetModel.data[0]!,
+      implicitMeta: {
+        status: "budget-exhausted",
+        confirmedEdges: 10,
+        unresolvedEdges: 5,
+        budgetExhaustedEdges: 5,
+        nonFiniteCells: 0,
+        edgeEvaluations: 65536,
+        resolution: 96,
+      },
+    };
+    const budgetReadouts = buildPlot2DReadouts(budgetModel);
+    expect(budgetReadouts).toHaveLength(1);
+    expect(budgetReadouts[0]?.formatted).toContain("求值预算上限");
+
+    const build3d = (obj: Record<string, unknown>): Plot3DModel => {
+      const compiled = parsePlot3D("implicit: ...", () => obj);
+      const baseZ = computeStablePlot3DZRange(compiled);
+      return {
+        kind: "plot3d",
+        key: "imp3d",
+        sourceHash: "h",
+        compiled,
+        view: { ...compiled.spec.view },
+        paramValues: [],
+        wireframe: false,
+        contours: false,
+        floorProjection: false,
+        styleOverride: null,
+        finishOverride: null,
+        hiddenSurfaces: new Set(),
+        baseZRange: baseZ,
+        data: samplePlot3D(compiled, [], compiled.spec.resolution, baseZ),
+        curvesData: [],
+        pointsData: [],
+        vectorsData: [],
+        dataResolution: compiled.spec.resolution,
+        liveSnapshot: null,
+      };
+    };
+
+    expect(buildPlot3DReadouts(build3d({ implicit: "x^2 + y^2 + z^2 = 0.5", x: [-1, 1], y: [-1, 1], zRange: [-1, 1] }))).toEqual([]);
+    const pole3d = buildPlot3DReadouts(build3d({ implicit: "1/(x - 0.03) = 0", x: [-1, 1], y: [-1, 1], zRange: [-1, 1] }));
+    expect(pole3d).toHaveLength(1);
+    expect(pole3d[0]?.formatted).toContain("未确认有效等值面");
+    const even3d = buildPlot3DReadouts(build3d({ implicit: "(x - 0.03)^2 = 0", x: [-1, 1], y: [-1, 1], zRange: [-1, 1] }));
+    expect(even3d).toHaveLength(1);
+    expect(even3d[0]?.formatted).toContain("未检测到等值面");
+    const partial3d = buildPlot3DReadouts(build3d({ implicit: "(x - 0.2)/(x - 0.03) = 0", x: [-1, 1], y: [-1, 1], zRange: [-1, 1] }));
+    expect(partial3d).toHaveLength(1);
+    expect(partial3d[0]?.formatted).toContain("部分区域未确认");
+  });
+
+  it("S5.2a: commits 3D params, geometry, ranges, and readouts atomically, blocks late preview/older revisions, and protects camera", () => {
+    const compiled = parsePlot3D("z: a * sin(x) * cos(y)", () => ({
+      z: "a * sin(x) * cos(y)",
+      params: { a: [0, 2, 1] },
+      readout: [{ label: "amp", expr: "a * 10", precision: 1 }],
+      resolution: 16,
+    }));
+    const baseZRange = computeStablePlot3DZRange(compiled);
+    const initParams = [1];
+    const initData = samplePlot3D(compiled, initParams, 16, baseZRange);
+    const initExtras = samplePlot3DExtras(compiled, initParams);
+
+    const model: Plot3DModel = {
+      kind: "plot3d",
+      key: "s52a",
+      sourceHash: "h",
+      compiled,
+      paramValues: [...initParams],
+      targetParamValues: [...initParams],
+      mountGeneration: 1,
+      targetRevision: 0,
+      frameRevision: 0,
+      presentedQuality: "final",
+      view: { yaw: 112, pitch: 38, distance: 2.6, target: [0.2, -0.1, 0.15] },
+      wireframe: false,
+      contours: false,
+      floorProjection: false,
+      styleOverride: null,
+      finishOverride: null,
+      hiddenSurfaces: new Set(),
+      baseZRange,
+      data: initData,
+      curvesData: initExtras.curves,
+      pointsData: initExtras.points,
+      vectorsData: initExtras.vectors,
+      dataResolution: 16,
+      liveSnapshot: null,
+    };
+
+    const state = createFrameCommitState("inst-A", "final", 1);
+    expect(isFrameUpdating(state)).toBe(false);
+
+    // Queue A1=0.2 (rev=1, preview) and A2=0.8 (rev=2, final)
+    state.targetRevision = 2;
+    model.targetParamValues = [0.8];
+    expect(isFrameUpdating(state)).toBe(true);
+    // While waiting: presented frame and readouts stay paired at a=1
+    expect(model.paramValues).toEqual([1]);
+    expect(buildPlot3DReadouts(model)[0]?.formatted).toBe("10.0");
+
+    // A2 final arrives FIRST -> accepted, camera untouched!
+    const a2Data = samplePlot3D(compiled, [0.8], 16, baseZRange);
+    const a2Extras = samplePlot3DExtras(compiled, [0.8]);
+    const a2Final = buildPlot3DFrameCommit(
+      model,
+      { instanceId: "inst-A", generation: 1, revision: 2, quality: "final" },
+      [0.8],
+      a2Data,
+      a2Extras.curves,
+      a2Extras.points,
+      a2Extras.vectors,
+      16,
+    );
+    expect(commitPlot3DFrame(model, state, a2Final)).toBe(true);
+    expect(model.paramValues).toEqual([0.8]);
+    expect(model.dataResolution).toBe(16);
+    expect(model.presentedQuality).toBe("final");
+    expect(buildPlot3DReadouts(model)[0]?.formatted).toBe("8.0");
+    expect(model.view).toEqual({ yaw: 112, pitch: 38, distance: 2.6, target: [0.2, -0.1, 0.15] });
+    expect(isFrameUpdating(state)).toBe(false);
+
+    // Late A1 (rev=1, preview) MUST be rejected
+    const a1Data = samplePlot3D(compiled, [0.2], 10, baseZRange);
+    const a1Extras = samplePlot3DExtras(compiled, [0.2]);
+    const a1Preview = buildPlot3DFrameCommit(
+      model,
+      { instanceId: "inst-A", generation: 1, revision: 1, quality: "preview" },
+      [0.2],
+      a1Data,
+      a1Extras.curves,
+      a1Extras.points,
+      a1Extras.vectors,
+      10,
+    );
+    expect(commitPlot3DFrame(model, state, a1Preview)).toBe(false);
+
+    // Late same-revision A2 preview (rev=2, preview) MUST NOT downgrade final frame
+    const a2Preview = buildPlot3DFrameCommit(
+      model,
+      { instanceId: "inst-A", generation: 1, revision: 2, quality: "preview" },
+      [0.8],
+      samplePlot3D(compiled, [0.8], 10, baseZRange),
+      a2Extras.curves,
+      a2Extras.points,
+      a2Extras.vectors,
+      10,
+    );
+    expect(commitPlot3DFrame(model, state, a2Preview)).toBe(false);
+    expect(model.paramValues).toEqual([0.8]);
+    expect(model.dataResolution).toBe(16);
+    expect(model.presentedQuality).toBe("final");
+
+    // Continuous input anti-starvation + same-revision preview -> final upgrade
+    state.targetRevision = 4;
+    const rev3Preview = buildPlot3DFrameCommit(
+      model,
+      { instanceId: "inst-A", generation: 1, revision: 3, quality: "preview" },
+      [1.3],
+      samplePlot3D(compiled, [1.3], 10, baseZRange),
+      samplePlot3DExtras(compiled, [1.3]).curves,
+      samplePlot3DExtras(compiled, [1.3]).points,
+      samplePlot3DExtras(compiled, [1.3]).vectors,
+      10,
+    );
+    expect(commitPlot3DFrame(model, state, rev3Preview)).toBe(true);
+    expect(model.paramValues).toEqual([1.3]);
+    expect(buildPlot3DReadouts(model)[0]?.formatted).toBe("13.0");
+    expect(isFrameUpdating(state)).toBe(true);
+
+    const rev4Preview = buildPlot3DFrameCommit(
+      model,
+      { instanceId: "inst-A", generation: 1, revision: 4, quality: "preview" },
+      [1.6],
+      samplePlot3D(compiled, [1.6], 10, baseZRange),
+      samplePlot3DExtras(compiled, [1.6]).curves,
+      samplePlot3DExtras(compiled, [1.6]).points,
+      samplePlot3DExtras(compiled, [1.6]).vectors,
+      10,
+    );
+    expect(commitPlot3DFrame(model, state, rev4Preview)).toBe(true);
+    expect(model.presentedQuality).toBe("preview");
+    expect(isFrameUpdating(state)).toBe(true);
+
+    const rev4Final = buildPlot3DFrameCommit(
+      model,
+      { instanceId: "inst-A", generation: 1, revision: 4, quality: "final" },
+      [1.6],
+      samplePlot3D(compiled, [1.6], 16, baseZRange),
+      samplePlot3DExtras(compiled, [1.6]).curves,
+      samplePlot3DExtras(compiled, [1.6]).points,
+      samplePlot3DExtras(compiled, [1.6]).vectors,
+      16,
+    );
+    expect(commitPlot3DFrame(model, state, rev4Final)).toBe(true);
+    expect(model.presentedQuality).toBe("final");
+    expect(model.dataResolution).toBe(16);
+    expect(isFrameUpdating(state)).toBe(false);
+
+    // Wrong instance, stale generation, and disposed state are all rejected
+    state.targetRevision = 5;
+    const wrongInst = buildPlot3DFrameCommit(
+      model,
+      { instanceId: "inst-B", generation: 1, revision: 5, quality: "final" },
+      [1.9],
+      a2Data,
+      a2Extras.curves,
+      a2Extras.points,
+      a2Extras.vectors,
+      16,
+    );
+    expect(commitPlot3DFrame(model, state, wrongInst)).toBe(false);
+
+    const staleGen = buildPlot3DFrameCommit(
+      model,
+      { instanceId: "inst-A", generation: 0, revision: 5, quality: "final" },
+      [1.9],
+      a2Data,
+      a2Extras.curves,
+      a2Extras.points,
+      a2Extras.vectors,
+      16,
+    );
+    expect(commitPlot3DFrame(model, state, staleGen)).toBe(false);
+
+    state.disposed = true;
+    const afterDispose = buildPlot3DFrameCommit(
+      model,
+      { instanceId: "inst-A", generation: 1, revision: 5, quality: "final" },
+      [1.9],
+      a2Data,
+      a2Extras.curves,
+      a2Extras.points,
+      a2Extras.vectors,
+      16,
+    );
+    expect(commitPlot3DFrame(model, state, afterDispose)).toBe(false);
+    expect(model.paramValues).toEqual([1.6]);
   });
 });

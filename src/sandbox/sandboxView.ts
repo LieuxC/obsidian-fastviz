@@ -1,5 +1,7 @@
+import { getUiStrings } from "../core/i18n";
 import { ResourceBag } from "../core/runtime/resourceBag";
 import type { PlotStyle, SandboxParamPresetSpec, SandboxParamSpec, ThemeInfo } from "../core/types";
+import type { SandboxNetwork } from "./csp";
 import type { Services } from "../main";
 import { getSandboxStylePalette } from "../render/styles";
 import { applyCssProps } from "../render/svg/svgUtil";
@@ -21,6 +23,8 @@ export interface SandboxViewOptions {
   model: SandboxModel;
   title: string;
   autoHeight: boolean;
+  sourceLabel?: string | null;
+  network?: SandboxNetwork;
   params?: SandboxParamSpec[];
   paramPresets?: SandboxParamPresetSpec[];
   style?: PlotStyle | null;
@@ -50,12 +54,20 @@ function clampHeight(value: number): number {
   return Math.max(120, Math.min(2400, Math.trunc(value)));
 }
 
+export function sanitizeRelativePath(raw: string | null | undefined): string | null {
+  if (raw === null || raw === undefined) return null;
+  const normalized = raw.replace(/\\/g, "/").replace(/^[A-Za-z]:/, "").replace(/^\/+/, "").trim();
+  const safeParts = normalized.split("/").filter((part) => part.length > 0 && part !== "." && part !== "..");
+  return safeParts.length > 0 ? safeParts.join("/") : null;
+}
+
 export class SandboxView {
   readonly id = `fastviz-sandbox-${Math.random().toString(36).slice(2)}`;
   readonly root: HTMLDivElement;
   readonly stage: HTMLDivElement;
   readonly paramsBar: HTMLDivElement;
   private readonly staticLayer: HTMLDivElement;
+  private readonly loadingLayer: HTMLDivElement;
   private readonly badge: HTMLSpanElement;
   private readonly reloadButton: HTMLButtonElement;
   private readonly resources: ResourceBag;
@@ -72,6 +84,7 @@ export class SandboxView {
   private pendingSnapshot: { id: number; resolve: (url: string | null) => void; timer: number } | null = null;
   private pendingHeight: number | null = null;
   private removeMessageListener: (() => void) | null = null;
+  private removeIframeLoadListener: (() => void) | null = null;
   private printReadyPromise: Promise<void> | null = null;
   private resolvePrintReady: (() => void) | null = null;
   private printSettleTimer: number | null = null;
@@ -86,17 +99,26 @@ export class SandboxView {
     this.root = host.createDiv({ cls: "fastviz fastviz-sandbox" });
     this.root.dataset.plotStyle = this.resolvedStyle();
 
-    const header = this.root.createDiv({ cls: "fastviz-header" });
+    const ui = getUiStrings().sandbox;
+    const header = this.root.createDiv({ cls: "fastviz-header fastviz-sandbox-shell-header" });
     const headerLeft = header.createDiv({ cls: "fastviz-header-meta" });
     headerLeft.createSpan({ cls: "fastviz-title", text: options.title });
+    const safeSource = sanitizeRelativePath(options.sourceLabel);
+    const policyLabel = options.network === "none" || options.network === undefined ? ui.offlineBadge : ui.networkBadge;
+    const metaText = safeSource !== null ? `${safeSource} · ${policyLabel}` : policyLabel;
+    headerLeft.createSpan({
+      cls: "fastviz-sandbox-meta",
+      text: metaText,
+      attr: { "data-network": options.network ?? "none" },
+    });
 
     const toolbar = header.createDiv({ cls: "fastviz-toolbar" });
     const reloadButton = toolbar.createEl("button", {
       cls: "fastviz-tool-button",
-      text: "重新加载",
+      text: ui.reload,
       attr: {
         type: "button",
-        "aria-label": `重新加载 ${options.title}`,
+        "aria-label": ui.reloadAria(options.title),
       },
     });
     this.reloadButton = reloadButton;
@@ -104,6 +126,12 @@ export class SandboxView {
     this.stage = this.root.createDiv({ cls: "fastviz-sandbox-stage" });
     applyCssProps(this.stage, { "--fv-stage-height": `${model.height}px`, height: `${model.height}px` });
     this.staticLayer = this.stage.createDiv({ cls: "fastviz-static" });
+    this.loadingLayer = this.stage.createDiv({
+      cls: "fastviz-sandbox-loading",
+      text: ui.loading,
+      attr: { role: "status", "aria-live": "polite" },
+    });
+    this.loadingLayer.hidden = true;
     this.badge = this.stage.createSpan({ cls: "fastviz-badge" });
     this.badge.hidden = true;
 
@@ -303,6 +331,16 @@ export class SandboxView {
         win.removeEventListener("message", listener);
         this.options.services.diagnostics.dec("listeners");
       };
+      const onLoad = (): void => {
+        if (this.iframe === iframe) this.setLoading(false);
+      };
+      iframe.addEventListener("load", onLoad);
+      this.options.services.diagnostics.inc("listeners");
+      this.removeIframeLoadListener = () => {
+        iframe.removeEventListener("load", onLoad);
+        this.options.services.diagnostics.dec("listeners");
+      };
+      this.setLoading(true);
       this.stage.append(iframe);
       this.staticLayer.hidden = true;
       this.root.classList.add("is-loaded");
@@ -384,6 +422,7 @@ export class SandboxView {
     if (typeof message.type !== "string") return;
 
     if (message.type === "fastviz:ready") {
+      this.setLoading(false);
       this.sendTheme(this.options.themeOverride ?? this.options.services.theme.current);
       this.post({ type: "fastviz:params", params: { ...this.options.model.paramValues } });
       if (!this.visible) this.post({ type: "fastviz:suspend" });
@@ -484,6 +523,9 @@ export class SandboxView {
   }
 
   private finishUnload(iframe: HTMLIFrameElement | null): void {
+    this.setLoading(false);
+    this.removeIframeLoadListener?.();
+    this.removeIframeLoadListener = null;
     this.removeMessageListener?.();
     this.removeMessageListener = null;
     this.root.classList.remove("is-loaded");
@@ -527,6 +569,7 @@ export class SandboxView {
     this.staticLayer.replaceChildren();
     this.staticLayer.removeAttribute("tabindex");
 
+    const ui = getUiStrings().sandbox;
     const snapshot = this.options.model.snapshotUrl;
     if (snapshot !== null) {
       const trigger = this.staticLayer.createEl("button", {
@@ -541,7 +584,7 @@ export class SandboxView {
       image.alt = this.options.title;
       trigger.createSpan({
         cls: "fastviz-sandbox-resume-pill",
-        text: "▶ 点击继续交互",
+        text: ui.resumePill,
       });
       return;
     }
@@ -554,7 +597,12 @@ export class SandboxView {
       },
     });
     button.createEl("strong", { text: this.options.title });
-    button.createSpan({ text: "交互式 HTML 演示（点击加载）" });
+    button.createSpan({ text: ui.placeholderHint });
+  }
+
+  private setLoading(loading: boolean): void {
+    this.loadingLayer.hidden = !loading;
+    this.root.classList.toggle("is-loading", loading);
   }
 
   private syncBadge(): void {

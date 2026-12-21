@@ -1,4 +1,4 @@
-import { getActiveLocale } from "../../core/i18n";
+import { getActiveLocale, getUiStrings } from "../../core/i18n";
 import { ResourceBag } from "../../core/runtime/resourceBag";
 import { PLOT_STYLES, type PlotStyle, type ReadoutValue, type ThemeInfo } from "../../core/types";
 import { getPlotStylePreset, getSandboxStylePalette } from "../../render/styles";
@@ -26,15 +26,31 @@ function isPlotStyle(value: unknown): value is PlotStyle {
   return typeof value === "string" && (PLOT_STYLES as readonly string[]).includes(value);
 }
 
+function ownerResizeObserver(win: Window | null): typeof ResizeObserver | null {
+  if (win === null) return null;
+  return (win as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver ?? null;
+}
+
+function resolveVennLayoutWidth(stageWidth: number): number {
+  if (!(stageWidth > 0) || stageWidth >= 520) return 640;
+  return Math.max(360, Math.min(640, Math.round(stageWidth)));
+}
+
 export class VennInstance implements TemplateInstance {
   private readonly uid = `fv-venn-${nextVennUid++}`;
   private readonly resources: ResourceBag;
   private svgResources: ResourceBag | null = null;
   private readonly setRefs: readonly VennSetRef[];
-  private readonly layout: VennLayoutResult;
+  private layoutWidth = 640;
+  private eulerLayout: VennLayoutResult;
+  private schematicLayout: VennLayoutResult | null = null;
+  private layout: VennLayoutResult;
+  private displayMode: "euler" | "schematic";
 
   private frame: TemplateFrameElements | null = null;
   private svgRefs: VennSvgRefs | null = null;
+  private summaryEl: HTMLDivElement | null = null;
+  private tableRowEls: Array<{ mask: number; row: HTMLTableRowElement }> = [];
 
   private presetButtons: Array<{ expr: string; mask: number; label: string; button: HTMLButtonElement }> = [];
   private exprInput: HTMLInputElement | null = null;
@@ -62,7 +78,9 @@ export class VennInstance implements TemplateInstance {
     this.activeExpr = spec.initialHighlightExpr;
     this.activeMask = spec.initialHighlightMask;
     this.activeLabel = this.resolveActiveLabel(this.activeExpr, this.activeMask);
-    this.layout = computeVennLayout(spec, 640, spec.height);
+    this.eulerLayout = computeVennLayout(spec, 640, spec.height);
+    this.layout = this.eulerLayout;
+    this.displayMode = spec.layout === "euler" ? "euler" : "schematic";
   }
 
   mount(host: HTMLElement): void {
@@ -70,7 +88,7 @@ export class VennInstance implements TemplateInstance {
     if (this.frame !== null) return;
 
     const locale = getActiveLocale();
-    const defaultSubtitle = this.buildDefaultSubtitle(locale);
+    const defaultSubtitle = this.buildDefaultSubtitle();
 
     const frame = createTemplateFrame(host, {
       kind: "venn",
@@ -99,8 +117,8 @@ export class VennInstance implements TemplateInstance {
         }
         : undefined,
       onExportPng: this.io.onExportPng !== undefined
-        ? () => {
-          if (this.frame !== null) void this.io.onExportPng?.(this.frame.staticLayer, this.spec.layout);
+        ? (opts) => {
+          if (this.frame !== null) void this.io.onExportPng?.(this.frame.staticLayer, this.spec.layout, opts);
         }
         : undefined,
       onSave: this.io.onSaveSource !== undefined
@@ -134,9 +152,30 @@ export class VennInstance implements TemplateInstance {
     });
     this.frame = frame;
 
+    const initialW = resolveVennLayoutWidth(frame.stage.clientWidth || frame.root.clientWidth || 0);
+    if (initialW !== this.layoutWidth) {
+      this.recomputeLayoutsForWidth(initialW);
+    }
+
+    this.buildSummarySection(frame);
     this.buildControls(frame.controls);
     this.renderSvg(false);
     this.updateReadouts();
+
+    const Observer = ownerResizeObserver(frame.stage.ownerDocument?.defaultView ?? null);
+    if (Observer !== null) {
+      const observer = new Observer((entries) => {
+        if (this.disposed) return;
+        const w = resolveVennLayoutWidth(entries[0]?.contentRect.width ?? frame.stage.clientWidth ?? 0);
+        if (Math.abs(w - this.layoutWidth) >= 24) {
+          this.recomputeLayoutsForWidth(w);
+          this.rebuildSummaryContent();
+          this.renderSvg(false);
+        }
+      });
+      observer.observe(frame.stage);
+      this.resources.observe(observer);
+    }
 
     this.resources.add(
       this.io.services.theme.subscribe(() => {
@@ -169,6 +208,8 @@ export class VennInstance implements TemplateInstance {
     this.frame?.dispose();
     this.frame = null;
     this.svgRefs = null;
+    this.summaryEl = null;
+    this.tableRowEls = [];
     this.presetButtons = [];
     this.exprInput = null;
     this.exprErrorEl = null;
@@ -222,17 +263,187 @@ export class VennInstance implements TemplateInstance {
     this.updateReadouts();
   }
 
-  private buildDefaultSubtitle(locale: "zh" | "en"): string {
+  private buildDefaultSubtitle(): string {
+    const strings = getUiStrings().venn;
     const n = this.spec.sets.length;
     if (this.spec.layout === "euler") {
-      return locale === "en"
-        ? `Euler (${n} sets · area-proportional)`
-        : `欧拉图 · ${n} 集合面积比例`;
+      if (this.displayMode === "schematic") {
+        return strings.eulerSchematicSubtitle(n);
+      }
+      const atomic = this.eulerLayout.eulerAtomicError;
+      if (atomic !== null) {
+        if (atomic.status === "empty-union") return strings.eulerEmptySubtitle(n);
+        if (atomic.status === "approximate" || atomic.status === "uncertain") {
+          return strings.eulerApproxSubtitle(n);
+        }
+      }
+      return strings.eulerExactSubtitle(n);
     }
+    return strings.vennSubtitle(n, 1 << n);
+  }
+
+  private recomputeLayoutsForWidth(width: number): void {
+    this.layoutWidth = width;
+    this.eulerLayout = computeVennLayout(this.spec, width, this.spec.height);
+    if (this.schematicLayout !== null) {
+      this.schematicLayout = computeVennLayout({ ...this.spec, layout: "venn" }, width, this.spec.height);
+    }
+    this.layout = this.displayMode === "schematic" && this.schematicLayout !== null
+      ? this.schematicLayout
+      : this.eulerLayout;
+  }
+
+  private toggleDisplayMode(): void {
+    if (this.spec.layout !== "euler") return;
+    if (this.displayMode === "euler") {
+      if (this.schematicLayout === null) {
+        this.schematicLayout = computeVennLayout(
+          { ...this.spec, layout: "venn" },
+          this.layoutWidth,
+          this.spec.height,
+        );
+      }
+      this.displayMode = "schematic";
+      this.layout = this.schematicLayout;
+    } else {
+      this.displayMode = "euler";
+      this.layout = this.eulerLayout;
+    }
+    if (this.frame !== null) {
+      if (this.spec.subtitle === null) {
+        this.frame.setSubtitle(this.buildDefaultSubtitle());
+      }
+      this.rebuildSummaryContent();
+      this.renderSvg(false);
+      this.updateReadouts();
+    }
+  }
+
+  private buildSummarySection(frame: TemplateFrameElements): void {
+    if (!this.spec.hasNumericData || this.spec.layout !== "euler") {
+      this.summaryEl = null;
+      this.tableRowEls = [];
+      return;
+    }
+    const summaryEl = frame.root.createDiv({ cls: "fastviz-venn-summary" });
+    if (typeof frame.root.insertBefore === "function" && frame.controls.parentNode === frame.root) {
+      frame.root.insertBefore(summaryEl, frame.controls);
+    }
+    this.summaryEl = summaryEl;
+    this.rebuildSummaryContent();
+  }
+
+  private rebuildSummaryContent(): void {
+    const summaryEl = this.summaryEl;
+    if (summaryEl === null) return;
+    summaryEl.replaceChildren();
+    this.tableRowEls = [];
+
+    const strings = getUiStrings().venn;
+    const atomic = this.eulerLayout.eulerAtomicError;
+    const isApprox = atomic !== null && (atomic.status === "approximate" || atomic.status === "uncertain");
+    const isSchematic = this.displayMode === "schematic";
+
+    // Approximation / layout mode bar
+    if (isApprox || isSchematic || atomic?.status === "empty-union") {
+      const bar = summaryEl.createDiv({
+        cls: isApprox && !isSchematic
+          ? "fastviz-venn-approx-bar is-warning"
+          : "fastviz-venn-approx-bar",
+      });
+      const text = isSchematic
+        ? strings.schematicNotice
+        : atomic?.status === "empty-union"
+          ? strings.eulerEmptySubtitle(this.spec.sets.length)
+          : strings.approxNotice((Math.round((atomic?.maxAbsShareError ?? 0) * 1000) / 10).toFixed(1));
+      bar.createSpan({ cls: "fastviz-venn-approx-text", text });
+
+      const toggleBtn = bar.createEl("button", {
+        cls: "fastviz-tool-button fastviz-venn-mode-btn",
+        text: isSchematic ? strings.switchToEuler : strings.switchToSchematic,
+        attr: { type: "button" },
+      });
+      this.resources.listen(toggleBtn, "click", () => {
+        this.toggleDisplayMode();
+      });
+    }
+
+    // Disjoint atomic region count table (2^n - 1 regions, preserving zeros; same source as SVG & readouts)
+    const n = this.spec.sets.length;
     const regionCount = 1 << n;
-    return locale === "en"
-      ? `Venn (${n} sets · ${regionCount} regions)`
-      : `维恩图 · ${n} 集合 ${regionCount} 分区`;
+    const unionCount = this.spec.regions.slice(1).reduce((acc, r) => acc + (r.size ?? 0), 0);
+
+    const tableWrap = summaryEl.createDiv({ cls: "fastviz-venn-table-wrap" });
+    const table = tableWrap.createEl("table", {
+      cls: "fastviz-venn-table",
+      attr: { "aria-label": strings.regionTableHeading },
+    });
+    const thead = table.createEl("thead");
+    const headRow = thead.createEl("tr");
+    headRow.createEl("th", { text: strings.colRegion });
+    headRow.createEl("th", { text: strings.colCount, cls: "is-num" });
+    headRow.createEl("th", { text: strings.colShare, cls: "is-num" });
+
+    const tbody = table.createEl("tbody");
+    const masks: number[] = [];
+    for (let m = 1; m < regionCount; m += 1) masks.push(m);
+    if (this.spec.universe !== null || (this.spec.regions[0]?.size ?? 0) > 0) {
+      masks.push(0);
+    }
+
+    for (const m of masks) {
+      const region = this.spec.regions[m];
+      const count = region.size ?? 0;
+      const geomExists = this.layout.regions[m]?.exists ?? false;
+      const tr = tbody.createEl("tr", {
+        cls: count === 0 ? "fastviz-venn-table-row is-zero" : "fastviz-venn-table-row",
+        attr: {
+          role: "button",
+          tabindex: "0",
+          "data-region-mask": String(m),
+        },
+      });
+      const tdRegion = tr.createEl("td", { cls: "fastviz-venn-table-expr" });
+      tdRegion.createSpan({ text: region.expression });
+      if (m > 0 && !geomExists) {
+        tdRegion.createSpan({ cls: "fastviz-venn-missing-badge", text: strings.notDrawnBadge });
+      }
+      tr.createEl("td", { cls: "is-num", text: formatVennNumber(count) });
+      tr.createEl("td", {
+        cls: "is-num",
+        text: m === 0
+          ? formatVennPercent(count, this.spec.totalCount)
+          : formatVennPercent(count, unionCount),
+      });
+
+      const selectRow = (): void => {
+        if (this.pinnedRegionMask === m) {
+          this.setSelection(null, 0, null, null);
+        } else {
+          this.setSelection(null, 1 << m, region.expression, m);
+        }
+      };
+      this.resources.listen(tr, "click", selectRow);
+      this.resources.listen(tr, "keydown", (ev) => {
+        const ke = ev as KeyboardEvent;
+        if (ke.key === "Enter" || ke.key === " ") {
+          ke.preventDefault();
+          selectRow();
+        }
+      });
+      this.tableRowEls.push({ mask: m, row: tr });
+    }
+    this.syncTableSelection();
+  }
+
+  private syncTableSelection(): void {
+    const displayed = this.getDisplayedHighlightMask();
+    for (const item of this.tableRowEls) {
+      const isSelected = displayed > 0 && ((displayed >>> item.mask) & 1) === 1;
+      if (isSelected) item.row.classList.add("is-selected");
+      else item.row.classList.remove("is-selected");
+      item.row.setAttribute("aria-pressed", isSelected ? "true" : "false");
+    }
   }
 
   private resolveActiveLabel(expr: string | null, mask: number): string | null {
@@ -415,7 +626,9 @@ export class VennInstance implements TemplateInstance {
 
     const refs = buildVennSvg({
       uid: this.uid,
-      spec: this.spec,
+      spec: this.displayMode === "schematic" && this.spec.layout === "euler"
+        ? { ...this.spec, layout: "venn" }
+        : this.spec,
       layout: this.layout,
       palette,
       setColors,
@@ -480,6 +693,7 @@ export class VennInstance implements TemplateInstance {
 
     bag.listen(svg, "pointermove", (ev) => {
       const pe = ev as PointerEvent;
+      if (pe.pointerType === "touch") return;
       const pt = this.mapClientToSvg(svg, pe.clientX, pe.clientY);
       const nextMask = this.hitTestPoint(pt.x, pt.y);
       if (nextMask !== this.hoverRegionMask) {
@@ -540,6 +754,7 @@ export class VennInstance implements TemplateInstance {
       isDark: theme.mode === "dark",
       effectiveMask: this.getDisplayedHighlightMask(),
     });
+    this.syncTableSelection();
   }
 
   private updateReadouts(): void {
@@ -594,6 +809,14 @@ export class VennInstance implements TemplateInstance {
           label: isEn ? "Count" : "数量",
           value: sum,
           formatted: total > 0 ? `${formatVennNumber(sum)} (${formatVennPercent(sum, total)})` : formatVennNumber(sum),
+        });
+      }
+
+      if (this.pinnedRegionMask !== null && !this.layout.regions[this.pinnedRegionMask]?.exists) {
+        items.push({
+          label: isEn ? "Geometry" : "几何定位",
+          value: 0,
+          formatted: isEn ? "Table count only (no drawn area)" : "仅表格计数（图中无对应几何面积）",
         });
       }
 

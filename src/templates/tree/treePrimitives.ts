@@ -1,6 +1,6 @@
 import type { Locale } from "../../core/i18n";
 import type { SandboxPalette } from "../../render/styles";
-import { createSvgElement, setSvgAttributes } from "../../render/svg/svgUtil";
+import { appendSvg, createSvgElement, setSvgAttributes } from "../../render/svg/svgUtil";
 import type { TreeSpec, TreeStepSpec } from "./schema";
 import type {
   HeapArrayCell,
@@ -38,6 +38,7 @@ export interface HeapCellDomRef {
   cell: HeapArrayCell;
   group: SVGGElement;
   rectEl: SVGRectElement;
+  valEl: SVGTextElement;
   idxEl: SVGTextElement;
 }
 
@@ -56,15 +57,15 @@ export function resolveNodeColor(
   const lowered = rawColor.trim().toLowerCase();
   if (lowered === "red" || lowered === "r") {
     return {
-      fill: palette.mode === "dark" ? "#dc2626" : "#ef4444",
-      stroke: palette.mode === "dark" ? "#fca5a5" : "#991b1b",
+      fill: "#b91c1c",
+      stroke: palette.mode === "dark" ? "#fca5a5" : "#7f1d1d",
       text: "#ffffff",
     };
   }
   if (lowered === "black" || lowered === "b") {
     return {
       fill: palette.mode === "dark" ? "#1e293b" : "#0f172a",
-      stroke: palette.mode === "dark" ? "#94a3b8" : "#334155",
+      stroke: palette.mode === "dark" ? "#cbd5e1" : "#334155",
       text: "#f8fafc",
     };
   }
@@ -84,8 +85,17 @@ export function resolveNodeColor(
   };
 }
 
-function matchesStepTarget(node: PositionedTreeNode, targets: ReadonlySet<string>): boolean {
-  return targets.has(node.id) || targets.has(node.data.label);
+function matchesStepTarget(
+  node: PositionedTreeNode,
+  targets: ReadonlySet<string>,
+  nodeById: ReadonlyMap<string, PositionedTreeNode>,
+): boolean {
+  if (targets.has(node.id)) return true;
+  // Only fall back to label matching for custom targets that are NOT any known node ID (prevents duplicate-value cross-hits)
+  if (targets.has(node.data.label) && !nodeById.has(node.data.label)) {
+    return true;
+  }
+  return false;
 }
 
 export function buildTreeSvg(options: {
@@ -107,158 +117,62 @@ export function buildTreeSvg(options: {
     "font-family": palette.font,
   });
 
-  // Defs: arrowhead marker for B+Tree leaf chain
-  const defs = createSvgElement("defs");
+  const defs = appendSvg(svg, "defs");
   const leafMarkerId = `${uid}-leaf-arrow`;
-  const leafMarker = createSvgElement("marker");
-  setSvgAttributes(leafMarker, {
-    id: leafMarkerId,
-    viewBox: "0 0 10 10",
-    refX: 8,
-    refY: 5,
-    markerWidth: 6,
-    markerHeight: 6,
-    orient: "auto-start-reverse",
-  });
-  const leafArrowPath = createSvgElement("path");
-  setSvgAttributes(leafArrowPath, {
-    d: "M 0 1.5 L 8.5 5 L 0 8.5 z",
-    fill: palette.c2,
-  });
-  leafMarker.append(leafArrowPath);
-  defs.append(leafMarker);
-  svg.append(defs);
+  const leafMarker = appendSvg(defs, "marker", { id: leafMarkerId, viewBox: "0 0 10 10", refX: 8, refY: 5, markerWidth: 6, markerHeight: 6, orient: "auto-start-reverse" });
+  appendSvg(leafMarker, "path", { d: "M 0 1.5 L 8.5 5 L 0 8.5 z", fill: palette.c2 });
 
-  // 1. Edges layer
-  const edgesGroup = createSvgElement("g");
-  setSvgAttributes(edgesGroup, { class: "fv-tree-edges" });
+  const edgesGroup = appendSvg(svg, "g", { class: "fv-tree-edges" });
   const edgeRefs = new Map<string, TreeEdgeDomRef>();
-
   for (const edge of layout.edges) {
     const fromNode = layout.nodeById.get(edge.fromId);
     const toNode = layout.nodeById.get(edge.toId);
-    const edgeKey = `${edge.fromId}->${edge.toId}`;
-
-    const line = createSvgElement("line");
-    setSvgAttributes(line, {
-      class: "fv-tree-edge",
-      x1: edge.x1,
-      y1: edge.y1,
-      x2: edge.x2,
-      y2: edge.y2,
-      stroke: edge.isNullEdge ? palette.muted : palette.border,
-      "stroke-width": edge.isNullEdge ? 1.2 : 1.8,
-      "stroke-linecap": "round",
-      ...(edge.isNullEdge ? { "stroke-dasharray": "4 3", opacity: 0.6 } : {}),
-      "data-from": edge.fromId,
-      "data-to": edge.toId,
+    const line = appendSvg(edgesGroup, "line", {
+      class: "fv-tree-edge", x1: edge.x1, y1: edge.y1, x2: edge.x2, y2: edge.y2, stroke: palette.muted,
+      "stroke-opacity": edge.isNullEdge ? 0.55 : 0.72, "stroke-width": edge.isNullEdge ? 1.2 : 1.9, "stroke-linecap": "round",
+      ...(edge.isNullEdge ? { "stroke-dasharray": "4 3" } : {}), "data-from": edge.fromId, "data-to": edge.toId,
     });
-    edgesGroup.append(line);
-
     let labelEl: SVGTextElement | null = null;
-    if (edge.label !== undefined && edge.label.length > 0) {
+    if (edge.label) {
       const mx = (edge.x1 + edge.x2) / 2;
       const my = (edge.y1 + edge.y2) / 2;
       const dx = edge.x2 - edge.x1;
       const offsetX = dx < -4 ? -10 : dx > 4 ? 10 : 12;
-      const edgeText = createSvgElement("text");
-      setSvgAttributes(edgeText, {
-        class: "fv-tree-edge-label",
-        x: Math.round((mx + offsetX) * 100) / 100,
-        y: Math.round(my * 100) / 100,
-        fill: palette.muted,
-        "font-size": 11.5,
-        "font-weight": 600,
-        "font-family": palette.font,
-        "text-anchor": "middle",
-        "dominant-baseline": "central",
-        stroke: palette.surface,
-        "stroke-width": 3,
-        "paint-order": "stroke",
-      });
-      edgeText.textContent = edge.label;
-      edgesGroup.append(edgeText);
-      labelEl = edgeText;
+      labelEl = appendSvg(edgesGroup, "text", {
+        class: "fv-tree-edge-label", x: Math.round((mx + offsetX) * 100) / 100, y: Math.round(my * 100) / 100,
+        fill: palette.muted, "font-size": 11.5, "font-weight": 600, "font-family": palette.font,
+        "text-anchor": "middle", "dominant-baseline": "central", stroke: palette.surface, "stroke-width": 3, "paint-order": "stroke",
+      }, edge.label);
     }
-
-    edgeRefs.set(edgeKey, { edge, fromNode, toNode, lineEl: line, labelEl });
+    edgeRefs.set(`${edge.fromId}->${edge.toId}`, { edge, fromNode, toNode, lineEl: line, labelEl });
   }
-  svg.append(edgesGroup);
 
-  // 2. B+Tree horizontal leaf chain layer
   if (layout.leafLinks.length > 0) {
-    const leafGroup = createSvgElement("g");
-    setSvgAttributes(leafGroup, { class: "fv-tree-leaf-links" });
+    const leafGroup = appendSvg(svg, "g", { class: "fv-tree-leaf-links" });
     for (const link of layout.leafLinks) {
-      const line = createSvgElement("line");
-      setSvgAttributes(line, {
-        class: "fv-tree-leaf-link",
-        x1: link.x1,
-        y1: link.y1,
-        x2: link.x2,
-        y2: link.y2,
-        stroke: palette.c2,
-        "stroke-width": 1.8,
-        "stroke-dasharray": "5 3",
-        "marker-end": `url(#${leafMarkerId})`,
-        "data-from": link.fromId,
-        "data-to": link.toId,
+      appendSvg(leafGroup, "line", {
+        class: "fv-tree-leaf-link", x1: link.x1, y1: link.y1, x2: link.x2, y2: link.y2, stroke: palette.c2,
+        "stroke-width": 1.8, "stroke-dasharray": "5 3", "marker-end": `url(#${leafMarkerId})`, "data-from": link.fromId, "data-to": link.toId,
       });
-      leafGroup.append(line);
     }
-    svg.append(leafGroup);
   }
 
-  // 3. Nodes layer
-  const nodesGroup = createSvgElement("g");
-  setSvgAttributes(nodesGroup, { class: "fv-tree-nodes" });
+  const nodesGroup = appendSvg(svg, "g", { class: "fv-tree-nodes" });
   const nodeRefs = new Map<string, TreeNodeDomRef>();
+  const centeredText = (parent: SVGElement, x: number, y: number, fill: string, size: number, weight: number, font: string, text?: string, cls?: string): SVGTextElement =>
+    appendSvg(parent, "text", { ...(cls ? { class: cls } : {}), x, y, fill, "font-size": size, "font-weight": weight, "font-family": font, "text-anchor": "middle", "dominant-baseline": "central" }, text);
 
   for (const node of layout.nodes) {
-    const g = createSvgElement("g");
-    setSvgAttributes(g, {
+    const g = appendSvg(nodesGroup, "g", {
       class: `fv-tree-node fv-tree-shape-${node.shape}${node.isCollapsed ? " is-collapsed" : ""}`,
-      "data-node-id": node.id,
-      ...(node.data.arrayIndex !== undefined ? { "data-heap-index": node.data.arrayIndex } : {}),
+      "data-node-id": node.id, ...(node.data.arrayIndex !== undefined ? { "data-heap-index": node.data.arrayIndex } : {}),
     });
 
-    // Pre-allocated step halo (toggled in-place via class & visibility)
-    let haloEl: SVGCircleElement | SVGRectElement | null = null;
-    if (!node.isNullLeaf) {
-      if (node.shape === "circle") {
-        const halo = createSvgElement("circle");
-        setSvgAttributes(halo, {
-          class: "fv-tree-halo",
-          cx: node.x,
-          cy: node.y,
-          r: node.width / 2 + 6,
-          fill: "none",
-          stroke: palette.c4,
-          "stroke-width": 2.5,
-          opacity: 0,
-          visibility: "hidden",
-        });
-        g.append(halo);
-        haloEl = halo;
-      } else {
-        const halo = createSvgElement("rect");
-        setSvgAttributes(halo, {
-          class: "fv-tree-halo",
-          x: node.x - node.width / 2 - 5,
-          y: node.y - node.height / 2 - 5,
-          width: node.width + 10,
-          height: node.height + 10,
-          rx: 12,
-          fill: "none",
-          stroke: palette.c4,
-          "stroke-width": 2.5,
-          opacity: 0,
-          visibility: "hidden",
-        });
-        g.append(halo);
-        haloEl = halo;
-      }
-    }
+    const haloEl: SVGCircleElement | SVGRectElement | null = node.isNullLeaf
+      ? null
+      : (node.shape === "circle"
+        ? appendSvg(g, "circle", { class: "fv-tree-halo", cx: node.x, cy: node.y, r: node.width / 2 + 6, fill: "none", stroke: palette.c4, "stroke-width": 2.5, opacity: 0, visibility: "hidden" })
+        : appendSvg(g, "rect", { class: "fv-tree-halo", x: node.x - node.width / 2 - 5, y: node.y - node.height / 2 - 5, width: node.width + 10, height: node.height + 10, rx: 12, fill: "none", stroke: palette.c4, "stroke-width": 2.5, opacity: 0, visibility: "hidden" }));
 
     let shapeEl: SVGCircleElement | SVGRectElement;
     let innerRingEl: SVGCircleElement | null = null;
@@ -268,338 +182,77 @@ export function buildTreeSvg(options: {
     const keyTextEls: SVGTextElement[] = [];
 
     if (node.shape === "circle") {
-      const circle = createSvgElement("circle");
-      setSvgAttributes(circle, {
-        cx: node.x,
-        cy: node.y,
-        r: node.width / 2,
-        fill: palette.panel,
-        stroke: palette.c1,
-        "stroke-width": 2,
-      });
-      g.append(circle);
-      shapeEl = circle;
-
+      shapeEl = appendSvg(g, "circle", { cx: node.x, cy: node.y, r: node.width / 2, fill: palette.panel, stroke: palette.c1, "stroke-width": 2 });
       if (node.data.isTerminal) {
-        const innerRing = createSvgElement("circle");
-        setSvgAttributes(innerRing, {
-          cx: node.x,
-          cy: node.y,
-          r: node.width / 2 - 4,
-          fill: "none",
-          stroke: palette.c1,
-          "stroke-width": 1.4,
-        });
-        g.append(innerRing);
-        innerRingEl = innerRing;
+        innerRingEl = appendSvg(g, "circle", { cx: node.x, cy: node.y, r: node.width / 2 - 4, fill: "none", stroke: palette.c1, "stroke-width": 1.4 });
       }
-
-      const txt = createSvgElement("text");
-      setSvgAttributes(txt, {
-        x: node.x,
-        y: node.y,
-        fill: palette.text,
-        "font-size": 13,
-        "font-weight": 600,
-        "font-family": palette.font,
-        "text-anchor": "middle",
-        "dominant-baseline": "central",
-      });
-      txt.textContent = node.data.label;
-      g.append(txt);
-      labelEl = txt;
+      labelEl = centeredText(g, node.x, node.y, palette.text, 13, 600, palette.font, node.data.label);
     } else if (node.shape === "capsule") {
       const leftX = node.x - node.width / 2;
       const topY = node.y - node.height / 2;
-      const rect = createSvgElement("rect");
-      setSvgAttributes(rect, {
-        x: leftX,
-        y: topY,
-        width: node.width,
-        height: node.height,
-        rx: 8,
-        fill: palette.panel,
-        stroke: palette.c1,
-        "stroke-width": 2,
-      });
-      g.append(rect);
-      shapeEl = rect;
-
+      shapeEl = appendSvg(g, "rect", { x: leftX, y: topY, width: node.width, height: node.height, rx: 8, fill: palette.panel, stroke: palette.c1, "stroke-width": 2 });
       const keys = node.data.keys && node.data.keys.length > 0 ? node.data.keys : [node.data.label];
       const slotW = node.width / keys.length;
-
-      if (node.slotDividers) {
-        for (const dx of node.slotDividers) {
-          const divLine = createSvgElement("line");
-          setSvgAttributes(divLine, {
-            x1: dx,
-            y1: topY + 2,
-            x2: dx,
-            y2: topY + node.height - 2,
-            stroke: palette.c1,
-            "stroke-width": 1.2,
-            opacity: 0.65,
-          });
-          g.append(divLine);
-          dividerEls.push(divLine);
-        }
+      for (const dx of node.slotDividers ?? []) {
+        dividerEls.push(appendSvg(g, "line", { x1: dx, y1: topY + 2, x2: dx, y2: topY + node.height - 2, stroke: palette.c1, "stroke-width": 1.2, opacity: 0.65 }));
       }
-
-      for (let k = 0; k < keys.length; k += 1) {
-        const keyText = createSvgElement("text");
-        setSvgAttributes(keyText, {
-          x: Math.round((leftX + (k + 0.5) * slotW) * 100) / 100,
-          y: node.y,
-          fill: palette.text,
-          "font-size": 12.5,
-          "font-weight": 600,
-          "font-family": palette.font,
-          "text-anchor": "middle",
-          "dominant-baseline": "central",
-        });
-        keyText.textContent = keys[k] ?? "";
-        g.append(keyText);
-        keyTextEls.push(keyText);
-      }
-      if (keyTextEls.length === 1 && (!node.data.keys || node.data.keys.length === 0)) {
-        labelEl = keyTextEls[0] ?? null;
-      }
-
+      keys.forEach((key, k) => {
+        keyTextEls.push(centeredText(g, Math.round((leftX + (k + 0.5) * slotW) * 100) / 100, node.y, palette.text, 12.5, 600, palette.font, key));
+      });
+      if (keyTextEls.length === 1 && (!node.data.keys || node.data.keys.length === 0)) labelEl = keyTextEls[0] ?? null;
       if (node.degree > 0 && node.pointerAnchors) {
-        for (const ax of node.pointerAnchors) {
-          const dot = createSvgElement("circle");
-          setSvgAttributes(dot, {
-            cx: ax,
-            cy: topY + node.height,
-            r: 2.6,
-            fill: palette.c1,
-          });
-          g.append(dot);
-          pointerDotEls.push(dot);
-        }
+        for (const ax of node.pointerAnchors) pointerDotEls.push(appendSvg(g, "circle", { cx: ax, cy: topY + node.height, r: 2.6, fill: palette.c1 }));
       }
     } else if (node.shape === "segment") {
       const leftX = node.x - node.width / 2;
       const topY = node.y - node.height / 2;
-      const rect = createSvgElement("rect");
-      setSvgAttributes(rect, {
-        x: leftX,
-        y: topY,
-        width: node.width,
-        height: node.height,
-        rx: 9,
-        fill: palette.panel,
-        stroke: palette.c1,
-        "stroke-width": 2,
-      });
-      g.append(rect);
-      shapeEl = rect;
-
+      shapeEl = appendSvg(g, "rect", { x: leftX, y: topY, width: node.width, height: node.height, rx: 9, fill: palette.panel, stroke: palette.c1, "stroke-width": 2 });
       if (node.data.range !== undefined) {
         const pillW = Math.min(node.width - 8, 52);
-        const rangePill = createSvgElement("rect");
-        setSvgAttributes(rangePill, {
-          x: node.x - pillW / 2,
-          y: topY - 9,
-          width: pillW,
-          height: 16,
-          rx: 8,
-          fill: palette.accent,
-        });
-        g.append(rangePill);
-
-        const rangeText = createSvgElement("text");
-        setSvgAttributes(rangeText, {
-          class: "fv-tree-range-label",
-          x: node.x,
-          y: topY - 1,
-          fill: "#ffffff",
-          "font-size": 9.5,
-          "font-weight": 700,
-          "font-family": "monospace",
-          "text-anchor": "middle",
-          "dominant-baseline": "central",
-        });
-        rangeText.textContent = `[${node.data.range[0]},${node.data.range[1]}]`;
-        g.append(rangeText);
+        appendSvg(g, "rect", { x: node.x - pillW / 2, y: topY - 9, width: pillW, height: 16, rx: 8, fill: palette.accent });
+        centeredText(g, node.x, topY - 1, "#ffffff", 9.5, 700, "monospace", `[${node.data.range[0]},${node.data.range[1]}]`, "fv-tree-range-label");
       }
-
-      const valText = createSvgElement("text");
-      setSvgAttributes(valText, {
-        x: node.x,
-        y: node.y + 4,
-        fill: palette.text,
-        "font-size": 14,
-        "font-weight": 700,
-        "font-family": palette.font,
-        "text-anchor": "middle",
-        "dominant-baseline": "central",
-      });
-      valText.textContent = node.data.label;
-      g.append(valText);
-      labelEl = valText;
-
+      labelEl = centeredText(g, node.x, node.y + 4, palette.text, 14, 700, palette.font, node.data.label);
       if (node.data.lazy !== undefined) {
         const lazyText = `lazy:${node.data.lazy}`;
         const lw = Math.max(42, lazyText.length * 6.2 + 8);
-        const lazyPill = createSvgElement("rect");
-        setSvgAttributes(lazyPill, {
-          class: "fv-tree-lazy-badge",
-          x: leftX + node.width - lw + 8,
-          y: topY + node.height - 9,
-          width: lw,
-          height: 15,
-          rx: 7,
-          fill: palette.c4,
-        });
-        g.append(lazyPill);
-
-        const lazyEl = createSvgElement("text");
-        setSvgAttributes(lazyEl, {
-          x: leftX + node.width - lw / 2 + 8,
-          y: topY + node.height - 1.5,
-          fill: "#ffffff",
-          "font-size": 9,
-          "font-weight": 700,
-          "font-family": "monospace",
-          "text-anchor": "middle",
-          "dominant-baseline": "central",
-        });
-        lazyEl.textContent = lazyText;
-        g.append(lazyEl);
+        appendSvg(g, "rect", { class: "fv-tree-lazy-badge", x: leftX + node.width - lw + 8, y: topY + node.height - 9, width: lw, height: 15, rx: 7, fill: palette.c4 });
+        centeredText(g, leftX + node.width - lw / 2 + 8, topY + node.height - 1.5, "#ffffff", 9, 700, "monospace", lazyText);
       }
     } else {
-      const rect = createSvgElement("rect");
-      setSvgAttributes(rect, {
-        x: node.x - node.width / 2,
-        y: node.y - node.height / 2,
-        width: node.width,
-        height: node.height,
-        rx: node.isNullLeaf ? 4 : 10,
-        fill: node.isNullLeaf ? palette.surface : palette.panel,
-        stroke: node.isNullLeaf ? palette.border : palette.c1,
-        "stroke-width": node.isNullLeaf ? 1.2 : 2,
+      shapeEl = appendSvg(g, "rect", {
+        x: node.x - node.width / 2, y: node.y - node.height / 2, width: node.width, height: node.height,
+        rx: node.isNullLeaf ? 4 : 10, fill: node.isNullLeaf ? palette.surface : palette.panel,
+        stroke: node.isNullLeaf ? palette.border : palette.c1, "stroke-width": node.isNullLeaf ? 1.2 : 2,
       });
-      g.append(rect);
-      shapeEl = rect;
-
-      const txt = createSvgElement("text");
-      setSvgAttributes(txt, {
-        x: node.x,
-        y: node.y,
-        fill: node.isNullLeaf ? palette.muted : palette.text,
-        "font-size": node.isNullLeaf ? 9.5 : 12.5,
-        "font-weight": 600,
-        "font-family": node.isNullLeaf ? "monospace" : palette.font,
-        "text-anchor": "middle",
-        "dominant-baseline": "central",
-      });
-      txt.textContent = node.data.label;
-      g.append(txt);
-      labelEl = txt;
+      labelEl = centeredText(g, node.x, node.y, node.isNullLeaf ? palette.muted : palette.text, node.isNullLeaf ? 9.5 : 12.5, 600, node.isNullLeaf ? "monospace" : palette.font, node.data.label);
     }
 
-    // Dynamic badge slot (top-right corner, supports static AVL/custom badges & per-step badge overrides)
     let badgeGroup: SVGGElement | null = null;
     let badgeRect: SVGRectElement | null = null;
     let badgeText: SVGTextElement | null = null;
     if (!node.isNullLeaf) {
-      badgeGroup = createSvgElement("g");
-      setSvgAttributes(badgeGroup, {
-        class: "fv-tree-badge-group",
-        visibility: "hidden",
-      });
+      badgeGroup = appendSvg(g, "g", { class: "fv-tree-badge-group", visibility: "hidden" });
       const by = node.y - node.height / 2 - 7;
-      badgeRect = createSvgElement("rect");
-      setSvgAttributes(badgeRect, {
-        class: "fv-tree-badge-slot",
-        x: node.x + node.width / 2 - 6,
-        y: by,
-        width: 24,
-        height: 15,
-        rx: 7.5,
-        fill: palette.c5,
-      });
-      badgeGroup.append(badgeRect);
-
-      badgeText = createSvgElement("text");
-      setSvgAttributes(badgeText, {
-        x: node.x + node.width / 2 + 6,
-        y: by + 7.5,
-        fill: "#ffffff",
-        "font-size": 9.5,
-        "font-weight": 700,
-        "font-family": "monospace",
-        "text-anchor": "middle",
-        "dominant-baseline": "central",
-      });
-      badgeGroup.append(badgeText);
-      g.append(badgeGroup);
+      badgeRect = appendSvg(badgeGroup, "rect", { class: "fv-tree-badge-slot", x: node.x + node.width / 2 - 6, y: by, width: 24, height: 15, rx: 7.5, fill: palette.c5 });
+      badgeText = centeredText(badgeGroup, node.x + node.width / 2 + 6, by + 7.5, "#ffffff", 9.5, 700, "monospace");
     }
 
-    // Heap 0..n-1 index badge (top-left)
     let heapIdxCircle: SVGCircleElement | null = null;
     let heapIdxText: SVGTextElement | null = null;
     if (spec.kind === "heap" && node.data.arrayIndex !== undefined) {
-      heapIdxCircle = createSvgElement("circle");
-      setSvgAttributes(heapIdxCircle, {
-        cx: node.x - node.width / 2 + 2,
-        cy: node.y - node.height / 2 + 2,
-        r: 8.5,
-        fill: palette.panel,
-        stroke: palette.border,
-        "stroke-width": 1.2,
-      });
-      g.append(heapIdxCircle);
-
-      heapIdxText = createSvgElement("text");
-      setSvgAttributes(heapIdxText, {
-        x: node.x - node.width / 2 + 2,
-        y: node.y - node.height / 2 + 2,
-        fill: palette.muted,
-        "font-size": 9,
-        "font-weight": 700,
-        "font-family": "monospace",
-        "text-anchor": "middle",
-        "dominant-baseline": "central",
-      });
-      heapIdxText.textContent = String(node.data.arrayIndex);
-      g.append(heapIdxText);
+      heapIdxCircle = appendSvg(g, "circle", { cx: node.x - node.width / 2 + 2, cy: node.y - node.height / 2 + 2, r: 10, fill: palette.panel, stroke: palette.muted, "stroke-width": 1.3 });
+      heapIdxText = centeredText(g, node.x - node.width / 2 + 2, node.y - node.height / 2 + 2, palette.text, 10.5, 700, "monospace", String(node.data.arrayIndex));
     }
 
-    // Collapsed subtree indicator (+k)
     if (node.isCollapsed && node.hiddenDescendantCount > 0) {
       const collapseText = `+${node.hiddenDescendantCount}`;
       const cw = Math.max(24, collapseText.length * 7 + 8);
       const cy = node.y + node.height / 2 + 3;
-      const cRect = createSvgElement("rect");
-      setSvgAttributes(cRect, {
-        class: "fv-tree-collapse-badge",
-        x: node.x - cw / 2,
-        y: cy,
-        width: cw,
-        height: 15,
-        rx: 7.5,
-        fill: palette.accent,
-      });
-      g.append(cRect);
-
-      const cLabel = createSvgElement("text");
-      setSvgAttributes(cLabel, {
-        x: node.x,
-        y: cy + 7.5,
-        fill: "#ffffff",
-        "font-size": 9.5,
-        "font-weight": 700,
-        "font-family": "monospace",
-        "text-anchor": "middle",
-        "dominant-baseline": "central",
-      });
-      cLabel.textContent = collapseText;
-      g.append(cLabel);
+      appendSvg(g, "rect", { class: "fv-tree-collapse-badge", x: node.x - cw / 2, y: cy, width: cw, height: 15, rx: 7.5, fill: palette.accent });
+      centeredText(g, node.x, cy + 7.5, "#ffffff", 9.5, 700, "monospace", collapseText);
     }
 
-    nodesGroup.append(g);
     nodeRefs.set(node.id, {
       node,
       group: g,
@@ -678,11 +331,12 @@ export function buildTreeSvg(options: {
 
       const idxEl = createSvgElement("text");
       setSvgAttributes(idxEl, {
+        class: "fv-tree-heap-idx",
         x: cell.x + cell.width / 2,
-        y: cell.y + cell.height + 14,
+        y: cell.y + cell.height + 16,
         fill: palette.muted,
-        "font-size": 10.5,
-        "font-weight": 500,
+        "font-size": 12,
+        "font-weight": 600,
         "font-family": "monospace",
         "text-anchor": "middle",
         "dominant-baseline": "central",
@@ -691,7 +345,7 @@ export function buildTreeSvg(options: {
       cellG.append(idxEl);
 
       heapGroup.append(cellG);
-      heapCellRefs.set(cell.index, { cell, group: cellG, rectEl: rect, idxEl });
+      heapCellRefs.set(cell.index, { cell, group: cellG, rectEl: rect, valEl, idxEl });
     }
     svg.append(heapGroup);
   }
@@ -712,6 +366,15 @@ export function updateTreeVisuals(options: {
   const stepHighlightSet = new Set(step?.highlight ?? []);
   const stepVisitedSet = new Set(step?.visited ?? []);
   const stepEdgeSet = new Set((step?.edges ?? []).map(([u, v]) => `${u}->${v}`));
+  const visitOrderById = new Map<string, number>();
+  if (step !== null) {
+    (step.visited ?? []).forEach((id, i) => {
+      if (!visitOrderById.has(id)) visitOrderById.set(id, i + 1);
+    });
+    (step.highlight ?? []).forEach((id) => {
+      if (!visitOrderById.has(id)) visitOrderById.set(id, visitOrderById.size + 1);
+    });
+  }
 
   const focusedNode = focusNodeId !== null ? (layout.nodeById.get(focusNodeId) ?? null) : null;
   const ancestorSet = new Set<string>(focusedNode?.ancestorIds ?? []);
@@ -749,14 +412,13 @@ export function updateTreeVisuals(options: {
       ? palette.c4
       : (isAncestorEdge || isHeapRelationEdge)
         ? palette.accent
-        : edge.isNullEdge
-          ? palette.muted
-          : palette.border;
+        : palette.muted;
     const strokeWidth = isStepEdge || isAncestorEdge || isHeapRelationEdge
       ? 2.6
       : edge.isNullEdge
         ? 1.2
-        : 1.8;
+        : 1.9;
+    lineEl.setAttribute("stroke-opacity", isStepEdge || isAncestorEdge || isHeapRelationEdge ? "1" : (edge.isNullEdge ? "0.55" : "0.72"));
 
     lineEl.setAttribute(
       "class",
@@ -773,8 +435,8 @@ export function updateTreeVisuals(options: {
   // 2. Update nodes in-place
   for (const ref of refs.nodeRefs.values()) {
     const { node } = ref;
-    const isStepActive = matchesStepTarget(node, stepHighlightSet);
-    const isStepVisited = !isStepActive && matchesStepTarget(node, stepVisitedSet);
+    const isStepActive = matchesStepTarget(node, stepHighlightSet, layout.nodeById);
+    const isStepVisited = !isStepActive && matchesStepTarget(node, stepVisitedSet, layout.nodeById);
     const isAncestor = ancestorSet.has(node.id);
     const isFocused = focusNodeId === node.id || (heapFocusIdx !== null && node.data.arrayIndex === heapFocusIdx);
 
@@ -837,10 +499,14 @@ export function updateTreeVisuals(options: {
     }
 
     if (ref.haloEl !== null) {
-      ref.haloEl.setAttribute("class", isStepActive ? "fv-tree-halo fv-tree-active-halo" : "fv-tree-halo");
-      ref.haloEl.setAttribute("stroke", palette.c4);
-      ref.haloEl.setAttribute("opacity", isStepActive ? "0.65" : "0");
-      ref.haloEl.setAttribute("visibility", isStepActive ? "visible" : "hidden");
+      const showHalo = isStepActive || isFocused;
+      ref.haloEl.setAttribute(
+        "class",
+        isStepActive ? "fv-tree-halo fv-tree-active-halo" : (isFocused ? "fv-tree-halo fv-tree-focus-halo" : "fv-tree-halo"),
+      );
+      ref.haloEl.setAttribute("stroke", isStepActive ? palette.c4 : palette.accent);
+      ref.haloEl.setAttribute("opacity", showHalo ? "0.85" : "0");
+      ref.haloEl.setAttribute("visibility", showHalo ? "visible" : "hidden");
     }
 
     ref.shapeEl.setAttribute("fill", fill);
@@ -869,7 +535,10 @@ export function updateTreeVisuals(options: {
       }
     }
 
-    const displayBadge = step?.badges?.[node.id] ?? step?.badges?.[node.data.label] ?? node.data.badge;
+    const visitOrder = visitOrderById.get(node.id);
+    const stepExplicitBadge = step?.badges?.[node.id]
+      ?? (layout.nodeById.has(node.data.label) ? undefined : step?.badges?.[node.data.label]);
+    const displayBadge = stepExplicitBadge ?? node.data.badge ?? (visitOrder !== undefined ? `#${visitOrder}` : undefined);
     if (ref.badgeGroup !== null && ref.badgeRect !== null && ref.badgeText !== null) {
       if (displayBadge !== undefined && displayBadge.length > 0) {
         const bw = Math.max(24, displayBadge.length * 6.5 + 10);
@@ -897,16 +566,22 @@ export function updateTreeVisuals(options: {
     }
   }
 
-  // 3. Update heap array cells in-place
+  // 3. Update heap array cells in-place (always keyed by nodeId / index, never by duplicate label!)
   for (const ref of refs.heapCellRefs.values()) {
-    const { cell, group, rectEl, idxEl } = ref;
+    const { cell, group, rectEl, valEl, idxEl } = ref;
     let cellRole: "self" | "parent" | "child" | null = null;
     if (heapFocusIdx !== null) {
       if (cell.index === heapFocusIdx) cellRole = "self";
       else if (cell.index === heapParentIdx) cellRole = "parent";
       else if (cell.index === heapLeftIdx || cell.index === heapRightIdx) cellRole = "child";
     }
-    const isStepCell = stepHighlightSet.has(cell.nodeId) || stepHighlightSet.has(cell.label);
+    const isStepCell = stepHighlightSet.has(cell.nodeId)
+      || (stepHighlightSet.has(cell.label) && !layout.nodeById.has(cell.label));
+
+    const displayVal = step?.values?.[cell.nodeId] ?? cell.label;
+    if (valEl.textContent !== displayVal) {
+      valEl.textContent = displayVal;
+    }
 
     group.setAttribute(
       "class",

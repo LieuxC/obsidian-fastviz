@@ -35,13 +35,4 @@ jobs:
         run: npm run build
 
       - name: Enforce bundle size budget
-        run: |
-          node -e '
-            const fs = require("node:fs");
-            const stat = fs.statSync("main.js");
-            const limit = 1536000;
-            console.log(`main.js size: ${stat.size} bytes (budget: ${limit} bytes)`);
-            if (stat.size <= 0 || stat.size >= limit) {
-              throw new Error(`main.js size ${stat.size} exceeds budget ${limit}`);
-            }
-          '
+        run: node scripts/check-bundle-size.mjs main.js

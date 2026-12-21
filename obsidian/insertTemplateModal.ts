@@ -1,4 +1,10 @@
 import { FuzzySuggestModal, type App, type Editor, type FuzzyMatch } from "obsidian";
+import {
+  getCapabilitiesForBlockLanguage,
+  TEMPLATE_BLOCK_ALIASES,
+  TEMPLATE_DIRECTIVE_MAP,
+  type TemplateCapabilities,
+} from "../src/core/config/templateCatalog";
 import { getActiveLocale, type Locale } from "../src/core/i18n";
 
 export type TemplateGalleryLanguage =
@@ -681,6 +687,52 @@ export const FASTVIZ_TEMPLATE_GALLERY: readonly FastVizTemplateSnippet[] = [
     ].join("\n"),
   },
 ];
+
+export function getSnippetCapabilities(snippet: FastVizTemplateSnippet): TemplateCapabilities | null {
+  return getCapabilitiesForBlockLanguage(snippet.language);
+}
+
+export function validateGallerySnippets(
+  snippets: readonly FastVizTemplateSnippet[] = FASTVIZ_TEMPLATE_GALLERY,
+): string[] {
+  const issues: string[] = [];
+  const seenIds = new Set<string>();
+  const fenceToTemplate = new Map<string, string>(
+    TEMPLATE_BLOCK_ALIASES.map((entry) => [entry.language, entry.defaultTemplateId]),
+  );
+
+  for (const snippet of snippets) {
+    if (seenIds.has(snippet.id)) {
+      issues.push(`Duplicate gallery snippet id: ${snippet.id}`);
+    }
+    seenIds.add(snippet.id);
+
+    const caps = getCapabilitiesForBlockLanguage(snippet.language);
+    if (caps === null) {
+      issues.push(`Unknown block language "${snippet.language}" in snippet "${snippet.id}"`);
+      continue;
+    }
+
+    const expectedTemplate = fenceToTemplate.get(snippet.language);
+    if (expectedTemplate !== undefined) {
+      const firstLine = snippet.body.split(/\r?\n/).find((line) => {
+        const trimmed = line.trim();
+        return trimmed.length > 0 && !trimmed.startsWith("#") && !trimmed.startsWith("%%");
+      })?.trim();
+      const dirMatch = firstLine !== undefined ? /^@([a-zA-Z][a-zA-Z0-9_-]*)$/.exec(firstLine) : null;
+      if (dirMatch?.[1] !== undefined) {
+        const directive = dirMatch[1].toLowerCase();
+        const mapped = TEMPLATE_DIRECTIVE_MAP[directive];
+        if (mapped !== expectedTemplate) {
+          issues.push(
+            `Snippet "${snippet.id}" uses fence "${snippet.language}" (${expectedTemplate}) but directive "@${directive}" maps to "${mapped ?? "unknown"}"`,
+          );
+        }
+      }
+    }
+  }
+  return issues;
+}
 
 export function formatSnippetCodeBlock(snippet: FastVizTemplateSnippet): string {
   return `\`\`\`${snippet.language}\n${snippet.body}\n\`\`\``;

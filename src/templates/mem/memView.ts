@@ -31,6 +31,11 @@ function isZh(): boolean {
   return getActiveLocale() !== "en";
 }
 
+function ownerResizeObserver(win: Window | null): typeof ResizeObserver | null {
+  if (win === null) return null;
+  return (win as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver ?? null;
+}
+
 export class MemTemplateInstance implements TemplateInstance {
   private readonly uid = `fv-mem-${nextMemSvgUid++}`;
   private readonly spec: MemSpec;
@@ -39,6 +44,7 @@ export class MemTemplateInstance implements TemplateInstance {
   private resources: ResourceBag | null = null;
   private controlsResources: ResourceBag | null = null;
   private style: PlotStyle;
+  private lastStageWidth = 0;
 
   private readonly bitfieldView: BitfieldSubView | null;
   private readonly structView: StructSubView | null;
@@ -104,8 +110,8 @@ export class MemTemplateInstance implements TemplateInstance {
         }
         : undefined,
       onExportPng: this.io.onExportPng !== undefined
-        ? () => {
-          void this.io.onExportPng?.(frame.staticLayer, this.spec.mode);
+        ? (opts) => {
+          void this.io.onExportPng?.(frame.staticLayer, this.spec.mode, opts);
         }
         : undefined,
     });
@@ -117,6 +123,20 @@ export class MemTemplateInstance implements TemplateInstance {
       }),
     );
 
+    const Observer = ownerResizeObserver(frame.stage.ownerDocument?.defaultView ?? null);
+    if (Observer !== null) {
+      const observer = new Observer((entries) => {
+        const w = Math.round(entries[0]?.contentRect.width ?? frame.stage.clientWidth ?? 0);
+        if (w > 0 && Math.abs(w - this.lastStageWidth) >= 24) {
+          this.lastStageWidth = w;
+          this.render(false);
+        }
+      });
+      observer.observe(frame.stage);
+      resources.observe(observer);
+    }
+
+    this.lastStageWidth = Math.round(frame.stage.clientWidth || frame.root.clientWidth || 0);
     this.buildControls();
     this.render(false);
   }

@@ -29,6 +29,19 @@ export function setSvgAttributes(
   for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, String(value));
 }
 
+export function appendSvg<K extends keyof SVGElementTagNameMap>(
+  parent: SVGElement,
+  tag: K,
+  attrs?: Record<string, string | number>,
+  text?: string,
+): SVGElementTagNameMap[K] {
+  const el = createSvgElement(tag);
+  if (attrs !== undefined) setSvgAttributes(el, attrs);
+  if (text !== undefined) el.textContent = text;
+  parent.append(el);
+  return el;
+}
+
 interface CssPropsTarget {
   setCssProps?: (props: Record<string, string>) => void;
   style?: {

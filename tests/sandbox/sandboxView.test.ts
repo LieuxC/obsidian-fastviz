@@ -247,4 +247,72 @@ describe("SandboxView", () => {
       liveSandboxes: 0,
     });
   });
+
+  it("S8.7b: shows themed shell loading feedback, sanitizes relative source path, ignores stale messages after double reload, and cleans listeners on dispose", async () => {
+    const { doc, host } = createMockDom();
+    const env = createMockServices({ autoActivate: false });
+    const model = createModel({ height: 320 });
+
+    const view = new SandboxView({
+      host,
+      model,
+      title: "Shell Isolation Demo",
+      autoHeight: true,
+      sourceLabel: "../secret/demos/wave.html",
+      network: "none",
+      services: env.services,
+    });
+
+    const rootEl = view.root as unknown as MockElement;
+    const meta = rootEl.querySelector(".fastviz-sandbox-meta");
+    expect(meta?.textContent).toContain("secret/demos/wave.html");
+    expect(meta?.textContent).not.toContain("..");
+    expect(meta?.getAttribute("data-network")).toBe("none");
+
+    // User click activates iframe -> loading overlay shown until ready/load
+    const staticEl = (view.stage as unknown as MockElement).findAll((el) => el.classList.contains("fastviz-static"))[0]!;
+    staticEl.dispatchEvent({ type: "click" });
+    expect(view.currentState).toBe("LOADED");
+    const loadingEl = rootEl.querySelector(".fastviz-sandbox-loading")!;
+    expect(loadingEl.hidden).toBe(false);
+    expect(rootEl.classList.contains("is-loading")).toBe(true);
+
+    const firstIframe = (view.stage as unknown as MockElement).findAll((el) => el.tagName === "iframe")[0]!;
+    const firstWin = firstIframe.contentWindow!;
+    // Ready handshake clears loading and sends theme via existing fastviz:theme interface
+    doc.defaultView.dispatchMessage({ type: "fastviz:ready" }, firstWin);
+    expect(loadingEl.hidden).toBe(true);
+    expect(rootEl.classList.contains("is-loading")).toBe(false);
+    expect(firstWin.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "fastviz:theme" }),
+      "*",
+    );
+
+    // Consecutive double reload -> stale first iframe messages MUST be ignored
+    const reloadBtn = rootEl.findAll((el) => el.tagName === "button" && el.classList.contains("fastviz-tool-button"))[0]!;
+    reloadBtn.dispatchEvent({ type: "click" });
+    reloadBtn.dispatchEvent({ type: "click" });
+    await vi.runAllTimersAsync();
+
+    const latestIframe = (view.stage as unknown as MockElement).findAll((el) => el.tagName === "iframe")[0]!;
+    expect(latestIframe).toBeDefined();
+    expect(latestIframe.contentWindow).not.toBe(firstWin);
+
+    // Stale message from firstIframe must NOT mutate height or trigger theme post on old window
+    const heightBefore = model.height;
+    doc.defaultView.dispatchMessage({ type: "fastviz:resize", height: 999 }, firstWin);
+    expect(model.height).toBe(heightBefore);
+
+    // Latest iframe load clears loading state
+    latestIframe.dispatchEvent({ type: "load" });
+    expect(loadingEl.hidden).toBe(true);
+
+    view.dispose();
+    expect(env.diagnostics.snapshot()).toMatchObject({
+      listeners: 0,
+      timers: 0,
+      observers: 0,
+      liveSandboxes: 0,
+    });
+  });
 });

@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-[![Release 0.1.3](https://img.shields.io/badge/release-0.1.3-0284c7)](https://github.com/LieuxC/obsidian-fastviz/releases)
+[![Release 0.1.4](https://img.shields.io/badge/release-0.1.4-0284c7)](https://github.com/LieuxC/obsidian-fastviz/releases)
 [![Obsidian 1.13.0+](https://img.shields.io/badge/obsidian-1.13.0%2B-7c3aed)](https://obsidian.md)
 [![Desktop & Mobile](https://img.shields.io/badge/platform-Desktop%20%26%20Mobile-10b981)](#30-秒快速上手)
 [![License: MIT](https://img.shields.io/badge/license-MIT-475569)](LICENSE)
@@ -38,8 +38,8 @@
 
 - **默认静态与有界 WebGL 池**：3D 图表初始以轻量 Canvas 2D 呈现，仅在交互或按需激活时从有界上下文池租借 Three.js WebGL；滚出视口或空闲超时后自动截帧并归还 GPU 上下文。
 - **全面桌面端与移动端手势（`isDesktopOnly: false`）**：全图表与模板统一平移缩放、双指捏合缩放、iOS/Android 防误触滚动护栏（轻点激活交互，点击外部即恢复笔记竖向滚动）、3D 静态预览零延迟拖拽旋转，以及移动端 WebGL/DPR 内存保护。
-- **零 `eval` 表达式编译与 3D Worker 采样**：所有公式均经自研词法器、Pratt 语法分析器、AST 安全校验器、常量折叠与闭包求值器执行（零 `eval` / `new Function`），`plot3d` 曲面与三维图元支持后台 Web Worker 采样以保持界面流畅。
-- **一键复制 PNG、Vault 导出与干净 PDF 打印**：所有图表与模板顶栏均内置 **「复制」**（直接写入剪贴板 PNG）、**「导出」**（高清保存至 Vault 附件目录）、5 套实时 **「外观 ▾」** 配色切换及无工具栏干扰的 `@media print` 打印样式。
+- **零 `eval` 表达式编译与 3D Worker 采样**：所有公式均经自研词法器、Pratt 语法分析器、AST 安全校验器、常量折叠与闭包求值器执行（零 `eval` / `new Function`），`plot3d` 曲面与三维图元通过内嵌 Gzip 压缩的后台 Web Worker 采样（基于标准 `DecompressionStream` 异步解压并自动安全回退主线程）以保持界面流畅。
+- **一键复制 PNG、Vault 导出与干净 PDF 打印**：支持的图表与模板均提供 **「复制」**（纯图写入剪贴板，受限时回退至 Vault 附件）、**「导出」**（纯图 PNG）、**「带说明导出」**（含标题、当前可见图例/色标、告警与读数）、5 套实时 **「外观 ▾」** 配色切换及保留数据说明的 `@media print` 打印样式。
 
 ---
 
@@ -102,6 +102,22 @@ FastViz 注册了 **4 个核心语言块**与 **5 个专用模板简写块**（�
 | `fastviz-html` | — | 自定义交互式 HTML / Canvas / WebGL / D3 微实验 | `sandbox="allow-scripts"` 隔离 iframe + CSP + `window.fastviz` SDK |
 | `fastviz` | `@pipeline`, `@pipeline-schedule`（及上述全部 `@指令`） | 统一模板宿主与流水线并行调度轨迹 | 等轴测 SVG 拓扑 + 双层 Canvas 泳道时间轴 |
 
+### 输出与导出能力矩阵
+
+| 图型 | 复制 PNG（纯图） | 导出 PNG（纯图） | 带说明导出（标题 / 可见图例 / 色标 / 警告） | 保存回代码块 | 打印 / PDF |
+| --- | --- | --- | --- | --- | --- |
+| `plot` | 支持（剪贴板 + Vault 回退） | 支持 | 支持 | 支持 | 完整支持 |
+| `plot3d` | 支持（剪贴板 + Vault 回退） | 支持 | 支持 | 支持 | 完整支持 |
+| `matrix` | 支持（剪贴板 + Vault 回退） | 支持 | 支持 | 不支持 | 完整支持 |
+| `venn` | 支持（剪贴板 + Vault 回退） | 支持 | 支持 | 支持 | 完整支持 |
+| `tree` | 支持（剪贴板 + Vault 回退） | 支持 | 支持 | 不支持 | 完整支持 |
+| `ds` | 支持（剪贴板 + Vault 回退） | 支持 | 支持 | 不支持 | 完整支持 |
+| `mem` | 支持（剪贴板 + Vault 回退） | 支持 | 支持 | 不支持 | 完整支持 |
+| `pipeline` | 暂不支持 | 暂不支持 | 暂不支持 | 不支持 | 完整支持（等待异步数据） |
+| `sandbox`（`fastviz-html`） | 不支持（隔离作者页面） | 不支持 | 不支持 | 不支持 | 尽力渲染（iframe 打印） |
+
+> **说明**：**「复制」** 与 **「导出」** 保持纯图语义（不含工具栏按钮与悬停十字线）；**「带说明导出」**（位于「更多」菜单）按点击时已提交快照附加标题、当前可见系列与虚线样式、有效色标、近似/域告警及当前步骤读数。隔离的 `fastviz-html` 沙箱不为任意作者 HTML 承诺通用 PNG 截图。
+
 ---
 
 ## 1. 2D 数学微积分与动力系统
@@ -144,7 +160,7 @@ height: 340
 | `parametric` | `object \| object[]` | 参数曲线 `{ x, y, t: [min, max], color?, dashed?, width?, opacity?, label? }`。 |
 | `polar` | `string \| object \| Array` | 极坐标曲线 `r = f(theta)`（亦可用 `t`），对象支持 `r`、`theta: [min, max]` 及曲线样式。 |
 | `polarGrid` | `boolean` | 开启极坐标同心圆与射线背景网格（默认 `false`）。 |
-| `implicit` | `string \| object \| Array` | 2D 隐式曲线 `F(x, y) = c`（或 `{ expr, iso?, resolution?, color?, dashed?, width?, opacity?, label? }`）。 |
+| `implicit` | `string \| object \| Array` | 2D 隐式曲线 `F(x, y) = c`（或 `{ expr, iso?, resolution?, color?, dashed?, width?, opacity?, label? }`）。注：基于有限网格采样与残差校验，极点与间断会被跳过而不画伪直线，偶重根或细小分支可能受采样边界限制未命中，可按状态栏提示调整范围或 `resolution`。 |
 | `fill` | `object \| object[]` | 区间阴影填充 `{ y1, y2?, domain?: [a, b], where?: "all" \| "y1>=y2" \| "y1<=y2", color?, opacity? }`。显式引用第 `i` 条 `y` 函数请写 `{ curve: 0 }`（仅计显式 `y` 函数，不含参数/极坐标/隐式曲线）；常量边界请写引号字符串（如 `y2: "0"`）；旧版裸整数保留原语义并给出非阻断提示。 |
 | `riemann` | `object` | 黎曼和 `{ expr, domain: [a, b], n: number \| paramName, method?: "left" \| "right" \| "midpoint" \| "trapezoid", color?, opacity? }`。 |
 | `vectorField` | `object` | 2D 向量场 `{ dx, dy, density?, scale?, color?, colorByMagnitude?, streamlines?, seeds?: [[x, y], ...] }`。 |
@@ -165,7 +181,7 @@ height: 340
 - **三大 3D 曲面 + 空间图元**：同时支持显式曲面 `z = f(x, y)`、参数曲面 `parametric` 与 Marching Tetrahedra 3D 隐式等值面 `implicit`（`F(x, y, z) = c`），并可叠加空间曲线 `curves`、特征点 `points` 与空间向量 `vectors`。
 - **6 种正交物理质感**：在 5 套配色之上自由组合 `standard`、物理折射 `glass`、双层湿润 `jelly`、程序 MatCap `clay`、Gooch `editorial` 与 `holo`。
 - **空间辅助层**：通过顶栏 **「外观 ▾」** 一键开关曲面抗锯齿等高线 `contours`、底面投影 `floorProjection` 与网格线框 `wireframe`。
-- **零卡顿按需激活**：静态视图下即可流畅拖拽预览，激活后从有界 WebGL 池动态升格并自动回收显存。
+- **零卡顿按需激活与外置图例栏**：静态视图下即可流畅拖拽预览，首轮采样完成后自动升格至有界 WebGL 池并自动回收显存（提前手动激活时也会在数据到达后自动重建网格）；多曲面图例固定置于画布下方外置图例栏中，避免遮挡 `z` 轴字母或曲面峰顶。
 
 ````markdown
 ```plot3d
@@ -192,7 +208,7 @@ height: 400
 | --- | --- | --- |
 | `z` | `string \| object \| Array` | 显式曲面 `z = f(x, y)`（对象支持 `z` / `expr`、`color`、`opacity`、`wireframe`、`resolution`、`label`）。 |
 | `parametric` | `object \| object[]` | 参数曲面 `{ x, y, z, u: [min, max], v: [min, max], resolution?, color?, opacity?, label? }`。 |
-| `implicit` | `string \| object \| Array` | 3D 隐式等值面 `F(x, y, z) = c`（`{ expr, iso?, resolution?, color?, opacity?, label? }`）。 |
+| `implicit` | `string \| object \| Array` | 3D 隐式等值面 `F(x, y, z) = c`（`{ expr, iso?, resolution?, color?, opacity?, label? }`）。基于有限体素网格与残差校验采样，极点或间断会被跳过，状态栏会提示受限采样边界及范围/分辨率调整建议。 |
 | `curves` | `object \| object[]` | 3D 空间参数曲线 `{ x, y, z, t: [min, max], color?, dashed?, width?, label? }`。 |
 | `points` / `vectors` | `object \| object[]` | 3D 特征点 `{ x, y, z, color?, size?, label? }` 与空间向量 `{ x, y, z, dx, dy, dz, color?, width?, dashed?, label? }`。 |
 | `x` / `y` / `zRange` | `[min, max]` | 三轴坐标范围（支持 `"-pi"` 等常量表达式）。 |
@@ -200,7 +216,7 @@ height: 400
 | `finish` | `string` | 表面质感：`standard \| glass \| jelly \| clay \| editorial \| holo`。 |
 | `contours` / `floorProjection` / `wireframe` | `boolean` | 曲面等高线、底面等高线投影与线框叠加开关。 |
 | `resolution` / `opacity` | `number` | 全局 3D 网格分辨率（`10`–`200`，默认 `80`；单个显式/参数面 `2`–`200`，3D 隐式面 `8`–`48`）与表面透明度（`0.05`–`1`）。 |
-| `view` | `object` | 初始相机视角 `{ yaw, pitch, distance }`（点击顶栏「保存」可自动写回）。 |
+| `view` | `object` | 初始相机视角 `{ yaw, pitch, distance, target? }`（点击顶栏「保存」可自动写回）。可选 `target: [x, y, z]` 表示固定归一化场景盒坐标系下的相机注视目标点（`x, y ∈ [-1, 1]`，`z ∈ [-0.7, 0.7]`，默认原点 `[0, 0, 0]`，软件绘制与 WebGL 后端单位一致；未平移时不写入）。 |
 | `params`（`params.presets`） / `readout` | `object / Array` | 最多 6 个交互参数滑块、嵌套于 `params.presets` 的最多 12 个预设按钮与标量读数栏。 |
 
 </details>
@@ -399,9 +415,20 @@ height: 340
 | 模式 | 核心 YAML 字段 |
 | --- | --- |
 | **普通 / 分块矩阵** | `data: [[...]]`（或 L1 空白矩阵搭配 `\|` 与 `---` 分块线）、`brackets: "square" \| "round" \| "det" \| "norm" \| "none"`、`rowSplits`、`colSplits`、`rowLabels`、`colLabels`、`precision`、`showValues`。 |
-| **热力图** | `heatmap: true`、`colormap: "viridis" \| "coolwarm" \| "plasma" \| "fresh" \| "ocean" \| "sunset" \| "ink"`。 |
+| **热力图** | `heatmap: true`、`colormap: "viridis" \| "coolwarm" \| "plasma" \| "fresh" \| "ocean" \| "sunset" \| "ink"`、`heatmapScale: "local" \| "shared" \| "symmetric"`（默认 `"local"` 按矩阵局部归一化；`"shared"` 在同色带矩阵间共享全局值域；`"symmetric"` 以零为中心采用 `[-M, M]` 对称域）。 |
 | **矩阵运算探针** | `equation: { op: "*" \| "+" \| "-", A: [[...]], B: [[...]] }`（自动求解 `C` 并支持行列内积联动展开）。 |
 | **2D 线性变换（`@transform`）** | `matrix: [[a, b], [c, d]]`、`factors: [M1, M2, ...]`（复合变换）、`vectors: [{ x, y, label?, color? }]`、`showUnitCircle`、`showEigenvectors`、`initialT`（`0`–`1`）、`range`、`presets`。 |
+
+````markdown
+```fv-matrix
+title: 共享色阶与零中心热力图示例
+heatmap: true
+heatmapScale: shared # 可选 "local"（默认）| "shared" | "symmetric"
+matrices:
+  - [[0, 0.5, 1], [0.1, 0.2, 0.9]]
+  - [[100, 150, 200], [110, 120, 190]]
+```
+````
 
 </details>
 
@@ -509,9 +536,10 @@ height: 540
 
 ```sh
 npm install
-npm test                  # 运行完整 Vitest 单元测试、模板挂载与规范合规测试
+npm test                  # 运行完整 Vitest 单元测试、模板挂载、双语 README/图库校验与合规测试（禁止零测试假成功）
 npm run lint              # 类型检查版 eslint-plugin-obsidianmd + stylelint-config-obsidianmd（零警告门禁）
-npm run build             # TypeScript 类型检查并打包生产环境 main.js
+npm run build             # TypeScript 类型检查、UTF-8 + Gzip 内嵌 Worker 生产构建并强制 < 1,536,000 字节预算
+node scripts/check-bundle-size.mjs main.js  # CI / 发布共用的严格包体门槛检查
 npm run preview:readme    # 通过无头 Chrome 重新渲染全部 @2x README 预览图
 ```
 

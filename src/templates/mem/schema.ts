@@ -44,6 +44,8 @@ export interface BitfieldSpec {
   bits: number;
   /** Bits per visual row (defaults to bits when <= 32, or 32 for multi-row / 64-bit). */
   bitsPerRow: number;
+  /** True only when user explicitly authored bitsPerRow in source config. */
+  bitsPerRowExplicit?: boolean;
   bitOrder: BitOrder;
   fields: BitfieldFieldSpec[];
   /** Whether individual clickable 0/1 bit boxes are shown (only supported when bits <= 64). */

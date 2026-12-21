@@ -1,5 +1,8 @@
 import { parseYaml, type Plugin } from "obsidian";
-import type { FastVizBlockLanguage } from "../src/core/config/replacePlot3DBlock";
+import {
+  TEMPLATE_BLOCK_ALIASES,
+  type TemplateBlockAlias,
+} from "../src/core/config/templateCatalog";
 import type { Services } from "../src/main";
 import { isPrintContext } from "../src/render/ui/printContext";
 import { Plot2DChild } from "./plot2dChild";
@@ -7,16 +10,7 @@ import { PlotChild } from "./plotChild";
 import { SandboxChild } from "./sandboxChild";
 import { TemplateChild } from "./templateChild";
 
-export const TEMPLATE_BLOCK_ALIASES: ReadonlyArray<{
-  language: FastVizBlockLanguage;
-  defaultTemplateId: string;
-}> = [
-  { language: "fv-venn", defaultTemplateId: "venn" },
-  { language: "fv-tree", defaultTemplateId: "tree" },
-  { language: "fv-ds", defaultTemplateId: "ds" },
-  { language: "fv-mem", defaultTemplateId: "mem" },
-  { language: "fv-matrix", defaultTemplateId: "matrix" },
-];
+export { TEMPLATE_BLOCK_ALIASES, type TemplateBlockAlias };
 
 export function registerProcessors(plugin: Plugin, services: Services): void {
   plugin.registerMarkdownCodeBlockProcessor("plot", (source, element, context) => {
@@ -52,8 +46,8 @@ export function registerProcessors(plugin: Plugin, services: Services): void {
       await child.waitForPrintReady();
     }
   });
-  plugin.registerMarkdownCodeBlockProcessor("fastviz", (source, element, context) => {
-    context.addChild(new TemplateChild(element, {
+  plugin.registerMarkdownCodeBlockProcessor("fastviz", async (source, element, context) => {
+    const child = new TemplateChild(element, {
       source,
       sourcePath: context.sourcePath,
       app: plugin.app,
@@ -61,12 +55,16 @@ export function registerProcessors(plugin: Plugin, services: Services): void {
       parseYaml,
       services,
       language: "fastviz",
-    }));
+    });
+    context.addChild(child);
+    if (isPrintContext(element)) {
+      await child.waitForPrintReady();
+    }
   });
 
   for (const { language, defaultTemplateId } of TEMPLATE_BLOCK_ALIASES) {
-    plugin.registerMarkdownCodeBlockProcessor(language, (source, element, context) => {
-      context.addChild(new TemplateChild(element, {
+    plugin.registerMarkdownCodeBlockProcessor(language, async (source, element, context) => {
+      const child = new TemplateChild(element, {
         source,
         sourcePath: context.sourcePath,
         app: plugin.app,
@@ -75,7 +73,11 @@ export function registerProcessors(plugin: Plugin, services: Services): void {
         services,
         defaultTemplateId,
         language,
-      }));
+      });
+      context.addChild(child);
+      if (isPrintContext(element)) {
+        await child.waitForPrintReady();
+      }
     });
   }
 }

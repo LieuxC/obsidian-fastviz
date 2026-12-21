@@ -561,4 +561,124 @@ describe("fv-tree: parser, layout engine, auto-traversal & interactive view", ()
       expect((e as FastVizError).code).toBe("CONFIG_INVALID");
     }
   });
+
+  it("S8.3a: sizes wide Chinese labels accurately, uses high-contrast RB colors & visit order badges, preserves focus across collapse/restore, and never cross-hits duplicate labels", async () => {
+    // 1. Long Chinese labels get wide pills that hold full CJK width without overflow
+    const zhSpec = parseTreeSpec(makeCtx({
+      parsedYaml: {
+        kind: "binary",
+        nodes: ["表达式根节点", "左侧累加子表达式", "右侧归一化因子"],
+      },
+    }));
+    const zhLayout = layoutTree(zhSpec);
+    for (const n of zhLayout.nodes) {
+      expect(n.width).toBeGreaterThanOrEqual(110);
+    }
+
+    // 2. Red-Black tree: red=#b91c1c with white text, traversal visit order badge (#1) preserves red fill, focus survives collapse & snapshot/restore
+    const { host } = createSvgCapableDom();
+    const { services } = createMockServices();
+    const rbInst = await treeTemplateFactory.loadContext!(makeCtx({
+      directive: "rbtree",
+      parsedYaml: {
+        title: "Red-Black Tree",
+        nodes: ["13:B", "8:R", "17:R", "1:B", "11:B", "15:B", "25:B"],
+        traverse: "preorder",
+      },
+      io: { readText: async () => "", services },
+    }));
+    rbInst.mount(host);
+    const rootMock = host as unknown as MockElement;
+    // Step 1 visits red node "8" -> fill MUST remain #b91c1c, outer halo visible, visit badge "#2"
+    const nextBtn = rootMock.findAll((el) =>
+      el.getAttribute("data-action") === "next"
+      || el.textContent === "▶"
+      || Boolean(el.getAttribute("aria-label")?.includes("Next"))
+      || Boolean(el.getAttribute("aria-label")?.includes("下一步")),
+    );
+    const stepNext = nextBtn.find((b) => (b.getAttribute("aria-label") ?? "").match(/next|下一/i));
+    stepNext?.dispatchEvent({ type: "click" });
+    const node8 = rootMock.findAll((el) => el.classList.contains("fv-tree-node") && el.getAttribute("data-node-id") === "n1")[0]!;
+    const circle8 = node8.findAll((el) => el.tagName === "circle").find((c) => !c.classList.contains("fv-tree-halo"))!;
+    expect(circle8.getAttribute("fill")).toBe("#b91c1c");
+    const halo8 = node8.findAll((el) => el.classList.contains("fv-tree-halo"))[0]!;
+    expect(halo8.getAttribute("visibility")).toBe("visible");
+
+    // Collapse node n1 -> focus preserved on n1 across collapse and snapshot/restore
+    node8.dispatchEvent({ type: "click" });
+    const snap = rbInst.snapshot?.() as { collapsedIds: string[]; selectedNodeId?: string | null };
+    expect(snap.collapsedIds).toContain("n1");
+    expect(snap.selectedNodeId).toBe("n1");
+    rbInst.restore?.({ ...snap, collapsedIds: [] });
+    expect((rbInst.snapshot?.() as { selectedNodeId?: string | null }).selectedNodeId).toBe("n1");
+    rbInst.dispose();
+
+    // 3. Duplicate values with distinct IDs only highlight the exact targeted ID
+    const { host: dupHost } = createSvgCapableDom();
+    const dupInst = await treeTemplateFactory.loadContext!(makeCtx({
+      parsedYaml: {
+        kind: "binary",
+        nodes: [{ id: "a", label: "5" }, { id: "b", label: "5" }],
+        edges: [["a", "b"]],
+        traverse: "preorder",
+      },
+      io: { readText: async () => "", services },
+    }));
+    dupInst.mount(dupHost);
+    const activeNodes = (dupHost as unknown as MockElement).findAll((el) => el.classList.contains("is-step-active"));
+    expect(activeNodes).toHaveLength(1);
+    expect(activeNodes[0]!.getAttribute("data-node-id")).toBe("a");
+    dupInst.dispose();
+  });
+
+  it("S8.3b: maps duplicate heap values distinctly by nodeId/index and syncs tree + array cells on swap, backward step, and selection", async () => {
+    const { host } = createSvgCapableDom();
+    const { services } = createMockServices();
+    const heapInst = await treeTemplateFactory.loadContext!(makeCtx({
+      directive: "heap",
+      parsedYaml: {
+        nodes: ["10", "5", "5", "1"],
+        steps: [
+          { title: "Initial", highlight: ["h1"] },
+          { title: "Swap 0 and 1", highlight: ["h0", "h1"], values: { h0: "5", h1: "10" } },
+        ],
+      },
+      io: { readText: async () => "", services },
+    }));
+    heapInst.mount(host);
+    const rootMock = host as unknown as MockElement;
+
+    // Duplicate value "5" at index 1 and 2: only index 1 (h1) is step-active!
+    const stepActiveCells = rootMock.findAll((el) => el.classList.contains("fv-tree-heap-cell") && el.classList.contains("is-step-active"));
+    expect(stepActiveCells).toHaveLength(1);
+    expect(stepActiveCells[0]!.getAttribute("data-heap-index")).toBe("1");
+
+    // Clicking array cell [2] selects ONLY node h2 (not h1 even though both have value "5")
+    const cell2 = rootMock.findAll((el) => el.classList.contains("fv-tree-heap-cell") && el.getAttribute("data-heap-index") === "2")[0]!;
+    cell2.dispatchEvent({ type: "click" });
+    const selfNodes = rootMock.findAll((el) => el.classList.contains("fv-tree-node") && el.classList.contains("is-heap-self"));
+    expect(selfNodes).toHaveLength(1);
+    expect(selfNodes[0]!.getAttribute("data-node-id")).toBe("h2");
+
+    // Step forward to Swap -> BOTH tree node & array cell update values; step backward restores!
+    heapInst.restore?.({ style: "fresh", collapsedIds: [], traversalOrder: "none", stepIndex: 1, selectedNodeId: "h2", selectedHeapIndex: 2 });
+    const cell0ValAfterSwap = rootMock.findAll((el) => el.classList.contains("fv-tree-heap-cell") && el.getAttribute("data-heap-index") === "0")[0]!
+      .findAll((el) => el.tagName === "text")[0]!.textContent;
+    expect(cell0ValAfterSwap).toBe("5");
+    heapInst.restore?.({ style: "fresh", collapsedIds: [], traversalOrder: "none", stepIndex: 0, selectedNodeId: "h2", selectedHeapIndex: 2 });
+    const cell0ValRestored = rootMock.findAll((el) => el.classList.contains("fv-tree-heap-cell") && el.getAttribute("data-heap-index") === "0")[0]!
+      .findAll((el) => el.tagName === "text")[0]!.textContent;
+    expect(cell0ValRestored).toBe("10");
+
+    // Clicking tree node h1 selects array cell [1] cleanly
+    const node1 = rootMock.findAll((el) => el.classList.contains("fv-tree-node") && el.getAttribute("data-node-id") === "h1")[0]!;
+    node1.dispatchEvent({ type: "click" });
+    const selfCells = rootMock.findAll((el) => el.classList.contains("fv-tree-heap-cell") && el.classList.contains("is-heap-self"));
+    expect(selfCells).toHaveLength(1);
+    expect(selfCells[0]!.getAttribute("data-heap-index")).toBe("1");
+    heapInst.dispose();
+
+    // Empty heap still rejects with clear error
+    expect(() => parseTreeSpec(makeCtx({ directive: "heap", parsedYaml: { nodes: [] } }))).toThrow();
+  });
 });

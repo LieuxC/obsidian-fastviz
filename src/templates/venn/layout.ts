@@ -1,5 +1,8 @@
 import { solveEulerLayout } from "./eulerSolver";
 import type {
+  EulerAreaAccuracyStatus,
+  EulerAtomicErrorReport,
+  EulerAtomicRegionError,
   VennCircleShape,
   VennEllipseShape,
   VennLayoutResult,
@@ -11,6 +14,10 @@ import type {
 } from "./schema";
 
 const DEFAULT_VIEW_WIDTH = 640;
+
+/** Tunable warning threshold: 2 percentage points of union share error triggers approximate warning. */
+export const EULER_ATOMIC_WARN_THRESHOLD = 0.02;
+const ZERO_TARGET_VISIBLE_AREA_THRESHOLD = 0.005;
 
 /**
  * Analytically test whether point (x, y) lies inside a circle or rotated ellipse,
@@ -395,6 +402,199 @@ function computeSetLabelAnchors(
   });
 }
 
+function sampleAtomicSharesOnGrid(
+  shapes: readonly VennShape[],
+  gridSize: number,
+): { counts: Int32Array; unionCells: number; shares: Float64Array } {
+  const n = shapes.length;
+  const regionCount = 1 << n;
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const s of shapes) {
+    const bb = shapeBoundingBox(s);
+    minX = Math.min(minX, bb.minX);
+    maxX = Math.max(maxX, bb.maxX);
+    minY = Math.min(minY, bb.minY);
+    maxY = Math.max(maxY, bb.maxY);
+  }
+  const spanX = Math.max(1e-6, maxX - minX);
+  const spanY = Math.max(1e-6, maxY - minY);
+  const cellW = spanX / gridSize;
+  const cellH = spanY / gridSize;
+
+  const counts = new Int32Array(regionCount);
+  let unionCells = 0;
+
+  for (let iy = 0; iy < gridSize; iy += 1) {
+    const y = minY + (iy + 0.5) * cellH;
+    for (let ix = 0; ix < gridSize; ix += 1) {
+      const x = minX + (ix + 0.5) * cellW;
+      let mask = 0;
+      for (let i = 0; i < n; i += 1) {
+        if (evaluateShapePoint(shapes[i], x, y).inside) {
+          mask |= 1 << i;
+        }
+      }
+      if (mask !== 0) {
+        counts[mask] += 1;
+        unionCells += 1;
+      }
+    }
+  }
+
+  const shares = new Float64Array(regionCount);
+  if (unionCells > 0) {
+    for (let m = 1; m < regionCount; m += 1) {
+      shares[m] = counts[m] / unionCells;
+    }
+  }
+  return { counts, unionCells, shares };
+}
+
+/**
+ * Evaluates true atomic-region area accuracy for an Euler layout by normalizing
+ * target counts over the count union and rendered geometry over the geometric union
+ * (strictly excluding external canvas whitespace mask 0), with multi-tier grid refinement.
+ */
+export function computeEulerAtomicError(
+  spec: VennSpec,
+  shapes: readonly VennShape[],
+  regionLayouts: readonly VennRegionLayout[],
+  warnThreshold = EULER_ATOMIC_WARN_THRESHOLD,
+): EulerAtomicErrorReport {
+  const n = spec.sets.length;
+  const regionCount = 1 << n;
+
+  if (!spec.hasNumericData) {
+    return {
+      status: "not-applicable",
+      unionCount: 0,
+      warnThreshold,
+      maxAbsShareError: 0,
+      samplingUncertainty: 0,
+      gridResolution: 0,
+      missingGeometryMasks: [],
+      falsePositiveMasks: [],
+      regions: [],
+    };
+  }
+
+  let unionCount = 0;
+  for (let m = 1; m < regionCount; m += 1) {
+    unionCount += Math.max(0, spec.regions[m]?.size ?? 0);
+  }
+
+  // Two-tier grid sampling (96 and 192); refine to 320 when near threshold or marginal pixel counts
+  const coarse = sampleAtomicSharesOnGrid(shapes, 96);
+  let fine = sampleAtomicSharesOnGrid(shapes, 192);
+  let gridResolution = 192;
+  let samplingUncertainty = 0;
+  for (let m = 1; m < regionCount; m += 1) {
+    const diff = Math.abs(fine.shares[m] - coarse.shares[m]);
+    if (diff > samplingUncertainty) samplingUncertainty = diff;
+  }
+
+  const evaluateMetrics = (sample: { counts: Int32Array; unionCells: number; shares: Float64Array }) => {
+    const minVisibleCells = Math.max(2, Math.floor(sample.unionCells * 0.0004));
+    let maxErr = 0;
+    let hasMarginal = false;
+    for (let m = 1; m < regionCount; m += 1) {
+      const targetCount = Math.max(0, spec.regions[m]?.size ?? 0);
+      const targetShare = unionCount > 0 ? targetCount / unionCount : 0;
+      const err = Math.abs(sample.shares[m] - targetShare);
+      if (err > maxErr) maxErr = err;
+      if (sample.counts[m] > 0 && sample.counts[m] <= minVisibleCells + 2) {
+        hasMarginal = true;
+      }
+    }
+    return { maxErr, hasMarginal, minVisibleCells };
+  };
+
+  let metrics = evaluateMetrics(fine);
+  const nearThreshold =
+    Math.abs(metrics.maxErr - warnThreshold) <= Math.max(0.008, samplingUncertainty * 2.5);
+  if (nearThreshold || metrics.hasMarginal) {
+    const ultra = sampleAtomicSharesOnGrid(shapes, 320);
+    samplingUncertainty = 0;
+    for (let m = 1; m < regionCount; m += 1) {
+      const diff = Math.abs(ultra.shares[m] - fine.shares[m]);
+      if (diff > samplingUncertainty) samplingUncertainty = diff;
+    }
+    fine = ultra;
+    gridResolution = 320;
+    metrics = evaluateMetrics(fine);
+  }
+
+  const regions: EulerAtomicRegionError[] = [];
+  const missingGeometryMasks: number[] = [];
+  const falsePositiveMasks: number[] = [];
+  let maxAbsShareError = 0;
+
+  for (let m = 1; m < regionCount; m += 1) {
+    const rData = spec.regions[m];
+    const rLayout = regionLayouts[m];
+    const targetCount = Math.max(0, rData?.size ?? 0);
+    const targetShare = unionCount > 0 ? targetCount / unionCount : 0;
+    const renderedShare = fine.unionCells > 0 ? fine.shares[m] : 0;
+    const absShareError = Math.abs(renderedShare - targetShare);
+    if (absShareError > maxAbsShareError) maxAbsShareError = absShareError;
+
+    // Require multi-cell presence (never a single stray pixel) AND layout hit-testability
+    const existsInGeometry =
+      (rLayout?.exists ?? false) && fine.counts[m] >= metrics.minVisibleCells;
+    const hasPositiveCountWithoutGeometry = targetCount > 0 && !existsInGeometry;
+    const hasZeroCountWithVisibleArea =
+      unionCount > 0 && targetCount === 0 && renderedShare >= ZERO_TARGET_VISIBLE_AREA_THRESHOLD;
+
+    if (hasPositiveCountWithoutGeometry) missingGeometryMasks.push(m);
+    if (hasZeroCountWithVisibleArea) falsePositiveMasks.push(m);
+
+    regions.push({
+      mask: m,
+      expression: rData?.expression ?? String(m),
+      targetCount,
+      targetShare,
+      renderedShare,
+      absShareError,
+      existsInGeometry,
+      hasPositiveCountWithoutGeometry,
+      hasZeroCountWithVisibleArea,
+    });
+  }
+
+  let status: EulerAreaAccuracyStatus;
+  if (unionCount <= 0) {
+    status = "empty-union";
+  } else if (
+    maxAbsShareError > warnThreshold
+    || missingGeometryMasks.length > 0
+    || falsePositiveMasks.length > 0
+  ) {
+    status = "approximate";
+  } else if (
+    samplingUncertainty >= warnThreshold * 0.5
+    && maxAbsShareError + samplingUncertainty > warnThreshold
+  ) {
+    status = "uncertain";
+  } else {
+    status = "exact";
+  }
+
+  return {
+    status,
+    unionCount,
+    warnThreshold,
+    maxAbsShareError,
+    samplingUncertainty,
+    gridResolution,
+    missingGeometryMasks,
+    falsePositiveMasks,
+    regions,
+  };
+}
+
 export function computeVennLayout(
   spec: VennSpec,
   viewWidth = DEFAULT_VIEW_WIDTH,
@@ -423,18 +623,24 @@ export function computeVennLayout(
   };
 
   let shapes: VennShape[];
-  let eulerMaxError = 0;
+  let eulerPairwiseError = 0;
 
   if (spec.layout === "euler") {
     const euler = computeEulerShapes(spec, innerBox);
     shapes = euler.shapes;
-    eulerMaxError = euler.maxError;
+    eulerPairwiseError = euler.maxError;
   } else {
     shapes = buildSymmetricVennShapes(spec.sets.length, innerBox);
   }
 
   const regions = computeRegionLayouts(shapes, universeBox);
   const setLabels = computeSetLabelAnchors(shapes, spec.layout, safeW, safeH);
+  const eulerAtomicError = spec.layout === "euler"
+    ? computeEulerAtomicError(spec, shapes, regions)
+    : null;
+  const eulerMaxError = eulerAtomicError !== null
+    ? Math.max(eulerPairwiseError, eulerAtomicError.maxAbsShareError)
+    : eulerPairwiseError;
 
   return {
     viewWidth: safeW,
@@ -444,5 +650,7 @@ export function computeVennLayout(
     setLabels,
     universeBox,
     eulerMaxError,
+    eulerPairwiseError,
+    eulerAtomicError,
   };
 }

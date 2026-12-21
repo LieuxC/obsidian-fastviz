@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-[![Release 0.1.3](https://img.shields.io/badge/release-0.1.3-0284c7)](https://github.com/LieuxC/obsidian-fastviz/releases)
+[![Release 0.1.4](https://img.shields.io/badge/release-0.1.4-0284c7)](https://github.com/LieuxC/obsidian-fastviz/releases)
 [![Obsidian 1.13.0+](https://img.shields.io/badge/obsidian-1.13.0%2B-7c3aed)](https://obsidian.md)
 [![Desktop & Mobile](https://img.shields.io/badge/platform-Desktop%20%26%20Mobile-10b981)](#30-second-quick-start)
 [![License: MIT](https://img.shields.io/badge/license-MIT-475569)](LICENSE)
@@ -38,8 +38,8 @@ Technical notes often force an awkward choice between static screenshots you can
 
 - **Static-by-Default & Bounded WebGL Pool**: 3D scenes open with a fast Canvas 2D preview and lease a Three.js WebGL context from a bounded pool only while active; when scrolled off-screen or idle, FastViz captures a crisp snapshot and releases the GPU context automatically.
 - **Full Desktop & Mobile Gestures (`isDesktopOnly: false`)**: Universal pan & zoom across every chart and template, two-finger pinch-to-zoom, a scroll-safe touch guard on iOS/Android (tap once to interact, tap outside to release vertical note scrolling), zero-latency static 3D orbit, and mobile WebGL/DPR memory limits.
-- **Zero-`eval` AST Evaluator & 3D Worker Sampling**: Every expression compiles through a custom lexer, Pratt parser, AST validator, constant folder, and closure evaluator (no `eval` or `new Function`), with optional background Web Worker sampling for `plot3d` surfaces and 3D primitives.
-- **One-Click Copy PNG, Vault Export & Clean PDF Print**: Every toolbar provides **Copy** (system clipboard PNG), **Export** (high-DPI vault attachment), live **Style** switching across 5 palettes, and clean `@media print` styling for Obsidian PDF export.
+- **Zero-`eval` AST Evaluator & 3D Worker Sampling**: Every expression compiles through a custom lexer, Pratt parser, AST validator, constant folder, and closure evaluator (no `eval` or `new Function`), with gzip-embedded background Web Worker sampling (`DecompressionStream` decode with safe main-thread fallback) for `plot3d` surfaces and 3D primitives.
+- **One-Click Copy PNG, Vault Export & Clean PDF Print**: Supported charts and templates provide **Copy** (system clipboard pure-figure PNG with vault fallback), **Export** (pure-figure PNG), **Export with notes** (title, visible legend/colorbar, warnings, and readouts), live **Style** switching across 5 palettes, and clean `@media print` styling for Obsidian PDF export.
 
 ---
 
@@ -102,6 +102,22 @@ FastViz registers **4 core block languages** and **5 dedicated template aliases*
 | `fastviz-html` | — | Custom interactive HTML / Canvas / WebGL / D3 micro-experiments | `sandbox="allow-scripts"` iframe + CSP + `window.fastviz` SDK |
 | `fastviz` | `@pipeline`, `@pipeline-schedule` (plus any `@directive` above) | Unified template host & parallel pipeline schedule traces | Isometric SVG topology + dual-layer Canvas timeline |
 
+### Output & Export Capabilities
+
+| View Type | Copy PNG (Pure Figure) | Export PNG (Pure Figure) | Export with Notes (Title / Legend / Colorbar / Warnings) | Save to Code Block | Print / PDF |
+| --- | --- | --- | --- | --- | --- |
+| `plot` | Yes (clipboard + vault fallback) | Yes | Yes | Yes | Full |
+| `plot3d` | Yes (clipboard + vault fallback) | Yes | Yes | Yes | Full |
+| `matrix` | Yes (clipboard + vault fallback) | Yes | Yes | No | Full |
+| `venn` | Yes (clipboard + vault fallback) | Yes | Yes | Yes | Full |
+| `tree` | Yes (clipboard + vault fallback) | Yes | Yes | No | Full |
+| `ds` | Yes (clipboard + vault fallback) | Yes | Yes | No | Full |
+| `mem` | Yes (clipboard + vault fallback) | Yes | Yes | No | Full |
+| `pipeline` | Not supported | Not supported | Not supported | No | Full (awaits async data) |
+| `sandbox` (`fastviz-html`) | Not supported (isolated author HTML) | Not supported | Not supported | No | Best-effort (iframe print) |
+
+> **Scope note**: **Copy** and **Export** always produce a pure figure without toolbar buttons or hover crosshairs. **Export with notes** (in the `More` menu) adds the committed title, currently visible legend/dash styles, active colorbars, approximation warnings, and step/readout metadata. Isolated `fastviz-html` sandboxes do not promise generic PNG screenshots of arbitrary author HTML.
+
 ---
 
 ## 1. 2D Math, Calculus, and Dynamical Systems
@@ -144,7 +160,7 @@ height: 340
 | `parametric` | `object \| object[]` | Parametric curve `{ x, y, t: [min, max], color?, dashed?, width?, opacity?, label? }`. |
 | `polar` | `string \| object \| Array` | Polar curve `r = f(theta)` (or `t`), object accepts `r`, `theta: [min, max]`, and curve style options. |
 | `polarGrid` | `boolean` | Enable concentric radial circles and angle rays (`false` by default). |
-| `implicit` | `string \| object \| Array` | 2D implicit contour `F(x, y) = c` (or `{ expr, iso?, resolution?, color?, dashed?, width?, opacity?, label? }`). |
+| `implicit` | `string \| object \| Array` | 2D implicit contour `F(x, y) = c` (or `{ expr, iso?, resolution?, color?, dashed?, width?, opacity?, label? }`). Note: sampled on a finite grid with residual checks; poles/discontinuities are skipped rather than drawn as fake lines, and fine features or same-sign/even-multiplicity roots may not be detected — adjust `x` / `yRange` or `resolution` if the status bar reports a sampling limit. |
 | `fill` | `object \| object[]` | Shaded region `{ y1, y2?, domain?: [a, b], where?: "all" \| "y1>=y2" \| "y1<=y2", color?, opacity? }`. Use `{ curve: 0 }` to explicitly reference an explicit `y` curve by 0-based index (parametric/polar/implicit curves are excluded), or a quoted string like `y2: "0"` for an explicit constant bound (legacy bare integers keep old index semantics with a non-blocking hint). |
 | `riemann` | `object` | Definite integral `{ expr, domain: [a, b], n: number \| paramName, method?: "left" \| "right" \| "midpoint" \| "trapezoid", color?, opacity? }`. |
 | `vectorField` | `object` | 2D ODE field `{ dx, dy, density?, scale?, color?, colorByMagnitude?, streamlines?, seeds?: [[x, y], ...] }`. |
@@ -165,7 +181,7 @@ height: 340
 - **3 Surface Types + 3D Primitives**: Combine explicit `z = f(x, y)`, `parametric` `(x(u,v), y(u,v), z(u,v))`, and Marching-Tetrahedra 3D `implicit` isosurfaces (`F(x, y, z) = c`) with 3D `curves`, `points`, and `vectors`.
 - **6 Orthogonal Physical Finishes**: Switch live between `standard`, refractive PBR `glass`, translucent wet `jelly`, procedural MatCap `clay`, Gooch `editorial`, and `holo` across all 5 color styles.
 - **Spatial Aids**: Toggle anti-aliased surface `contours`, `floorProjection` contour maps, and `wireframe` right from the **Style ▾** popover.
-- **Zero-Lag Static Fallback**: Renders via an interactive software painter until activated, then seamlessly upgrades to pooled Three.js WebGL.
+- **Zero-Lag Static Fallback & External Legend**: Renders via an interactive software painter until activated, then seamlessly upgrades to pooled Three.js WebGL (deferred until the initial surface sample is ready, with automatic mesh rebuild if activated early). Multi-surface legends sit cleanly in an external bar below the stage so chips never overlap the `z` axis or surface peaks.
 
 ````markdown
 ```plot3d
@@ -192,7 +208,7 @@ height: 400
 | --- | --- | --- |
 | `z` | `string \| object \| Array` | Explicit surface `z = f(x, y)` (object accepts `z` / `expr`, `color`, `opacity`, `wireframe`, `resolution`, `label`). |
 | `parametric` | `object \| object[]` | Parametric surface `{ x, y, z, u: [min, max], v: [min, max], resolution?, color?, opacity?, label? }`. |
-| `implicit` | `string \| object \| Array` | 3D isosurface `F(x, y, z) = c` (`{ expr, iso?, resolution?, color?, opacity?, label? }`). |
+| `implicit` | `string \| object \| Array` | 3D isosurface `F(x, y, z) = c` (`{ expr, iso?, resolution?, color?, opacity?, label? }`). Sampled on a finite voxel grid with residual checks; poles/discontinuities are skipped and sampling-limit notices appear in the status bar when adjusting range or `resolution` may help. |
 | `curves` | `object \| object[]` | 3D space curves `{ x, y, z, t: [min, max], color?, dashed?, width?, label? }`. |
 | `points` / `vectors` | `object \| object[]` | 3D markers `{ x, y, z, color?, size?, label? }` and arrows `{ x, y, z, dx, dy, dz, color?, width?, dashed?, label? }`. |
 | `x` / `y` / `zRange` | `[min, max]` | Axis domains (supports expressions like `"-pi"`). |
@@ -200,7 +216,7 @@ height: 400
 | `finish` | `string` | `standard \| glass \| jelly \| clay \| editorial \| holo`. |
 | `contours` / `floorProjection` / `wireframe` | `boolean` | Toggle surface contour lines, base-plane contour projection, and wireframe mesh. |
 | `resolution` / `opacity` | `number` | Global 3D grid resolution (`10`–`200`, default `80`; per-surface explicit/parametric `2`–`200`, implicit `8`–`48`) and surface opacity (`0.05`–`1`). |
-| `view` | `object` | Initial camera `{ yaw, pitch, distance }` (updated automatically by toolbar **Save**). |
+| `view` | `object` | Initial camera `{ yaw, pitch, distance, target? }` (updated automatically by toolbar **Save**). Optional `target: [x, y, z]` is the camera look-at point in fixed normalized scene box units (`x, y ∈ [-1, 1]`, `z ∈ [-0.7, 0.7]`, default `[0, 0, 0]`, identical across both Canvas 2D and WebGL backends; omitted when at origin). |
 | `params` (`params.presets`) / `readout` | `object / Array` | Up to 6 interactive parameter sliders, up to 12 presets under `params.presets`, and scalar readouts. |
 
 </details>
@@ -399,9 +415,20 @@ height: 340
 | Mode | Key YAML Fields |
 | --- | --- |
 | **Single / Block Matrix** | `data: [[...]]` (or L1 whitespace rows with `\|` and `---` splits), `brackets: "square" \| "round" \| "det" \| "norm" \| "none"`, `rowSplits`, `colSplits`, `rowLabels`, `colLabels`, `precision`, `showValues`. |
-| **Heatmap** | `heatmap: true`, `colormap: "viridis" \| "coolwarm" \| "plasma" \| "fresh" \| "ocean" \| "sunset" \| "ink"`. |
+| **Heatmap** | `heatmap: true`, `colormap: "viridis" \| "coolwarm" \| "plasma" \| "fresh" \| "ocean" \| "sunset" \| "ink"`, `heatmapScale: "local" \| "shared" \| "symmetric"` (default `"local"`: per-matrix range; `"shared"` pools min–max across matrices sharing a colormap; `"symmetric"` uses a zero-centered `[-M, M]` range). |
 | **Equation Explorer** | `equation: { op: "*" \| "+" \| "-", A: [[...]], B: [[...]] }` (computes `C` automatically with interactive row × column dot-product expansion). |
 | **2D Transform (`@transform`)** | `matrix: [[a, b], [c, d]]`, `factors: [M1, M2, ...]` (composition), `vectors: [{ x, y, label?, color? }]`, `showUnitCircle`, `showEigenvectors`, `initialT` (`0`–`1`), `range`, `presets`. |
+
+````markdown
+```fv-matrix
+title: Shared & Zero-Centered Heatmap Scales
+heatmap: true
+heatmapScale: shared # "local" (default) | "shared" | "symmetric"
+matrices:
+  - [[0, 0.5, 1], [0.1, 0.2, 0.9]]
+  - [[100, 150, 200], [110, 120, 190]]
+```
+````
 
 </details>
 
@@ -509,9 +536,10 @@ Requires **Node.js >= 22**:
 
 ```sh
 npm install
-npm test                  # Run full Vitest unit, template mount & compliance suite
+npm test                  # Run full Vitest unit, template mount, README/gallery & compliance suite (no zero-test pass)
 npm run lint              # Type-checked eslint-plugin-obsidianmd + stylelint-config-obsidianmd (--max-warnings 0)
-npm run build             # Type-check (tsc --noEmit) and bundle production main.js
+npm run build             # Type-check (tsc --noEmit), bundle main.js (UTF-8 + gzip worker), and enforce < 1,536,000 byte budget
+node scripts/check-bundle-size.mjs main.js  # Shared CI/release strict bundle size gate
 npm run preview:readme    # Re-render all @2x README preview screenshots via Headless Chrome
 ```
 

@@ -40,6 +40,26 @@ export interface ReadoutValue {
   label: string;
   value: number;
   formatted: string;
+  status?: "normal" | "warning" | "error";
+  title?: string;
+}
+
+export type FrameQuality = "preview" | "final";
+
+export interface FrameVersionToken {
+  readonly instanceId: string;
+  readonly generation: number;
+  readonly revision: number;
+  readonly quality: FrameQuality;
+}
+
+export interface FrameCommitState {
+  readonly instanceId: string;
+  generation: number;
+  targetRevision: number;
+  committedRevision: number;
+  committedQuality: FrameQuality;
+  disposed: boolean;
 }
 
 export const PLOT_STYLES = ["fresh", "ocean", "sunset", "academic", "monochrome"] as const;
@@ -59,10 +79,14 @@ export const STYLE_DEFAULT_COLORMAP: Readonly<Record<PlotStyle, Colormap>> = {
   monochrome: "ink",
 };
 
+export type Vec3Tuple = [number, number, number];
+
 export interface View3D {
   yaw: number;
   pitch: number;
   distance: number;
+  /** 归一化场景坐标中的注视目标点；省略时默认为原点 [0, 0, 0]。 */
+  target?: Vec3Tuple;
 }
 
 export interface SurfaceAppearance {
@@ -157,6 +181,10 @@ export interface Plot3DSpec {
   rawRanges?: Record<string, [string | number, string | number]>;
   /** 标记用户是否在配置中显式指定了 colormap。 */
   colormapExplicit?: boolean;
+  /** 标记用户是否在配置中显式指定了 contours / wireframe / floorProjection。 */
+  contoursExplicit?: boolean;
+  wireframeExplicit?: boolean;
+  floorProjectionExplicit?: boolean;
 }
 
 export interface Curve2DAppearance {
@@ -285,6 +313,7 @@ export interface SurfaceData {
   normals?: Float32Array;
   zRange: Range;
   bounds: { x: Range; y: Range; z: Range };
+  implicitMeta?: ImplicitSamplingMeta;
 }
 
 /** 3D 空间参数曲线采样结果。 */
@@ -329,10 +358,28 @@ export interface Point2DData {
   valid: boolean;
 }
 
+export type ImplicitSamplingStatus =
+  | "detected"
+  | "partial"
+  | "budget-exhausted"
+  | "unresolved"
+  | "empty";
+
+export interface ImplicitSamplingMeta {
+  status: ImplicitSamplingStatus;
+  confirmedEdges: number;
+  unresolvedEdges: number;
+  budgetExhaustedEdges: number;
+  nonFiniteCells: number;
+  edgeEvaluations: number;
+  resolution: number;
+}
+
 /** 2D 采样结果：x、y 交替；NaN 表示断开。 */
 export interface CurveData {
   points: Float64Array;
   yFinite: Range | null;
+  implicitMeta?: ImplicitSamplingMeta;
 }
 
 /** 2D 区域填充多边形（顺时针/闭合顶点，x、y 交替）。 */
@@ -352,12 +399,40 @@ export interface RiemannCell2D {
   valid: boolean;
 }
 
+export type RiemannSumStatus = "valid" | "invalid-domain" | "invalid-cell";
+
+export type ReferenceIntegralStatus =
+  | "estimated"
+  | "suspected-discontinuity"
+  | "budget-exhausted"
+  | "invalid-input";
+
+export type ReferenceIntegralReason =
+  | "invalid-domain"
+  | "non-finite-sample"
+  | "unstable-refinement"
+  | "rapid-growth"
+  | "asymmetric-probe-jump"
+  | "max-depth-or-budget";
+
+export interface ReferenceIntegralResult {
+  status: ReferenceIntegralStatus;
+  estimate: number | null;
+  estimatedError: number | null;
+  evaluations: number;
+  reason: ReferenceIntegralReason | null;
+}
+
 export interface Riemann2DData {
   cells: RiemannCell2D[];
   n: number;
+  validCellCount: number;
+  invalidCellCount: number;
   method: RiemannMethod;
   domain: Range;
+  sumStatus: RiemannSumStatus;
   sum: number;
+  reference: ReferenceIntegralResult;
   referenceIntegral: number;
   error: number;
 }

@@ -1,14 +1,11 @@
 import { normalizeSource } from "./normalizeSource";
+import {
+  isWritableBlockLanguage,
+  WRITABLE_BLOCK_LANGUAGES,
+  type FastVizBlockLanguage,
+} from "./templateCatalog";
 
-export type FastVizBlockLanguage =
-  | "plot3d"
-  | "plot"
-  | "fastviz"
-  | "fv-venn"
-  | "fv-tree"
-  | "fv-ds"
-  | "fv-mem"
-  | "fv-matrix";
+export { isWritableBlockLanguage, WRITABLE_BLOCK_LANGUAGES, type FastVizBlockLanguage };
 
 export interface BlockReplacementResult {
   content: string;

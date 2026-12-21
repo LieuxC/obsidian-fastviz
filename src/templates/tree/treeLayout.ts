@@ -108,34 +108,42 @@ function countDescendants(node: TreeNodeData, isBinary: boolean): number {
   return count;
 }
 
+function measureWideUnits(text: string): number {
+  let units = 0;
+  for (const ch of text) {
+    units += (ch.codePointAt(0) ?? 0) >= 0x2e80 ? 1.8 : 1;
+  }
+  return units;
+}
+
 function measureNode(
   node: TreeNodeData,
   spec: TreeSpec,
   isNullLeaf: boolean,
 ): { width: number; height: number; shape: PositionedTreeNode["shape"] } {
   if (isNullLeaf) {
-    return { width: 28, height: 18, shape: "nil" };
+    return { width: 30, height: 20, shape: "nil" };
   }
 
   if (spec.kind === "btree" || spec.kind === "bplustree" || (node.keys !== undefined && node.keys.length > 0)) {
     const keys = node.keys && node.keys.length > 0 ? node.keys : [node.label];
-    const maxKeyLen = Math.max(2, ...keys.map((k) => k.length));
-    const slotW = Math.max(30, Math.min(64, maxKeyLen * 8 + 16));
-    const width = Math.max(54, keys.length * slotW);
-    return { width, height: 34, shape: "capsule" };
+    const maxKeyUnits = Math.max(2, ...keys.map((k) => measureWideUnits(k)));
+    const slotW = Math.max(32, Math.min(88, Math.ceil(maxKeyUnits * 8.4 + 18)));
+    const width = Math.max(56, keys.length * slotW);
+    return { width, height: 36, shape: "capsule" };
   }
 
   if (spec.kind === "segment" || node.range !== undefined) {
     const rangeStr = node.range ? `[${node.range[0]},${node.range[1]}]` : "";
-    const textW = Math.max(node.label.length * 8.5, rangeStr.length * 7) + 24;
-    return { width: Math.max(66, Math.min(132, Math.ceil(textW))), height: 48, shape: "segment" };
+    const textW = Math.max(measureWideUnits(node.label) * 8.8, rangeStr.length * 7.2) + 26;
+    return { width: Math.max(68, Math.min(180, Math.ceil(textW))), height: 48, shape: "segment" };
   }
 
-  const labelLen = node.label.length;
-  if (labelLen <= 3) {
+  const wideUnits = measureWideUnits(node.label);
+  if (wideUnits <= 3) {
     return { width: NODE_MIN_CIRCLE_R * 2, height: NODE_MIN_CIRCLE_R * 2, shape: "circle" };
   }
-  const pillW = Math.max(46, Math.min(136, Math.ceil(labelLen * 8.2 + 22)));
+  const pillW = Math.max(52, Math.min(240, Math.ceil(wideUnits * 8.4 + 26)));
   return { width: pillW, height: 38, shape: "pill" };
 }
 
@@ -570,15 +578,16 @@ export function layoutTree(
   let totalWidth = Math.max(360, Math.ceil(maxX - minX + PADDING_X * 2));
   let totalHeight = Math.max(200, Math.ceil(maxY + shiftY + PADDING_Y));
 
-  // Heap contiguous array band in the lower SVG region
+  // Heap contiguous array band in the lower SVG region (0-based index [0..n-1])
   const heapCells: HeapArrayCell[] = [];
   if (spec.kind === "heap" && spec.heapItems.length > 0) {
-    const cellW = 48;
-    const cellH = 36;
+    const maxItemUnits = Math.max(2, ...spec.heapItems.map((it) => measureWideUnits(it.label)));
+    const cellW = Math.max(52, Math.min(84, Math.ceil(maxItemUnits * 8.4 + 20)));
+    const cellH = 38;
     const arrayTotalW = spec.heapItems.length * cellW;
     totalWidth = Math.max(totalWidth, arrayTotalW + PADDING_X * 2);
     const startX = Math.round(((totalWidth - arrayTotalW) / 2) * 100) / 100;
-    const arrayY = Math.round(totalHeight + 22);
+    const arrayY = Math.round(totalHeight + 24);
 
     for (let i = 0; i < spec.heapItems.length; i += 1) {
       const item = spec.heapItems[i];
@@ -592,7 +601,7 @@ export function layoutTree(
         height: cellH,
       });
     }
-    totalHeight = arrayY + cellH + 40;
+    totalHeight = arrayY + cellH + 46;
   }
 
   // Re-center tree horizontally if heap array widened the viewBox

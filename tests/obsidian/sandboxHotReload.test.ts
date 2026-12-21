@@ -300,7 +300,23 @@ describe("SandboxChild hot-reload & caching", () => {
       expect((host as unknown as MockElement).findAll((el) => el.classList.contains("fastviz-sandbox-stage")).length).toBe(1);
     });
 
-    // Delete file and trigger modify -> error state
+    // Delete file and trigger modify -> error state with retry button and safe relative path
+    files.delete(htmlPath);
+    vaultEnv.emitModify(htmlPath);
+    await vi.advanceTimersByTimeAsync(300);
+    await vi.waitFor(() => {
+      expect((host as unknown as MockElement).findAll((el) => el.classList.contains("fastviz-error")).length).toBe(1);
+    });
+    const retryBtn = (host as unknown as MockElement).querySelector(".fastviz-sandbox-retry-btn");
+    expect(retryBtn).not.toBeNull();
+    // Restore file and click retry -> error card disappears and sandbox mounts
+    files.set(htmlPath, { file: makeTFile(htmlPath, 64), content: "<body>retried-ok</body>" });
+    retryBtn?.dispatchEvent({ type: "click" });
+    await vi.waitFor(() => {
+      expect((host as unknown as MockElement).findAll((el) => el.classList.contains("fastviz-error")).length).toBe(0);
+      expect((host as unknown as MockElement).findAll((el) => el.classList.contains("fastviz-sandbox-stage")).length).toBe(1);
+    });
+    // Fail again before unload to preserve original non-caching test invariant
     files.delete(htmlPath);
     vaultEnv.emitModify(htmlPath);
     await vi.advanceTimersByTimeAsync(300);

@@ -10,6 +10,7 @@ import type {
   SandboxParamSpec,
 } from "../../core/types";
 import { applyCssProps } from "../svg/svgUtil";
+import { prefersReducedMotion } from "./printContext";
 
 export type {
   BooleanParamSpec,
@@ -18,27 +19,54 @@ export type {
   SandboxParamSpec,
 };
 
+export type ParamInputSource = "user" | "autoplay";
+export type PlaybackPauseReason = "user" | "auto";
+
+export interface ParamControlsHandle {
+  (): void;
+  pause(reason?: PlaybackPauseReason): void;
+  resume(reason?: PlaybackPauseReason): void;
+  stopAutoplay(): void;
+  isPlaying(): boolean;
+  isAutoPaused(): boolean;
+  dispose(): void;
+}
+
 export interface ParamControlOptions {
   params: ParamSpec[];
   presets?: ParamPresetSpec[];
   values: number[];
-  onInput(values: number[]): void;
+  onInput(values: number[], source?: ParamInputSource): void;
   onChange(values: number[]): void;
   diagnostics?: Diagnostics;
   scheduler?: FrameScheduler;
+  /** Optional clock provider (ms) for deterministic playback tests; defaults to performance.now. */
+  now?: () => number;
 }
 
 export interface SandboxParamControlOptions {
   params: SandboxParamSpec[];
   presets?: SandboxParamPresetSpec[];
   values: Record<string, number | boolean>;
-  onInput(values: Record<string, number | boolean>): void;
+  onInput(values: Record<string, number | boolean>, source?: ParamInputSource): void;
   onChange(values: Record<string, number | boolean>): void;
   diagnostics?: Diagnostics;
   scheduler?: FrameScheduler;
+  /** Optional clock provider (ms) for deterministic playback tests; defaults to performance.now. */
+  now?: () => number;
 }
 
-export type SandboxParamControlsHandle = (() => void) & { stopAutoplay(): void };
+export type SandboxParamControlsHandle = ParamControlsHandle;
+
+interface RowPlaybackController {
+  sync: (nextValue: number, forceNumberSync?: boolean) => void;
+  pause: (reason?: PlaybackPauseReason) => void;
+  resume: (reason?: PlaybackPauseReason) => void;
+  stop: (commitFullResolution?: boolean) => void;
+  dispose: () => void;
+  isPlaying: () => boolean;
+  isAutoPaused: () => boolean;
+}
 
 let nextParamControlId = 1;
 const CYCLE_DURATION_SECONDS = 6;
@@ -66,14 +94,14 @@ function appendNumericParamRow(
   param: ParamSpec,
   initialValue: number,
   scheduler: FrameScheduler | undefined,
-  stopAnimations: Array<() => void>,
+  nowFn: () => number,
   callbacks: {
     getValue(): number;
     setValue(next: number): void;
-    onInput(): void;
+    onInput(source: ParamInputSource): void;
     onChange(): void;
   },
-): (nextValue: number, forceNumberSync?: boolean) => void {
+): RowPlaybackController {
   const ui = getUiStrings().paramControls;
   const row = parent.createDiv({ cls: "fastviz-param-row" });
   const id = `fastviz-param-${nextParamControlId++}`;
@@ -127,7 +155,8 @@ function appendNumericParamRow(
     }
   };
 
-  let playing = false;
+  type PlaybackState = "stopped" | "playing" | "auto-paused" | "disposed";
+  let playbackState: PlaybackState = "stopped";
   let phase = 0;
   let lastTimestamp = 0;
   const span = param.max - param.min;
@@ -135,52 +164,92 @@ function appendNumericParamRow(
     phase = Math.min(1, Math.max(0, (initialValue - param.min) / span)) * 0.5;
   }
 
+  const syncPlayButton = (activeVisual: boolean): void => {
+    playBtn.textContent = activeVisual ? "⏸" : "▶";
+    playBtn.setAttribute("aria-pressed", activeVisual ? "true" : "false");
+    if (activeVisual) playBtn.classList.add("is-playing");
+    else playBtn.classList.remove("is-playing");
+  };
+
   const animTask: Renderable = {
     renderFrame: () => {
-      if (!playing || scheduler === undefined) return;
-      const now = performance.now() / 1000;
-      const dt = Math.min(0.1, Math.max(0, now - lastTimestamp));
-      lastTimestamp = now;
+      if (playbackState !== "playing" || scheduler === undefined) return;
+      const nowSec = nowFn() / 1000;
+      const dt = Math.min(0.1, Math.max(0, nowSec - lastTimestamp));
+      lastTimestamp = nowSec;
       phase = (phase + dt / CYCLE_DURATION_SECONDS) % 1;
       // Triangle ping-pong wave in [0, 1]
       const wave = phase < 0.5 ? phase * 2 : 2 - phase * 2;
       const nextVal = snapToStep(param.min + wave * span, param);
       if (nextVal !== callbacks.getValue()) {
         syncControls(nextVal);
-        callbacks.onInput();
+        callbacks.onInput("autoplay");
       }
-      scheduler.request(animTask);
+      if (playbackState === "playing") {
+        scheduler.request(animTask);
+      }
     },
   };
 
   const stopPlayback = (commitFullResolution: boolean): void => {
-    if (!playing) return;
-    playing = false;
-    playBtn.textContent = "▶";
-    playBtn.setAttribute("aria-pressed", "false");
-    playBtn.classList.remove("is-playing");
+    if (playbackState === "disposed" || playbackState === "stopped") return;
+    const wasPlaying = playbackState === "playing";
+    playbackState = "stopped";
+    syncPlayButton(false);
     scheduler?.cancel(animTask);
-    if (commitFullResolution) {
+    if (commitFullResolution && wasPlaying) {
       callbacks.onChange();
     }
   };
 
-  stopAnimations.push(() => stopPlayback(false));
+  const pausePlayback = (reason: PlaybackPauseReason = "user"): void => {
+    if (playbackState === "disposed") return;
+    if (reason === "auto") {
+      if (playbackState !== "playing") return;
+      playbackState = "auto-paused";
+      scheduler?.cancel(animTask);
+      return;
+    }
+    stopPlayback(false);
+  };
+
+  const resumePlayback = (reason: PlaybackPauseReason = "auto"): void => {
+    if (playbackState === "disposed" || scheduler === undefined || !(span > 0)) return;
+    if (prefersReducedMotion(doc.defaultView)) return;
+    if (reason === "auto") {
+      if (playbackState !== "auto-paused") return;
+      playbackState = "playing";
+      lastTimestamp = nowFn() / 1000;
+      syncPlayButton(true);
+      scheduler.request(animTask);
+      return;
+    }
+    if (playbackState === "playing") return;
+    if (playbackState === "stopped") {
+      const cur = callbacks.getValue();
+      phase = Math.min(1, Math.max(0, (cur - param.min) / span)) * 0.5;
+    }
+    playbackState = "playing";
+    lastTimestamp = nowFn() / 1000;
+    syncPlayButton(true);
+    scheduler.request(animTask);
+  };
+
+  const disposeRow = (): void => {
+    if (playbackState === "disposed") return;
+    playbackState = "disposed";
+    syncPlayButton(false);
+    scheduler?.cancel(animTask);
+  };
 
   if (scheduler !== undefined && span > 0) {
     resources.listen(playBtn, "click", () => {
-      if (playing) {
+      if (playbackState === "disposed") return;
+      if (playbackState === "playing" || playbackState === "auto-paused") {
         stopPlayback(true);
         return;
       }
-      playing = true;
-      const cur = callbacks.getValue();
-      phase = Math.min(1, Math.max(0, (cur - param.min) / span)) * 0.5;
-      lastTimestamp = performance.now() / 1000;
-      playBtn.textContent = "⏸";
-      playBtn.setAttribute("aria-pressed", "true");
-      playBtn.classList.add("is-playing");
-      scheduler.request(animTask);
+      resumePlayback("user");
     });
   } else {
     playBtn.hidden = true;
@@ -190,7 +259,7 @@ function appendNumericParamRow(
     stopPlayback(false);
     const nextValue = Number(input.value);
     syncControls(nextValue, true);
-    callbacks.onInput();
+    callbacks.onInput("user");
   });
 
   resources.listen(input, "change", () => {
@@ -220,7 +289,15 @@ function appendNumericParamRow(
     }
   }) as EventListener);
 
-  return syncControls;
+  return {
+    sync: syncControls,
+    pause: pausePlayback,
+    resume: resumePlayback,
+    stop: (commitFull = false) => stopPlayback(commitFull),
+    dispose: disposeRow,
+    isPlaying: () => playbackState === "playing",
+    isAutoPaused: () => playbackState === "auto-paused",
+  };
 }
 
 function appendPresetButtons<T extends { label: string }>(
@@ -241,19 +318,63 @@ function appendPresetButtons<T extends { label: string }>(
   }
 }
 
-export function createParamControls(parent: HTMLDivElement, options: ParamControlOptions): () => void {
+function buildParamControlsHandle(
+  rows: readonly RowPlaybackController[],
+  resources: ResourceBag,
+  parent: HTMLDivElement,
+): ParamControlsHandle {
+  let disposed = false;
+
+  const pause = (reason: PlaybackPauseReason = "user"): void => {
+    if (disposed) return;
+    for (const row of rows) row.pause(reason);
+  };
+
+  const resume = (reason: PlaybackPauseReason = "auto"): void => {
+    if (disposed) return;
+    for (const row of rows) row.resume(reason);
+  };
+
+  const stopAutoplay = (): void => {
+    if (disposed) return;
+    for (const row of rows) row.stop(false);
+  };
+
+  const isPlaying = (): boolean => !disposed && rows.some((row) => row.isPlaying());
+  const isAutoPaused = (): boolean => !disposed && rows.some((row) => row.isAutoPaused());
+
+  const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    for (const row of rows) row.dispose();
+    resources.dispose();
+    parent.replaceChildren();
+  };
+
+  return Object.assign(dispose, {
+    pause,
+    resume,
+    stopAutoplay,
+    isPlaying,
+    isAutoPaused,
+    dispose,
+  });
+}
+
+export function createParamControls(parent: HTMLDivElement, options: ParamControlOptions): ParamControlsHandle {
   const doc = parent.ownerDocument;
   const resources = new ResourceBag(options.diagnostics);
   const currentValues = options.params.map((param, index) => options.values[index] ?? param.value);
-  const stopAnimations: Array<() => void> = [];
+  const rowControllers: RowPlaybackController[] = [];
   const syncByName = new Map<string, (nextValue: number, forceNumberSync?: boolean) => void>();
+  const nowFn = options.now ?? (() => performance.now());
 
   parent.replaceChildren();
   const hasPresets = (options.presets?.length ?? 0) > 0;
   parent.hidden = options.params.length === 0 && !hasPresets;
 
   appendPresetButtons(parent, resources, options.presets, (preset) => {
-    for (const stop of stopAnimations) stop();
+    for (const row of rowControllers) row.stop(false);
     for (const [name, value] of Object.entries(preset.values)) {
       const sync = syncByName.get(name);
       if (sync !== undefined && Number.isFinite(value)) {
@@ -265,31 +386,28 @@ export function createParamControls(parent: HTMLDivElement, options: ParamContro
 
   options.params.forEach((param, index) => {
     const initialValue = currentValues[index] ?? param.value;
-    const sync = appendNumericParamRow(
+    const row = appendNumericParamRow(
       parent,
       doc,
       resources,
       param,
       initialValue,
       options.scheduler,
-      stopAnimations,
+      nowFn,
       {
         getValue: () => currentValues[index] ?? param.value,
         setValue: (next) => {
           currentValues[index] = next;
         },
-        onInput: () => options.onInput([...currentValues]),
+        onInput: (source) => options.onInput([...currentValues], source),
         onChange: () => options.onChange([...currentValues]),
       },
     );
-    syncByName.set(param.name, sync);
+    rowControllers.push(row);
+    syncByName.set(param.name, row.sync);
   });
 
-  return () => {
-    for (const stop of stopAnimations) stop();
-    resources.dispose();
-    parent.replaceChildren();
-  };
+  return buildParamControlsHandle(rowControllers, resources, parent);
 }
 
 export function createSandboxParamControls(
@@ -299,12 +417,13 @@ export function createSandboxParamControls(
   const doc = parent.ownerDocument;
   const resources = new ResourceBag(options.diagnostics);
   const currentValues: Record<string, number | boolean> = {};
-  const stopAnimations: Array<() => void> = [];
+  const rowControllers: RowPlaybackController[] = [];
   const syncNumericByName = new Map<string, (nextValue: number, forceNumberSync?: boolean) => void>();
   const syncBooleanByName = new Map<string, (nextValue: boolean) => void>();
+  const nowFn = options.now ?? (() => performance.now());
 
-  const stopAutoplay = (): void => {
-    for (const stop of stopAnimations) stop();
+  const stopAll = (): void => {
+    for (const row of rowControllers) row.stop(false);
   };
 
   for (const param of options.params) {
@@ -335,7 +454,7 @@ export function createSandboxParamControls(
   parent.hidden = options.params.length === 0 && !hasPresets;
 
   appendPresetButtons(parent, resources, options.presets, (preset) => {
-    stopAutoplay();
+    stopAll();
     for (const [name, value] of Object.entries(preset.values)) {
       if (typeof value === "number" && Number.isFinite(value)) {
         syncNumericByName.get(name)?.(value, true);
@@ -351,24 +470,25 @@ export function createSandboxParamControls(
       const initialValue = typeof currentValues[param.name] === "number"
         ? (currentValues[param.name] as number)
         : param.value;
-      const sync = appendNumericParamRow(
+      const row = appendNumericParamRow(
         parent,
         doc,
         resources,
         param,
         initialValue,
         options.scheduler,
-        stopAnimations,
+        nowFn,
         {
           getValue: () => (typeof currentValues[param.name] === "number" ? (currentValues[param.name] as number) : param.value),
           setValue: (next) => {
             currentValues[param.name] = next;
           },
-          onInput: () => options.onInput({ ...currentValues }),
+          onInput: (source) => options.onInput({ ...currentValues }, source),
           onChange: () => options.onChange({ ...currentValues }),
         },
       );
-      syncNumericByName.set(param.name, sync);
+      rowControllers.push(row);
+      syncNumericByName.set(param.name, row.sync);
     } else {
       const row = parent.createDiv({ cls: "fastviz-param-row fastviz-param-row-toggle" });
       const id = `fastviz-param-${nextParamControlId++}`;
@@ -394,17 +514,12 @@ export function createSandboxParamControls(
       syncBooleanByName.set(param.name, syncBool);
 
       resources.listen(toggle, "change", () => {
-        stopAutoplay();
+        stopAll();
         currentValues[param.name] = toggle.checked;
         options.onChange({ ...currentValues });
       });
     }
   }
 
-  const dispose = (): void => {
-    stopAutoplay();
-    resources.dispose();
-    parent.replaceChildren();
-  };
-  return Object.assign(dispose, { stopAutoplay });
+  return buildParamControlsHandle(rowControllers, resources, parent);
 }
