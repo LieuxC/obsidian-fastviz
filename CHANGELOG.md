@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.5
+
+- **CI & Review Scanner Compliance**:
+  - Increased Vitest timeouts on ESLint/Stylelint acceptance tests (`obsidianGuidelines.test.ts`) to 30s for reliable CI execution on `ubuntu-latest`.
+  - Replaced dynamic `import(specifier)`, triple-slash reference, and extraneous `js-yaml` import in test fixture `fixtures/s0/yamlHelper.ts` with a clean relative ESM bridge (`yamlBridge.mjs` + `yamlBridge.d.mts`).
+
 ## 0.1.4
 
 - **Safe Save-to-Block & Original Formatting Preservation**:

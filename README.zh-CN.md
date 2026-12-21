@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-[![Release 0.1.4](https://img.shields.io/badge/release-0.1.4-0284c7)](https://github.com/LieuxC/obsidian-fastviz/releases)
+[![Release 0.1.5](https://img.shields.io/badge/release-0.1.5-0284c7)](https://github.com/LieuxC/obsidian-fastviz/releases)
 [![Obsidian 1.13.0+](https://img.shields.io/badge/obsidian-1.13.0%2B-7c3aed)](https://obsidian.md)
 [![Desktop & Mobile](https://img.shields.io/badge/platform-Desktop%20%26%20Mobile-10b981)](#30-秒快速上手)
 [![License: MIT](https://img.shields.io/badge/license-MIT-475569)](LICENSE)
