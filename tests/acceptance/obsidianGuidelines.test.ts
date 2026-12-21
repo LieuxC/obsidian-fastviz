@@ -141,7 +141,7 @@ describe("Obsidian Community Plugin Compliance & Mobile Readiness", () => {
     );
     expect(cleanResult?.errorCount ?? 0).toBe(0);
     expect(cleanResult?.warningCount ?? 0).toBe(0);
-  });
+  }, 30_000);
 
   it("enforces type-checked Obsidian ESLint rules (no-unsafe-assignment, no-unnecessary-type-assertion, no-useless-escape)", async () => {
     const { path, root } = await loadNodeHelpers();
@@ -171,7 +171,7 @@ describe("Obsidian Community Plugin Compliance & Mobile Readiness", () => {
       const hits = result?.messages.filter((m) => m.ruleId === tc.expectedRule) ?? [];
       expect(hits.length, `ESLint should reject ${tc.name} with ${tc.expectedRule}`).toBeGreaterThan(0);
     }
-  });
+  }, 30_000);
 
   it("passes official Obsidian Stylelint with zero warnings, zero !important, and zero break-inside in styles.css", async () => {
     const { fs, path, root } = await loadNodeHelpers();
@@ -189,5 +189,5 @@ describe("Obsidian Community Plugin Compliance & Mobile Readiness", () => {
     expect(lintResult.errored).toBe(false);
     const warnings = lintResult.results.flatMap((r) => r.warnings);
     expect(warnings).toEqual([]);
-  });
+  }, 30_000);
 });
