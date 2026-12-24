@@ -984,7 +984,7 @@ describe("S5.3b locked target version for export & save", () => {
       setAttribute(k: string, v: string) { this.attrs.set(k, v); },
       removeAttribute(k: string) { this.attrs.delete(k); },
     };
-    const toolbarStub = { querySelectorAll: () => [btnStub] } as unknown as HTMLElement;
+    const toolbarStub = { findAll: () => [btnStub] } as unknown as HTMLElement;
 
     let releaseFirst!: () => void;
     let runCount = 0;

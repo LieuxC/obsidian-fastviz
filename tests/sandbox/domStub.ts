@@ -109,7 +109,7 @@ export interface MockElement {
   addEventListener(type: string, listener: EventListener, options?: boolean | AddEventListenerOptions): void;
   removeEventListener(type: string, listener: EventListener, options?: boolean | EventListenerOptions): void;
   dispatchEvent(event: MockEventInput): boolean;
-  findAll(predicate: (el: MockElement) => boolean): MockElement[];
+  findAll(predicateOrSelector: ((el: MockElement) => boolean) | string): MockElement[];
 }
 
 export interface MockDocument {
@@ -590,10 +590,13 @@ export function createMockDom(): { doc: MockDocument; host: HTMLElement } {
 
           return !defaultPrevented;
         },
-        findAll(predicate: (node: MockElement) => boolean): MockElement[] {
+        findAll(predicateOrSelector: ((node: MockElement) => boolean) | string): MockElement[] {
+          if (typeof predicateOrSelector === "string") {
+            return el.querySelectorAll(predicateOrSelector);
+          }
           const out: MockElement[] = [];
           const visit = (node: MockElement) => {
-            if (predicate(node)) out.push(node);
+            if (predicateOrSelector(node)) out.push(node);
             for (const child of node.children) visit(child);
           };
           visit(el);

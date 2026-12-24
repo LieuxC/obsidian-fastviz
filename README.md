@@ -1,66 +1,79 @@
 <p align="center">
-  <img src="docs/assets/fastviz-icon.svg" alt="FastViz Prism Wave icon" width="96" height="96" />
+  <img src="docs/assets/fastviz-icon.svg" alt="FastViz" width="96" height="96" />
 </p>
 
 # FastViz
 
 **English** | [简体中文](README.zh-CN.md)
 
-[![Release 0.2.0](https://img.shields.io/badge/release-0.2.0-0284c7)](https://github.com/LieuxC/obsidian-fastviz/releases)
+[![Release 0.1.5](https://img.shields.io/badge/release-0.1.5-0284c7)](https://github.com/LieuxC/obsidian-fastviz/releases)
 [![Obsidian 1.13.0+](https://img.shields.io/badge/obsidian-1.13.0%2B-7c3aed)](https://obsidian.md)
 [![Desktop & Mobile](https://img.shields.io/badge/platform-Desktop%20%26%20Mobile-10b981)](#quick-start)
 [![License: MIT](https://img.shields.io/badge/license-MIT-475569)](LICENSE)
 
-Interactive 2D/3D math plots, Venn & Euler diagrams, trees & CS data structures, finite state automata, bitfields & struct memory alignment, matrices & 2D linear transformations, sandboxed HTML micro-experiments, and pipeline parallel schedules — powered by **clean `.fastviz` asset files, zero-pollution `![[...]]` embeds, a Studio right-sidebar Inspector, and a unified Asset Manager**.
+Interactive math plots, 3D surfaces, Venn & Euler diagrams, trees, CS data structures, automata, bitfields & struct memory layouts, matrices & linear transformations, sandboxed HTML micro-apps, and pipeline parallel schedules — right inside your Obsidian notes on desktop and mobile.
 
 ![FastViz Overview](docs/assets/preview-hero-overview.png)
 
-## Contents
+## What Is FastViz?
 
-- [Core Philosophy](#core-philosophy)
-- [Quick Start](#quick-start)
-- [Studio Inspector & Asset Manager](#studio-inspector--asset-manager)
-- [Migrating Legacy Code Blocks](#migrating-legacy-code-blocks)
-- [Visualization Types & Capabilities](#visualization-types--capabilities)
-- [Domain Examples](#domain-examples)
-- [Commands & Settings](#commands--settings)
-- [Math Expression Syntax](#math-expression-syntax)
-- [Installation](#installation)
-- [Development & Verification](#development--verification)
-- [License](#license)
+FastViz turns static technical notes into interactive visual documents without cluttering your Markdown:
+
+- **Clean notes with `.fastviz` assets** — Store each diagram in a plain-text `.fastviz` YAML file and embed it with a standard wikilink: `![[FastViz/fermi-surface.fastviz]]` (supports `|600` width). No sprawling YAML blocks in your notes and no automatic sidecar screenshots.
+- **Visual editing & live preview** — Create and edit diagrams through a guided right-sidebar inspector with plain-language controls, instant preview (floating beside the sidebar on desktop, inline on mobile), undo/redo, and a full YAML source tab.
+- **Built-in asset management** — Browse, search, filter, group, sort, rename, check backlinks, and clean up unused `.fastviz` files in one place.
+- **Safe & mobile ready** — Expressions run in a custom math engine with zero `eval`, HTML widgets stay isolated inside a strict sandbox, and touch interactions support both phones and tablets.
 
 ---
 
-## Core Philosophy
+## Visualization Types
 
-Technical notes shouldn't be polluted by 60-line YAML blocks or sidecar screenshots.
+| Type | What You Can Build | PNG Export | PDF Print |
+| --- | --- | --- | --- |
+| `plot` | 2D functions, parametric/polar curves, implicit contours, shaded fills, Riemann sums, vector fields & streamlines | Yes | Full |
+| `plot3d` | 3D explicit, parametric & implicit surfaces, curves, points, vectors, 6 material finishes, contours & floor projection | Yes | Full |
+| `venn` | 2–4 set Venn diagrams, area-proportional Euler diagrams, SQL JOIN presets & boolean region highlighting | Yes | Full |
+| `tree` | Binary, BST, AVL, Red-Black, N-ary, Trie, Segment Tree, B-Tree, B+Tree & Heap (tree + array dual view) with traversal playback | Yes | Full |
+| `ds` | Arrays & sliding windows, linked lists, stacks, queues, deques, hash tables, directed/weighted graphs & DFA/ε-NFA simulator | Yes | Full |
+| `mem` | Interactive 64-bit bitfields, IEEE 754 floats, RFC packet headers, C/Rust struct alignment & stack/heap pointer layouts | Yes | Full |
+| `matrix` | Block matrices, attention heatmaps, `A × B = C` dot-product explorer & 2D linear transformation stage with eigenvectors | Yes | Full |
+| `html` (`sandbox`) | Sandboxed HTML/Canvas/WebGL micro-apps with theme sync, live parameter sliders, local `.html` files or optional CDN libraries | — | Best-effort |
+| `pipeline` | Multi-stage pipeline parallel topology & interactive timeline from inline schedules or external `.json` traces | — | Full |
 
-- **Zero-Pollution Notes**: Embed visualizations with standard Obsidian wikilinks — `![[FastViz/fermi-surface.fastviz]]` (supports `|600` width control). Markdown files stay readable and clean in every editor.
-- **Single Source of Truth**: Every config, palette, height, title, tag, and spec lives in a plain-text `.fastviz` YAML file. Saving **never** writes sidecar `.svg`/`.png` files; static images are generated only when you click **Copy** or **Export**.
-- **View & Edit Separation**: Notes focus on rendering and interaction; editing happens inside the right-sidebar **Studio Inspector** with **150 ms live in-memory preview**, undo/redo, error frame preservation, and explicit save (`Cmd/Ctrl + S`).
-- **Static-by-Default & Bounded WebGL Pool**: 3D scenes open in lightweight Canvas 2D and lease Three.js WebGL contexts from a bounded pool only while active, releasing GPU memory automatically when off-screen or idle.
-- **Zero-`eval` Engine & Mobile Ready (`isDesktopOnly: false`)**: Expressions compile through a custom lexer, Pratt parser, AST validator, and closure evaluator (zero `eval` / `new Function`). `plot3d` sampling runs in a gzip-embedded Web Worker with safe main-thread fallback. Full touch guard and pinch-to-zoom support on iOS/iPadOS/Android.
+> Supported views offer **Copy** / **Export** PNG and **Export with notes** (adding title, legend, colorbar, and readouts). Isolated HTML sandboxes do not promise generic PNG screenshots of arbitrary author HTML.
+>
+> Legacy fenced code blocks (`plot`, `plot3d`, `fv-venn`, `fv-tree`, `fv-ds`, `fv-mem`, `fv-matrix`, `fastviz`, `fastviz-html`) remain supported and can be converted to `.fastviz` files with a single command.
+
+---
+
+## Key Features
+
+### Guided Creator & Studio Inspector
+- **9 starter categories & 31 templates** to launch any diagram quickly.
+- **Point-and-click form builder** with clear explanations for ranges (`x`, `yRange`, `zRange`), interactive slider parameters (`params`), sets, tree nodes, graphs, FSMs, structs, matrices, HTML sources, and pipeline schedules.
+- **Live floating preview** on desktop that stays beside the right sidebar (standard or large size, draggable, auto-clamped to stay clear of the form and viewport), with seamless inline fallback on mobile.
+- **Instant themes & 3D finishes** — 5 palettes (`fresh`, `ocean`, `sunset`, `academic`, `monochrome`) and 6 3D surface finishes (`standard`, `glass`, `jelly`, `clay`, `editorial`, `holo`).
+- **LaTeX formula popovers** rendered via MathJax when hovering curves and surfaces.
+- **Safe editing** — Live YAML tab stays synchronized with the form; invalid syntax keeps the last valid preview intact and shows exact line/column feedback. Unsaved-change and external-edit prompts protect your work.
+
+### Asset Manager & Migration
+- Search by name, path, title, or tag; filter by scope (including **Current note**), type, orphan, or invalid state; group by folder, type, or flat list; sort by modified time, name, or reference count.
+- Inspect every note referencing a `.fastviz` file, jump directly to notes, copy embed links, rename safely (preserving links), or batch-clean unused assets to trash.
+- Preview and migrate legacy fenced code blocks in the active note or across the entire vault.
 
 ---
 
 ## Quick Start
 
-### 1. Create a `.fastviz` Visualization
+1. Click the **FastViz** ribbon icon, open the Asset Manager, or run **`Create new FastViz visualization...`** from the Command Palette.
+2. Pick a starter category or example template, customize parameters with the live preview, and switch to **Source** anytime if you prefer YAML.
+3. Enter a file name and choose **Create & insert** (inserts `![[FastViz/name.fastviz]]` into your recent note) or **Create file only**.
 
-Click the **Prism Wave** ribbon icon, click **New** in the Asset Manager, or press `Cmd/Ctrl + P` and run **`FastViz: Create new FastViz visualization...`**:
-
-1. Opens the **Studio Draft Creator** in the right sidebar with **9 category starters** (`plot`, `plot3d`, `venn`, `tree`, `ds`, `mem`, `matrix`, `pipeline`, `html`) plus **31 optional curated presets**.
-2. On desktop, a detached liquid-glass **Floating Studio Preview** pops out neatly beside the right sidebar (`460×380` Standard / `620×480` Large, draggable, double-click header to reset, auto-clamped against sidebar and viewport edges, auto-hides on tab switch). Mobile and narrow panes gracefully fall back to the docked inline preview.
-3. Build via **guided point-and-click controls** (plain-language labels & hints for `x`, `yRange`, `zRange`, `params` sliders, safe subtype switching, HTML local `.html` picker vs CDN starters, and inline/external `.json` pipelines) or switch to the **Source** tab anytime for live bidirectional YAML editing.
-4. Enter a filename and choose **Create & insert** (FastViz remembers the most recent Markdown note even while focused on the sidebar) or **Create file only**.
-
-### 2. What a `.fastviz` File Looks Like
-
-A `.fastviz` file is a clean, Git-friendly YAML envelope reusing FastViz's existing schemas:
+### Example `.fastviz` File
 
 ```yaml
 schemaVersion: 1
-type: plot3d          # plot | plot3d | venn | tree | ds | mem | matrix | pipeline | html
+type: plot3d
 title: Tight-Binding Fermi Surface
 style: ocean
 height: 440
@@ -76,71 +89,20 @@ spec:
     resolution: 32
 ```
 
-For large assets (`type: html` or `type: pipeline`), `spec.src` and `spec.data` reference `.html` / `.json` files in your vault to keep `.fastviz` files small; `pipeline` also supports **inline schedules** (`topology` + `schedule`) with zero external files.
-
-### 3. Desktop & Mobile Interactions
+### Desktop & Mobile Controls
 
 | Action | Desktop | Mobile (iOS / iPadOS / Android) |
 | --- | --- | --- |
 | **Embed width** | `![[FastViz/wave.fastviz\|600]]` | `![[FastViz/wave.fastviz\|600]]` |
-| **Open Inspector** | Hover embed (bottom-right) → **Edit**, or run *Open FastViz inspector* | Tap embed → **Edit**, or open sidebar drawer |
-| **Pan / Zoom** | Drag to pan; click then scroll wheel (or `+` / `-`) | Tap to engage touch guard; 1-finger drag / 2-finger pinch |
-| **Inspect / Probe** | Hover curves, cells, regions, bits, or nodes | Tap element to pin readout; tap background to clear |
-| **3D Orbit & Views** | Drag to orbit; `ISO` / `XY` / `XZ` gizmo presets | 1-finger drag (works even in static Canvas preview) |
-| **Save / Undo / Redo** | `Cmd/Ctrl + S`, `Cmd/Ctrl + Z`, `Cmd/Ctrl + Shift + Z` | Sticky footer buttons in mobile drawer |
+| **Edit diagram** | Hover embed → **Edit**, or open Inspector | Tap embed → **Edit**, or open sidebar drawer |
+| **Pan / Zoom** | Drag to pan; click then scroll wheel (or `+` / `-`) | Tap to unlock touch; 1-finger drag / 2-finger pinch |
+| **Inspect values** | Hover curves, cells, regions, bits, or nodes | Tap element to pin readout; tap background to clear |
+| **3D orbit** | Drag to rotate; `ISO` / `XY` / `XZ` presets | 1-finger drag |
+| **Save / Undo / Redo** | `Cmd/Ctrl + S`, `Cmd/Ctrl + Z`, `Cmd/Ctrl + Shift + Z` | Drawer footer buttons |
 
 ---
 
-## Studio Inspector & Asset Manager
-
-### Studio Right-Sidebar Inspector (`fastviz-inspector`)
-- **Guided Form Tab**: Edit title, height (slider + synced number + `Auto` pill for HTML), interactive tag chips, visual palette swatch cards (`fresh` / `ocean` / `sunset` / `academic` / `monochrome`), 3D finish grid (`standard` / `glass` / `jelly` / `clay` / `editorial` / `holo`), aid pills (`contours` / `floorProjection` / `wireframe` — including Marching Triangles floor projection for implicit 3D meshes), plus full guided controls with plain-language help hints for every visualization type.
-- **Source Tab**: Full monospace YAML editor with live validation, line/column/field error reporting, and cursor-safe bidirectional sync. Invalid drafts **never** crash the preview canvas.
-- **File & Refs Tab**: Copy `![[path]]` or `![[path|600]]`, open the standalone canvas (`TextFileView`), rename the file (automatically updating all vault backlinks via `fileManager.renameFile`), and jump to every referencing note from `resolvedLinks`.
-- **LaTeX Formula Popovers**: Hover curves/surfaces to inspect formulas rendered cleanly via Obsidian MathJax.
-- **Safety Guards**: Switching files with unsaved changes prompts *Save & switch / Discard / Cancel*. Saving checks the disk snapshot first to prevent overwriting external edits.
-
-### Unified Asset Manager (`fastviz-assets`)
-Click the custom **Prism Wave** ribbon icon (`fastviz-prism`) or run **`FastViz: Open FastViz asset manager`**:
-- Live stats pills (**Total / Orphan / Invalid**), search by filename, path, title, or tag, and compact 2×2 filters (**Scope incl. Current Note / Type / Group by folder·type·flat / Sort by modified·name·refs**).
-- Collapsible groups, compact 2-line rows, progressive pagination for large vaults, and an inline **`⋯` overflow menu** (**Canvas / Rename / Delete**) alongside quick **Edit / Refs / Copy** actions (deletes warn if still referenced and use Obsidian's `fileManager.trashFile`).
-- **Clean Orphans**: Review unreferenced `.fastviz` assets with checkboxes and move selected files to trash in one click.
-- **Auto-Sync**: Watches vault `create / delete / rename / modify` events and metadata resolution (300 ms debounced).
-
----
-
-## Migrating Legacy Code Blocks
-
-All legacy fenced code blocks (`plot`, `plot3d`, `fv-venn`, `fv-tree`, `fv-ds`, `fv-mem`, `fv-matrix`, `fastviz`, `fastviz-html`) remain supported as a compatibility layer.
-
-1. Run **`FastViz: Migrate legacy code blocks in current note to .fastviz...`** or **`FastViz: Scan & migrate legacy code blocks across vault...`**.
-2. Inspect the preview modal listing every detected block, target `.fastviz` path, and validation status (broken blocks are flagged and safely skipped without touching your note).
-3. Click **Migrate**: `.fastviz` files are created first (normalizing external `src:` / `data:` references to vault-root paths and passing round-trip validation), then the note's fences are replaced in place with `![[...]]` preserving indentation and callout prefixes.
-4. Once migrated, you can disable **Enable generic fences (`plot` / `plot3d`)** or **Enable prefixed legacy fences (`fv-*` / `fastviz` / `fastviz-html`)** in Settings (reload required) to release those fence names to other plugins.
-
----
-
-## Visualization Types & Capabilities
-
-| `.fastviz` `type` | Legacy Fence | `@directives` | Core Domain | Copy / Export PNG | Print / PDF |
-| --- | --- | --- | --- | --- | --- |
-| `plot` | `plot` | — | 2D functions, parametric, polar, implicit contours, fills, Riemann sums, vector fields & RK4 streamlines | Yes (+ notes) | Full |
-| `plot3d` | `plot3d` | — | 3D explicit, parametric & implicit isosurfaces, space curves, points, vectors, 6 PBR finishes | Yes (+ notes) | Full |
-| `venn` | `fv-venn` | `@venn`, `@euler` | 2–4 set Venn, area-proportional Euler, SQL JOIN presets, live boolean set algebra | Yes (+ notes) | Full |
-| `tree` | `fv-tree` | `@tree`, `@bst`, `@avl`, `@rbtree`, `@trie`, `@segment`, `@btree`, `@bplustree`, `@heap` | 10 tree variants, subtree collapse, 4-order traversal, heap dual view | Yes (+ notes) | Full |
-| `ds` | `fv-ds` | `@ds`, `@array`, `@list`, `@linked-list`, `@stack`, `@queue`, `@deque`, `@hash`, `@hash-table`, `@graph`, `@fsm` | Arrays/windows, linked lists, stacks/queues, hash tables, graphs, DFA/ε-NFA simulator | Yes (+ notes) | Full |
-| `mem` | `fv-mem` | `@mem`, `@bitfield`, `@struct`, `@memory` | 64-bit `BigInt` bitfields, IEEE 754, RFC headers, C/Rust struct alignment, stack/heap pointers | Yes (+ notes) | Full |
-| `matrix` | `fv-matrix` | `@matrix`, `@transform` | Block matrices, attention heatmaps, `A × B = C` probe, 2D linear transforms & eigenvectors | Yes (+ notes) | Full |
-| `html` | `fastviz-html` | — | Isolated `sandbox="allow-scripts"` HTML/Canvas/WebGL micro-experiments + `window.fastviz` SDK | — | Best-effort |
-| `pipeline` | `fastviz` | `@pipeline`, `@pipeline-schedule` | Pipeline parallel schedule topology + dual-layer Canvas timeline | — | Full (awaits data) |
-
-> **Scope note**: Supported views offer **Copy** / **Export** (pure figure PNG) and **Export with notes** (adds title, visible legend, colorbar, warnings, and readouts). Isolated `sandbox` (`fastviz-html`) views do not promise generic PNG screenshots of arbitrary author HTML.
-
----
-
-## Domain Examples
-
-> Examples below use legacy fence syntax so automated CI (`tests/acceptance/s10ReadmeAndGallery.test.ts`) validates every block directly against the parsers. Inside your vault, prefer creating `.fastviz` assets via **`Create new FastViz visualization...`** or migrating existing blocks with one click.
+## Visual Showcase
 
 ### 1. 2D Math, Calculus & Dynamical Systems
 
@@ -164,20 +126,7 @@ height: 340
 ```
 ````
 
-<details>
-<summary>Field reference (<code>plot</code>)</summary>
-
-- `y`: explicit curves (`string | object | Array`) with `color`, `dashed`, `width`, `opacity`, `label`.
-- `parametric`: `{ x, y, t: [min, max], ... }`; `polar`: `r = f(theta)` + `polarGrid: true`.
-- `implicit`: `F(x, y) = c` contours via Marching Squares (finite-grid sampling; poles/discontinuities are skipped).
-- `fill`: shaded regions (`{ curve: 0 }` for explicit `y` curve ref; quote constants like `y2: "0"`).
-- `riemann`: `{ expr, domain: [a, b], n, method: "left" | "right" | "midpoint" | "trapezoid" }`.
-- `vectorField`: `{ dx, dy, density?, streamlines?, seeds? }`; `vectors` / `points` (up to 32 each).
-- `params` (up to 6 sliders + 12 `params.presets`), `readout` (up to 8 expressions).
-
-</details>
-
-### 2. 3D Surfaces, Isosurfaces & Physical Finishes
+### 2. 3D Surfaces, Isosurfaces & Material Finishes
 
 ![3D Surfaces and Physical Finishes Showcase](docs/assets/preview-3d-finishes.png)
 
@@ -199,16 +148,6 @@ height: 400
 ```
 ````
 
-<details>
-<summary>Field reference (<code>plot3d</code>)</summary>
-
-- `z` (explicit), `parametric` (`x, y, z, u, v`), `implicit` (`F(x, y, z) = c`, Marching Tetrahedra).
-- `curves`, `points`, `vectors`; `x`, `y`, `zRange`; `colormap` (`fresh | ocean | sunset | viridis | coolwarm | plasma | ink`).
-- `finish`: `standard | glass | jelly | clay | editorial | holo`; aids: `contours`, `floorProjection`, `wireframe`.
-- `resolution` (`10`–`200`, implicit `8`–`48`), `opacity` (`0.05`–`1`), `view` (`{ yaw, pitch, distance, target? }`).
-
-</details>
-
 ### 3. Venn & Area-Proportional Euler Diagrams
 
 ![Venn and Area-Proportional Euler Showcase](docs/assets/preview-venn-euler.png)
@@ -228,7 +167,7 @@ height: 320
 ```
 ````
 
-### 4. Trees, Self-Balancing Trees & Heap Dual View
+### 4. Trees & Heap Dual View
 
 ![Trees and Heap Dual View Showcase](docs/assets/preview-tree-structures.png)
 
@@ -240,7 +179,7 @@ nodes: ["13:B", "8:R", "17:R", "1:B", "11:B", "15:B", "25:B", null, "6:R*", null
 ```
 ````
 
-### 5. CS Data Structures, Graphs & Finite State Automata
+### 5. Data Structures, Graphs & Finite State Automata
 
 ![CS Data Structures and FSM Simulator Showcase](docs/assets/preview-ds-automata.png)
 
@@ -257,7 +196,7 @@ input: "abba"
 ```
 ````
 
-### 6. Systems Bitfields, IEEE 754 & Struct Alignment
+### 6. Bitfields, IEEE 754 & Struct Alignment
 
 ![Bitfields IEEE 754 and Struct Memory Alignment Showcase](docs/assets/preview-mem-systems.png)
 
@@ -288,11 +227,9 @@ height: 340
 ```
 ````
 
-### 8. Sandboxed HTML Micro-Experiments
+### 8. Sandboxed HTML Micro-Apps
 
 ![Sandboxed HTML Black Hole Accretion Disk Showcase](docs/assets/preview-sandbox-html.png)
-
-Runs inside `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer">` with strict CSP (`network: none` offline by default; per-block `network: cdn` allowed for curated CDNs) and auto-injected `window.fastviz` SDK (`props`, `params`, `theme`, `onParams`, `onTheme`, `setHeight`). Supports both `src:` Vault `.html` files (300 ms hot-reload) and inline `html:` / raw HTML.
 
 ````markdown
 ```fastviz-html
@@ -323,71 +260,43 @@ height: 540
 
 ## Commands & Settings
 
-### Command Palette
+| Command | Purpose |
+| --- | --- |
+| **Create new FastViz visualization...** | Open the right-sidebar creator with live preview to create and optionally insert a `.fastviz` file |
+| **Open FastViz inspector** | Open the editing inspector for the active visualization |
+| **Open FastViz asset manager** | Browse, search, filter, and clean up `.fastviz` files in your vault |
+| **Migrate legacy code blocks in current note...** | Convert fenced code blocks in the active note into `.fastviz` embeds |
+| **Scan & migrate legacy code blocks across vault...** | Batch-migrate legacy code blocks across your vault |
+| **Insert legacy code block template...** | Insert a compatibility fenced code block template |
+| **Show diagnostics** | Show runtime context pool and cache counters |
 
-| Command ID | Name | Purpose |
-| --- | --- | --- |
-| `create-fastviz` | Create new FastViz visualization... | Open the right-sidebar Studio Draft Creator + Floating Preview to create & optionally insert a `.fastviz` file |
-| `open-fastviz-inspector` | Open FastViz inspector | Open the right-sidebar Studio Inspector |
-| `open-fastviz-assets` | Open FastViz asset manager | Open the Asset Manager (also available via ribbon icon) |
-| `migrate-note-to-fastviz` | Migrate legacy code blocks in current note to .fastviz... | Preview & convert legacy blocks in active note |
-| `migrate-vault-to-fastviz` | Scan & migrate legacy code blocks across vault... | Batch migrate legacy blocks across all Markdown notes |
-| `insert-template` | Insert legacy code block template... | Legacy compatibility template picker |
-| `show-diagnostics` | Show diagnostics | Display runtime pool/cache/listener counters |
-
-### Key Settings
-
-| Setting | Default | Description |
-| --- | --- | --- |
-| `assetStorageMode` | `folder` | Store new `.fastviz` files in a dedicated folder or follow Obsidian attachment settings |
-| `assetsFolder` | `FastViz` | Vault-relative target folder (supports subfolders) |
-| `defaultTemplateLocale` | `auto` | Template sample language (`auto` / `zh` / `en`) |
-| `enableLegacyGenericFences` | `true` | Register unprefixed `plot` / `plot3d` fences (disable to avoid plugin conflicts; reload required) |
-| `enableLegacyPrefixedFences` | `true` | Register legacy `fv-*`, `fastviz`, `fastviz-html` fences (reload required) |
-| `sandboxDefaultNetwork` | `none` | Default CSP network policy for HTML sandboxes (`none` offline or `cdn`) |
-| `maxLiveContexts` / `maxLiveSandboxes` | `4` / `3` | Bounded WebGL & iframe pool sizes (capped at `2` on mobile) |
+Key settings:
+- **Asset storage** — Save new `.fastviz` files in a dedicated folder (default `FastViz/`) or follow Obsidian's attachment settings.
+- **Default template language** — `auto`, `zh`, or `en`.
+- **Legacy fence toggles** — Enable or disable generic (`plot` / `plot3d`) and prefixed (`fv-*` / `fastviz` / `fastviz-html`) code blocks.
+- **HTML sandbox network** — Offline (`none`) by default; optionally allow curated CDNs (`cdn`).
+- **Performance limits** — Configure concurrent WebGL contexts, HTML sandboxes, and pixel ratio caps.
 
 ---
 
 ## Math Expression Syntax
 
-All `plot` and `plot3d` expressions use a custom lexer, Pratt parser, AST validator, constant folder, and closure evaluator (zero `eval` / `new Function`):
-
 | Category | Built-Ins |
 | --- | --- |
 | **Constants** | `pi` (`π`), `tau`, `e` |
-| **Operators** | `+`, `-` (`−`), `*` (`×`), `/`, `^` (right-assoc), `<`, `<=`, `>`, `>=`, `==`, `!=` (yield `1`/`0`, no chaining), implicit multiply (`2x`, `2pi`, `3(x+1)`) |
+| **Operators** | `+`, `-`, `*`, `/`, `^`, `<`, `<=`, `>`, `>=`, `==`, `!=`, implicit multiply (`2x`, `2pi`) |
 | **Trig / Hyperbolic** | `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh` |
 | **Exp / Roots** | `exp`, `ln`, `log`, `log10`, `log2`, `sqrt`, `cbrt`, `pow`, `hypot` |
-| **Piecewise / Clamp** | `if(cond, a, b)`, `select(cond, a, b)` (true iff `cond > 0`), `step`, `clamp`, `lerp` |
-| **Rounding / Helpers** | `abs`, `sign`, `floor`, `ceil`, `round`, `trunc`, `fract`, `mod`, `min`, `max`, `sinc`, `deg`, `rad` |
-
-> Tip: `if(cond, a, b)` tests `cond > 0` (not `cond != 0`). Use `sinc(x)` for the removable singularity $\sin(x)/x$.
+| **Piecewise / Clamp** | `if(cond, a, b)`, `select(cond, a, b)`, `step`, `clamp`, `lerp` |
+| **Helpers** | `abs`, `sign`, `floor`, `ceil`, `round`, `trunc`, `fract`, `mod`, `min`, `max`, `sinc`, `deg`, `rad` |
 
 ---
 
 ## Installation
 
-- **Obsidian Community Plugins** *(once listed)*: **Settings → Community plugins → Browse** → search **FastViz** → Install & Enable.
+- **Community Plugins** *(once listed)*: **Settings → Community plugins → Browse** → search **FastViz** → Install & Enable.
 - **BRAT**: Install **BRAT** → **Add Beta plugin** → `LieuxC/obsidian-fastviz`.
 - **Manual**: Download `main.js`, `manifest.json`, and `styles.css` from [GitHub Releases](https://github.com/LieuxC/obsidian-fastviz/releases) into `<Vault>/.obsidian/plugins/fastviz/`.
-
----
-
-## Development & Verification
-
-Requires **Node.js >= 22**:
-
-```sh
-npm install
-npm test                  # Full Vitest suite (unit, mount, test-vault migration, README & compliance tests)
-npm run lint              # eslint-plugin-obsidianmd + stylelint-config-obsidianmd (--max-warnings 0)
-npm run build             # tsc --noEmit, bundle main.js (gzip-embedded worker), enforce < 1,800,000 byte budget
-node scripts/check-bundle-size.mjs main.js
-npm run preview:readme    # Re-render @2x README preview PNGs via Headless Chrome
-```
-
-Copy `main.js`, `manifest.json`, and `styles.css` into `<Vault>/.obsidian/plugins/fastviz/` for local testing. See [`docs/RELEASING.md`](docs/RELEASING.md) for the release checklist.
 
 ## License
 

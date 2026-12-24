@@ -654,10 +654,9 @@ function createFastVizLivePreviewDomUpgrader(
         }
         if (this.view.state.field(editorLivePreviewField, false) !== true) return;
         const sourcePath = this.view.state.field(editorInfoField, false)?.file?.path ?? "";
-        const nodes = this.view.contentDOM.querySelectorAll<HTMLElement>(".internal-embed[src]:not(.fastviz-embed-host)");
-        for (let i = 0; i < nodes.length; i += 1) {
-          const embedEl = nodes[i];
-          if (embedEl === undefined || this.mounted.has(embedEl)) continue;
+        const nodes = this.view.contentDOM.findAll(".internal-embed[src]:not(.fastviz-embed-host)");
+        for (const embedEl of nodes) {
+          if (this.mounted.has(embedEl)) continue;
           const target = parseEmbedElementTarget(app, embedEl, sourcePath);
           if (target === null) continue;
           neutralizeGenericEmbedChrome(embedEl);
@@ -719,11 +718,10 @@ export function createFastVizReadingPostProcessor(
     if (typeof el.matches === "function" && el.matches(".internal-embed[src]")) {
       candidates.push(el);
     }
-    if (typeof el.querySelectorAll === "function") {
-      const nested = el.querySelectorAll<HTMLElement>(".internal-embed[src]");
-      for (let i = 0; i < nested.length; i += 1) {
-        const node = nested[i];
-        if (node !== undefined) candidates.push(node);
+    if (typeof el.findAll === "function") {
+      const nested = el.findAll(".internal-embed[src]");
+      for (const node of nested) {
+        candidates.push(node);
       }
     }
 

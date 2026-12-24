@@ -268,12 +268,12 @@ export default class FastVizPlugin extends Plugin {
       });
     }
     this.addCommand({
-      id: "create-fastviz",
+      id: "create-visualization",
       name: getUiStrings().commands.createFastViz,
       callback: openCreateStudio,
     });
     this.addCommand({
-      id: "open-fastviz-inspector",
+      id: "open-inspector",
       name: getUiStrings().commands.openInspector,
       callback: () => {
         const activeFileView = this.app.workspace.getActiveViewOfType(FastVizFileView);
@@ -281,14 +281,14 @@ export default class FastVizPlugin extends Plugin {
       },
     });
     this.addCommand({
-      id: "open-fastviz-assets",
+      id: "open-assets",
       name: getUiStrings().commands.openAssets,
       callback: () => {
         void openFastVizAssetManager(this.app);
       },
     });
     this.addCommand({
-      id: "migrate-note-to-fastviz",
+      id: "migrate-note",
       name: getUiStrings().commands.migrateNote,
       callback: () => {
         const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
@@ -316,7 +316,7 @@ export default class FastVizPlugin extends Plugin {
       },
     });
     this.addCommand({
-      id: "migrate-vault-to-fastviz",
+      id: "migrate-vault",
       name: getUiStrings().commands.migrateVault,
       callback: () => {
         void planVaultMigration(this.app, this.settings)

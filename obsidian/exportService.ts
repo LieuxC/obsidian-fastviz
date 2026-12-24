@@ -61,7 +61,7 @@ export function setToolbarActionsBusy(
     }
   }
   if (toolbar === null || toolbar === undefined) return;
-  const buttons = toolbar.querySelectorAll("button.fastviz-tool-button");
+  const buttons = toolbar.findAll("button.fastviz-tool-button");
   for (let i = 0; i < buttons.length; i += 1) {
     const btn = buttons[i] as HTMLButtonElement | undefined;
     if (btn === undefined) continue;

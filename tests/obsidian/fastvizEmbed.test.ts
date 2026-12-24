@@ -80,11 +80,20 @@ function createSvgCapableDom() {
       }
       return null;
     };
-    ext.querySelectorAll = (selector: string) => {
-      if (selector === ".internal-embed[src]") {
-        return el.findAll((node) => node.classList.contains("internal-embed") && node.getAttribute("src") !== null);
+    const origFindAll = el.findAll.bind(el);
+    ext.findAll = (arg: string | ((node: MockElement) => boolean)) => {
+      if (typeof arg === "string") {
+        if (arg.startsWith(".internal-embed[src]")) {
+          const excludeHost = arg.includes(":not(.fastviz-embed-host)");
+          return origFindAll((node) => (
+            node.classList.contains("internal-embed")
+            && node.getAttribute("src") !== null
+            && (!excludeHost || !node.classList.contains("fastviz-embed-host"))
+          ));
+        }
+        return [];
       }
-      return [];
+      return origFindAll(arg);
     };
     ext.getBoundingClientRect = () => ({ left: 0, top: 0, width: 640, height: 360, right: 640, bottom: 360 });
     return el;
