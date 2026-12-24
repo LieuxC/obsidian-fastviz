@@ -90,7 +90,6 @@ export class CurvePathPool {
 
   render(
     layer: SVGGElement,
-    doc: Document,
     model: Plot2DModel,
     geometry: Plot2DGeometry,
     preset: PlotStylePreset,
@@ -202,7 +201,6 @@ export class CurvePathPool {
 
 export function renderFills(
   layer: SVGGElement,
-  doc: Document,
   model: Plot2DModel,
   geometry: Plot2DGeometry,
   preset: PlotStylePreset,
@@ -235,7 +233,6 @@ export function renderFills(
 
 export function renderRiemann(
   layer: SVGGElement,
-  doc: Document,
   model: Plot2DModel,
   geometry: Plot2DGeometry,
   preset: PlotStylePreset,
@@ -349,7 +346,6 @@ export function renderRiemann(
 
 export function renderVectorField(
   layer: SVGGElement,
-  doc: Document,
   model: Plot2DModel,
   geometry: Plot2DGeometry,
   preset: PlotStylePreset,
@@ -473,7 +469,6 @@ export function renderVectorField(
 
 export function renderVectors(
   layer: SVGGElement,
-  doc: Document,
   model: Plot2DModel,
   geometry: Plot2DGeometry,
   preset: PlotStylePreset,
@@ -545,7 +540,6 @@ export function renderVectors(
 
 export function renderPoints(
   layer: SVGGElement,
-  _doc: Document,
   model: Plot2DModel,
   geometry: Plot2DGeometry,
   preset: PlotStylePreset,

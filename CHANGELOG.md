@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.0
+
+- **`.fastviz` Asset Architecture & Zero-Pollution Embeds**:
+  - Introduced plain-text `.fastviz` YAML asset files (`schemaVersion: 1`) with native `![[path.fastviz]]` and `![[path.fastviz|width]]` embed rendering (`obsidian/fastvizEmbed.ts`, `obsidian/fastvizFileView.ts`), standalone `TextFileView` canvas, and conflict-safe disk persistence.
+  - Added pure document model, starters, edit session, and expression-to-LaTeX modules (`src/core/config/document.ts`, `src/core/config/starters.ts`, `src/core/state/editSession.ts`, `src/core/expr/toLatex.ts`).
+- **Studio Right-Sidebar Inspector & Floating Preview**:
+  - Added `fastviz-inspector` sidebar view with Guided Form tab, live bidirectional Source YAML tab, and File & Refs tab (copy embed links, open canvas, rename with backlink updates, jump to referencing notes), plus 150 ms live preview, undo/redo, and unsaved-change / external-edit guards.
+  - Added the **Studio Draft Creator** with 9 category starters and 31 curated presets, plus a desktop liquid-glass detached **Floating Studio Preview** (`obsidian/fastvizFloatingPreview.ts`) with responsive inline fallback on mobile and narrow panes.
+  - Added LaTeX formula popovers rendered via Obsidian MathJax (`src/render/ui/formulaPopover.ts`, `obsidian/mathRenderer.ts`).
+- **Unified Asset Manager & Legacy Migration**:
+  - Added `fastviz-assets` manager (`obsidian/fastvizAssetManager.ts`) with live Total/Orphan/Invalid stats, search, scope/type/group/sort filters, collapsible groups, pagination, overflow menu actions, orphan cleanup, and debounced vault auto-sync.
+  - Added current-note and vault-wide legacy code-block migration (`obsidian/fastvizMigration.ts`) with preview validation and safe in-place replacement to `![[...]]`, plus settings toggles for generic (`plot`/`plot3d`) and prefixed legacy fences.
+- **3D Rendering, Icons & Documentation**:
+  - Added Marching Triangles floor contour projection for implicit 3D meshes (`src/render/floorContour.ts`), improved 3D materials/surface geometry/software painter, and introduced the Prism Wave icon (`docs/assets/fastviz-icon.svg`, `docs/assets/fastviz-icon.png`, `obsidian/fastvizIcons.ts`).
+  - Removed unused `src/templates/matrix/transformLabelLayout.ts`, updated `README.md` / `README.zh-CN.md` and `src/core/i18n.ts`, and added unit tests covering document, edit session, starters, LaTeX conversion, inspector, asset manager, embeds, floating preview, migration, renderer host, and formula popover.
+  - Added `@codemirror/state` and `@codemirror/view` to `peerDependencies` and raised the production bundle size budget in `scripts/check-bundle-size.mjs` to `< 1,800,000` bytes.
+
 ## 0.1.5
 
 - **CI & Review Scanner Compliance**:

@@ -18,9 +18,10 @@ import {
 } from "./materials3d";
 import { createStageBackdropTexture, createStudioEnvironment, type ManagedTexture } from "./studioEnv";
 import {
-  buildCurve3DGeometry, buildFloorProjectionGeometry, buildSurfaceBorderGeometry, buildSurfaceGeometry,
+  buildCurve3DGeometry, buildFloorProjectionGeometry, buildMeshFloorContourGeometry,
+  buildSurfaceBorderGeometry, buildSurfaceGeometry,
   buildSurfaceGridGeometry, buildVector3DGeometry, buildVector3DShaftGeometry, computeVector3DMetrics,
-  disposeSurfaceGeometry, updateFloorProjectionGeometry, updateSurfaceGeometry,
+  disposeSurfaceGeometry, updateFloorProjectionGeometry, updateMeshFloorContourGeometry, updateSurfaceGeometry,
   VECTOR3D_CONE_HEIGHT, vectorHeadScaleForWidth, type Vector3DMetrics,
 } from "./surfaceGeometry";
 import type {
@@ -33,14 +34,17 @@ interface SurfaceRuntimeEntry {
   gridGeometry: BufferGeometry;
   borderGeometry: BufferGeometry | null;
   floorGeometry: BufferGeometry | null;
+  floorLinesGeometry: BufferGeometry | null;
   solidMaterialManaged: ManagedMaterial;
   gridMaterial: LineBasicMaterial;
   borderMaterial: LineBasicMaterial | null;
   floorMaterialManaged: ManagedMaterial | null;
+  floorLinesMaterial: LineBasicMaterial | null;
   solidMesh: Mesh;
   gridLines: LineSegments;
   borderLines: LineSegments | null;
   floorMesh: Mesh | null;
+  floorLines: LineSegments | null;
 }
 
 interface CurveRuntimeEntry { geometry: BufferGeometry; material: ShaderMaterial; mesh: Mesh; }
@@ -76,7 +80,7 @@ export interface Plot3DSceneOptions {
 }
 
 function shouldProjectSurfaceToFloor(
-  surface: { kind?: "grid" | "mesh"; bounds: { z: Range } },
+  surface: { kind?: "grid" | "mesh"; bounds: { z: Range }; indices?: Uint32Array },
   index: number,
   useColormap: boolean,
   zRange: Range,
@@ -211,6 +215,7 @@ export class Plot3DScene {
       entry.gridLines.visible = visible && (aids.showWireframe || aids.showAmbientGrid);
       if (entry.borderLines !== null) entry.borderLines.visible = visible && visual.emphasizeBorder;
       if (entry.floorMesh !== null) entry.floorMesh.visible = visible && aids.showFloorProjection;
+      if (entry.floorLines !== null) entry.floorLines.visible = visible && aids.showFloorProjection;
     });
   }
 
@@ -322,6 +327,11 @@ export class Plot3DScene {
           entry.floorGeometry = updatedFloor;
           entry.floorMesh.geometry = updatedFloor;
         }
+      }
+      if (entry.floorLines !== null && entry.floorLinesGeometry !== null && surface.kind === "mesh") {
+        const updatedFloorLines = updateMeshFloorContourGeometry(THREE, entry.floorLinesGeometry, surface, box, zRange, colormap, diagnostics, solidRgb);
+        entry.floorLinesGeometry = updatedFloorLines;
+        entry.floorLines.geometry = updatedFloorLines;
       }
     }
 
@@ -537,21 +547,53 @@ export class Plot3DScene {
 
     if (wantsFloor && surface !== undefined) {
       const solidRgb = visual.useColormap ? null : visual.solidRgb;
+      const isMesh = surface.kind === "mesh";
+      const floorOrder = isPhysicalTransmissiveFinish(finish) ? 0 : 1;
       if (entry.floorMesh === null) {
         entry.floorGeometry = buildFloorProjectionGeometry(THREE, surface, box, zRange, colormap, diagnostics, solidRgb);
-        entry.floorMaterialManaged = createFloorProjectionMaterial(THREE, preset, theme, finish);
+        entry.floorMaterialManaged = createFloorProjectionMaterial(THREE, preset, theme, finish, isMesh);
         entry.floorMesh = new THREE.Mesh(entry.floorGeometry, entry.floorMaterialManaged.material);
-        entry.floorMesh.renderOrder = isPhysicalTransmissiveFinish(finish) ? 0 : 1;
+        entry.floorMesh.renderOrder = floorOrder;
         scene.add(entry.floorMesh);
       } else {
-        const nextMat = createFloorProjectionMaterial(THREE, preset, theme, finish);
+        const nextMat = createFloorProjectionMaterial(THREE, preset, theme, finish, isMesh);
         const prevMat = entry.floorMaterialManaged;
         entry.floorMaterialManaged = nextMat;
         entry.floorMesh.material = nextMat.material;
-        entry.floorMesh.renderOrder = isPhysicalTransmissiveFinish(finish) ? 0 : 1;
+        entry.floorMesh.renderOrder = floorOrder;
         if (prevMat !== null) runCleanup(() => prevMat.dispose(diagnostics), "floor mat");
       }
-    } else if (entry.floorMesh !== null) {
+      if (isMesh) {
+        const lineOpacity = theme.mode === "dark" ? 0.78 : 0.72;
+        if (entry.floorLines === null) {
+          entry.floorLinesGeometry = buildMeshFloorContourGeometry(THREE, surface, box, zRange, colormap, diagnostics, solidRgb);
+          entry.floorLinesMaterial = new THREE.LineBasicMaterial({
+            vertexColors: true,
+            transparent: true,
+            opacity: lineOpacity,
+            depthWrite: false,
+          });
+          entry.floorLines = new THREE.LineSegments(entry.floorLinesGeometry, entry.floorLinesMaterial);
+          entry.floorLines.renderOrder = floorOrder + 1;
+          scene.add(entry.floorLines);
+        } else {
+          if (entry.floorLinesMaterial !== null) {
+            entry.floorLinesMaterial.opacity = lineOpacity;
+          }
+          entry.floorLines.renderOrder = floorOrder + 1;
+        }
+      } else if (entry.floorLines !== null) {
+        scene.remove(entry.floorLines);
+        if (entry.floorLinesGeometry !== null) this._k(entry.floorLinesGeometry, "floor lines geo");
+        if (entry.floorLinesMaterial !== null) {
+          const mat = entry.floorLinesMaterial;
+          runCleanup(() => mat.dispose(), "floor lines mat");
+        }
+        entry.floorLinesGeometry = null;
+        entry.floorLinesMaterial = null;
+        entry.floorLines = null;
+      }
+    } else if (entry.floorMesh !== null || entry.floorLines !== null) {
       this._o(entry);
     }
   }
@@ -564,9 +606,18 @@ export class Plot3DScene {
       const mat = entry.floorMaterialManaged;
       runCleanup(() => mat.dispose(diagnostics), "floor mat");
     }
+    if (entry.floorLines !== null) scene.remove(entry.floorLines);
+    if (entry.floorLinesGeometry !== null) this._k(entry.floorLinesGeometry, "floor lines geo");
+    if (entry.floorLinesMaterial !== null) {
+      const mat = entry.floorLinesMaterial;
+      runCleanup(() => mat.dispose(), "floor lines mat");
+    }
     entry.floorGeometry = null;
     entry.floorMaterialManaged = null;
     entry.floorMesh = null;
+    entry.floorLinesGeometry = null;
+    entry.floorLinesMaterial = null;
+    entry.floorLines = null;
   }
 
   private _p(): void {
@@ -608,9 +659,9 @@ export class Plot3DScene {
       if (borderLines !== null) borderLines.renderOrder = 10;
 
       const entry: SurfaceRuntimeEntry = {
-        solidGeometry, gridGeometry, borderGeometry, floorGeometry: null,
-        solidMaterialManaged, gridMaterial, borderMaterial, floorMaterialManaged: null,
-        solidMesh, gridLines, borderLines, floorMesh: null,
+        solidGeometry, gridGeometry, borderGeometry, floorGeometry: null, floorLinesGeometry: null,
+        solidMaterialManaged, gridMaterial, borderMaterial, floorMaterialManaged: null, floorLinesMaterial: null,
+        solidMesh, gridLines, borderLines, floorMesh: null, floorLines: null,
       };
       this._n(entry, surface, index, visual, box, zRange, colormap, preset, theme, finish);
       scene.add(solidMesh);

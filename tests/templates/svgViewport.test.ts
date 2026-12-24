@@ -341,7 +341,7 @@ describe("clientToSvgPoint & SvgViewportController", () => {
       cancelAnimationFrame?: (id: number) => void;
     };
     mockWin.ResizeObserver = class {
-      constructor(private readonly cb: (entries: Array<{ contentRect: { width: number } }>) => void) {
+      constructor(cb: (entries: Array<{ contentRect: { width: number } }>) => void) {
         callbacks.push(cb);
       }
       observe(): void {}

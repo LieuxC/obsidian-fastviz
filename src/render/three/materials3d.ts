@@ -176,12 +176,15 @@ const HOLO_FRAGMENT = makeSurfaceFrag(
 
 const FLOOR_PROJECTION_VERTEX = "attribute float aHeight;varying vec3 vColor;varying float vHeight;void main(){vColor=color;vHeight=aHeight;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}";
 
-function makeFloorFragment(opaque: boolean): string {
-  const core = `float cm=computeContourMask(vHeight,${DATA_CONTOUR_DIVISIONS}.0);float d=uIsDark>.5?1.:0.;float ba=mix(mix(.045,.10,uCaustic),mix(.065,.13,uCaustic),d);float la=mix(mix(.74,.58,uCaustic),mix(.76,.62,uCaustic),d);vec3 tb=mix(vColor,min(vec3(1.),pow(max(vColor,vec3(.02)),vec3(.82))*1.10),uCaustic*.65);vec3 lc=d>.5?min(vec3(1.),tb*1.18+.06):tb*.76;vec3 sc=clamp(mix(tb,lc,cm),0.,1.);float al=clamp(ba+cm*la,0.,.82);`;
+function makeFloorFragment(opaque: boolean, isMesh = false): string {
+  const core = isMesh
+    ? "float d=uIsDark>.5?1.:0.;float ba=mix(mix(.026,.052,uCaustic),mix(.038,.068,uCaustic),d);vec3 sc=clamp(mix(vColor,min(vec3(1.),pow(max(vColor,vec3(.02)),vec3(.84))*1.08),uCaustic*.55),0.,1.);float al=clamp(ba,0.,.18);"
+    : `float cm=computeContourMask(vHeight,${DATA_CONTOUR_DIVISIONS}.0);float d=uIsDark>.5?1.:0.;float ba=mix(mix(.045,.10,uCaustic),mix(.065,.13,uCaustic),d);float la=mix(mix(.74,.58,uCaustic),mix(.76,.62,uCaustic),d);vec3 tb=mix(vColor,min(vec3(1.),pow(max(vColor,vec3(.02)),vec3(.82))*1.10),uCaustic*.65);vec3 lc=d>.5?min(vec3(1.),tb*1.18+.06):tb*.76;vec3 sc=clamp(mix(tb,lc,cm),0.,1.);float al=clamp(ba+cm*la,0.,.82);`;
+  const helper = isMesh ? "" : glslContour();
   if (!opaque) {
-    return "uniform float uIsDark;uniform float uCaustic;varying vec3 vColor;varying float vHeight;\n" + glslContour() + `void main(){${core}gl_FragColor=vec4(sc,al);}`;
+    return "uniform float uIsDark;uniform float uCaustic;varying vec3 vColor;varying float vHeight;\n" + helper + `void main(){${core}gl_FragColor=vec4(sc,al);}`;
   }
-  return "uniform float uIsDark;uniform float uCaustic;uniform vec3 uBgColor;varying vec3 vColor;varying float vHeight;\n" + glslSrgb() + glslContour() + `void main(){${core}gl_FragColor=vec4(mix(uBgColor,fvSrgbToLinear(sc),al),1.);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}`;
+  return "uniform float uIsDark;uniform float uCaustic;uniform vec3 uBgColor;varying vec3 vColor;varying float vHeight;\n" + glslSrgb() + helper + `void main(){${core}gl_FragColor=vec4(mix(uBgColor,fvSrgbToLinear(sc),al),1.);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}`;
 }
 
 export function colorToSrgbVec3(
@@ -352,6 +355,7 @@ export function createFloorProjectionMaterial(
   _preset: PlotStylePreset,
   theme: ThemeInfo,
   finish: Plot3DFinish = "standard",
+  isMesh = false,
 ): ManagedMaterial {
   const isDark = theme.mode === "dark";
   const opaqueForTransmission = isPhysicalTransmissiveFinish(finish);
@@ -367,7 +371,7 @@ export function createFloorProjectionMaterial(
   }
   const material = new THREE.ShaderMaterial({
     vertexShader: FLOOR_PROJECTION_VERTEX,
-    fragmentShader: makeFloorFragment(opaqueForTransmission),
+    fragmentShader: makeFloorFragment(opaqueForTransmission, isMesh),
     uniforms,
     vertexColors: true,
     side: THREE.DoubleSide,

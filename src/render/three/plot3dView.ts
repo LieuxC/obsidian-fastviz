@@ -735,9 +735,12 @@ export class Plot3DController {
     if (win === null) throw new Error("3D 图表没有所属窗口。");
 
     liveLayer.replaceChildren();
+    const descId = stage.dataset?.fvAriaDescId;
     const canvas = liveLayer.createEl("canvas", {
       cls: "fastviz-canvas",
-      attr: { role: "img", "aria-label": stage.getAttribute("aria-label") ?? "可交互 3D 曲面图" },
+      attr: descId !== undefined && descId.length > 0
+        ? { role: "img", "aria-labelledby": descId }
+        : { role: "img" },
     });
     this._p = canvas;
     canvas.addEventListener("webglcontextlost", this._ae);

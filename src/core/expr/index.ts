@@ -35,6 +35,19 @@ export function compileExpression(source: string, variables: string[]): Compiled
   };
 }
 
+export {
+  buildPlot2DFormulaModel,
+  buildPlot3DFormulaModel,
+  equationToLatex,
+  exprToLatex,
+  formatRangeBoundLatex,
+  formatRangeBoundText,
+  formatRangeLatex,
+  formatRangeText,
+  type FormulaEntry,
+  type FormulaPopoverModel,
+} from "./toLatex";
+
 /** 求值仅含常量的表达式，用于范围值如 `-pi`、`2*pi`。 */
 export function evaluateConstant(source: string): number {
   const result = compileExpression(source, []).evaluate(new Float64Array(0));

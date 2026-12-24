@@ -13,6 +13,11 @@ import type { FastVizSettings } from "../../src/settings";
 const DEFAULT_TEST_SETTINGS: FastVizSettings = {
   defaultPlotStyle: "fresh",
   defaultPlot3DFinish: "standard",
+  assetStorageMode: "folder",
+  assetsFolder: "FastViz",
+  defaultTemplateLocale: "auto",
+  enableLegacyGenericFences: true,
+  enableLegacyPrefixedFences: true,
   autoActivate: true,
   maxLiveContexts: 4,
   maxLiveSandboxes: 3,

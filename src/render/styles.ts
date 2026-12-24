@@ -575,7 +575,7 @@ export interface Plot3DFloorProjectionState {
 }
 
 export function evaluateSurfaceFloorEligibility(
-  surface: { kind?: "grid" | "mesh"; bounds: { z: Range } } | undefined,
+  surface: { kind?: "grid" | "mesh"; bounds: { z: Range }; indices?: Uint32Array } | undefined,
   index: number,
   useColormap: boolean,
   zRange: Range,
@@ -583,7 +583,9 @@ export function evaluateSurfaceFloorEligibility(
 ): SurfaceFloorEligibility {
   if (surface === undefined) return { eligible: false, reason: "no-surface" };
   if (hidden) return { eligible: false, reason: "all-hidden" };
-  if (surface.kind === "mesh") return { eligible: false, reason: "mesh-only" };
+  if (surface.kind === "mesh" && surface.indices !== undefined && surface.indices.length < 3) {
+    return { eligible: false, reason: "mesh-only" };
+  }
   if (index > 0 && !useColormap) return { eligible: false, reason: "secondary-solid-only" };
   const surfaceZSpan = surface.bounds.z.max - surface.bounds.z.min;
   const totalZSpan = Math.max(1e-6, zRange.max - zRange.min);
@@ -595,7 +597,7 @@ export function evaluateSurfaceFloorEligibility(
 
 export function evaluatePlot3DFloorProjectionState(
   spec: Plot3DSpec,
-  surfaces: readonly { kind?: "grid" | "mesh"; bounds: { z: Range } }[],
+  surfaces: readonly { kind?: "grid" | "mesh"; bounds: { z: Range }; indices?: Uint32Array }[],
   hiddenSurfaces: ReadonlySet<number>,
   zRange: Range,
   preset: PlotStylePreset,

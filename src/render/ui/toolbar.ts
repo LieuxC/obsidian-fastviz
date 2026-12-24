@@ -50,6 +50,7 @@ export interface ToolbarOptions {
   onExportPng?: () => void;
   onExportAnnotatedPng?: () => void;
   onSaveView?: () => void;
+  onEdit?: () => void;
   onEqualizeAspect?: () => void;
   onToggleHelp?: () => void;
   wireframe?: boolean;
@@ -380,10 +381,22 @@ export function createToolbar(parent: HTMLDivElement, options: ToolbarOptions): 
   }
 
   const ASPECT_ICON = "M2.5 5.5v-3h3M13.5 5.5v-3h-3M2.5 10.5v3h3M13.5 10.5v3h-3";
+  const EDIT_ICON = "M11.5 2.5l2 2L5.5 12.5H3.5v-2l8-8z";
   const COPY_ICON = "M5.5 3.5h7v9h-7zM3.5 5.5v8h7";
   const EXPORT_ICON = "M8 2.5v7.2M5.2 7l2.8 2.8L10.8 7M3 12.5h10";
   const SAVE_ICON = "M3.5 2.5h7.2L13 4.8v8.7H3.5zM5.5 2.5v3.5h4.5V2.5M5.5 13.5V9.5h5v4";
   const HELP_ICON = "M6.2 6.2a2 2 0 1 1 2.7 1.8c-.6.3-.9.7-.9 1.4M8 12.2v.2";
+
+  if (options.onEdit !== undefined) {
+    const editBtn = createIconButton(
+      parent,
+      doc,
+      strings.toolbar.edit,
+      strings.toolbar.editAria(chartLabel),
+      EDIT_ICON,
+    );
+    resources.listen(editBtn, "click", () => options.onEdit?.());
+  }
 
   if (options.onEqualizeAspect !== undefined) {
     const aspectBtn = createIconButton(

@@ -294,7 +294,8 @@ describe("paramControls presets, sandbox mixed params, and readoutBar", () => {
       ariaLabel: "Demo",
     });
 
-    const rootChildren = (elements.root as unknown as MockDomElement).children;
+    const rootChildren = (elements.root as unknown as MockDomElement).children
+      .filter((el) => !el.classList.contains("fastviz-sr-only"));
     expect(rootChildren).toEqual([
       elements.header,
       elements.summaryBar,

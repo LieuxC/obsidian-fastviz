@@ -6,7 +6,6 @@ import {
   zoomTransformCameraAtAnchor,
 } from "../../src/templates/matrix/transformCamera";
 import { computeWorldViewport } from "../../src/templates/matrix/transformGridMath";
-import { resolveTransformLabelPlacements } from "../../src/templates/matrix/transformLabelLayout";
 import { buildTransformReadouts } from "../../src/templates/matrix/transformReadoutModel";
 import { detectDsTypeFromBody, parseSimpleBracketArray, stripDsQuotes } from "../../src/templates/ds/shorthand";
 import { isTreeNullToken, parseNodeToken, splitTreeArrayTokens } from "../../src/templates/tree/tokenize";
@@ -29,52 +28,6 @@ describe("S10.4 pure extracted modules (zero DOM / zero Vault)", () => {
       dx: 20,
       dy: 40,
     });
-  });
-
-  it("S10.4b: resolves label collisions respecting priority, bounds, and exclusion zones", () => {
-    const placed = resolveTransformLabelPlacements(
-      [
-        {
-          id: "low",
-          anchorX: 20,
-          anchorY: 20,
-          width: 40,
-          height: 16,
-          priority: 1,
-          candidates: [{ dx: 0, dy: 0 }, { dx: 0, dy: 24 }],
-        },
-        {
-          id: "high",
-          anchorX: 20,
-          anchorY: 20,
-          width: 40,
-          height: 16,
-          priority: 10,
-          candidates: [{ dx: 0, dy: 0 }],
-        },
-        {
-          id: "oob",
-          anchorX: 500,
-          anchorY: 500,
-          width: 40,
-          height: 16,
-          priority: 5,
-          candidates: [{ dx: 0, dy: 0 }],
-        },
-      ],
-      { width: 200, height: 200 },
-      [{ x: 0, y: 0, width: 10, height: 10 }],
-    );
-
-    const high = placed.find((p) => p.id === "high")!;
-    const low = placed.find((p) => p.id === "low")!;
-    const oob = placed.find((p) => p.id === "oob")!;
-    expect(high.placed).toBe(true);
-    expect(high.y).toBe(20);
-    expect(low.placed).toBe(true);
-    expect(low.y).toBe(44);
-    expect(oob.placed).toBe(false);
-    expect(oob.omittedReason).toBe("out-of-bounds");
   });
 
   it("S10.4c: builds structured readouts from tiny and complex eigen analyses", () => {

@@ -25,7 +25,7 @@ export interface SandboxConfig {
 const MAX_PROPS_BYTES = 65_536;
 const MAX_SANDBOX_PARAMS = 12;
 const MAX_SANDBOX_PARAM_PRESETS = 12;
-const ALLOWED_TOP_LEVEL_KEYS = new Set(["src", "height", "network", "title", "props", "params", "style", "ui"]);
+const ALLOWED_TOP_LEVEL_KEYS = new Set(["src", "html", "height", "network", "title", "props", "params", "style", "ui"]);
 const IDENTIFIER_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -316,8 +316,35 @@ export function parseSandboxConfig(
   const raw = parseYamlObject(source, parseYaml);
   const unknown = Object.keys(raw).find((key) => !ALLOWED_TOP_LEVEL_KEYS.has(key));
   if (unknown !== undefined) throw new FastVizError("CONFIG_UNKNOWN_KEY", `沙箱配置包含未知键“${unknown}”。`);
-  if (typeof raw.src !== "string" || raw.src.trim() === "") {
-    invalid("沙箱配置必须指定 HTML 文件 src。");
+  const hasSrc = raw.src !== undefined;
+  const hasHtml = raw.html !== undefined;
+  if (hasSrc && hasHtml) {
+    invalid("沙箱配置不能同时指定 src 和 html。");
+  }
+  if (!hasSrc && !hasHtml) {
+    invalid("沙箱配置必须指定 HTML 文件 src 或内联 html。");
+  }
+
+  let inlineHtml: string | null = null;
+  let src: string | null = null;
+  if (hasHtml) {
+    if (typeof raw.html !== "string" || raw.html.trim() === "") {
+      invalid("html 必须是非空字符串。");
+    }
+    inlineHtml = raw.html;
+  } else {
+    if (typeof raw.src !== "string" || raw.src.trim() === "") {
+      invalid("沙箱配置必须指定 HTML 文件 src。");
+    }
+    const candidateSrc = raw.src.trim().replace(/\\/g, "/");
+    const normalizedSrc = candidateSrc.startsWith("./") ? candidateSrc.slice(2) : candidateSrc;
+    const parts = normalizedSrc.split("/");
+    if (candidateSrc.startsWith("/") || /^[a-zA-Z]:/.test(candidateSrc) || candidateSrc.includes("\0")
+      || parts.some((part) => part === ".." || part === "." || part === "")) {
+      invalid("src 必须是 Vault 内的相对路径。");
+    }
+    if (!/\.html?$/i.test(candidateSrc)) invalid("src 文件必须使用 .html 或 .htm 扩展名。");
+    src = candidateSrc;
   }
 
   const network = raw.network === undefined ? effectiveDefault : raw.network;
@@ -342,14 +369,6 @@ export function parseSandboxConfig(
   if (typeof title !== "string" || title.length > 200) {
     invalid("title 必须是 200 字符以内的文本。");
   }
-  const src = raw.src.trim().replace(/\\/g, "/");
-  const normalizedSrc = src.startsWith("./") ? src.slice(2) : src;
-  const parts = normalizedSrc.split("/");
-  if (src.startsWith("/") || /^[a-zA-Z]:/.test(src) || src.includes("\0")
-    || parts.some((part) => part === ".." || part === "." || part === "")) {
-    invalid("src 必须是 Vault 内的相对路径。");
-  }
-  if (!/\.html?$/i.test(src)) invalid("src 文件必须使用 .html 或 .htm 扩展名。");
 
   const props = parseProps(raw.props);
   const { params, paramPresets } = parseSandboxParams(raw.params);
@@ -360,7 +379,7 @@ export function parseSandboxConfig(
   const ui = raw.ui ?? false;
 
   return {
-    html: null,
+    html: inlineHtml,
     src,
     height,
     autoHeight,

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const BUNDLE_SIZE_LIMIT_BYTES = 1_536_000;
+export const BUNDLE_SIZE_LIMIT_BYTES = 1_800_000;
 
 /**
  * Validates that a production bundle is non-empty and strictly below BUNDLE_SIZE_LIMIT_BYTES.

@@ -1,83 +1,52 @@
-import { parseYaml, type Plugin } from "obsidian";
+import { parseYaml, stringifyYaml, type Plugin } from "obsidian";
 import {
   TEMPLATE_BLOCK_ALIASES,
   type TemplateBlockAlias,
 } from "../src/core/config/templateCatalog";
 import type { Services } from "../src/main";
 import { isPrintContext } from "../src/render/ui/printContext";
-import { Plot2DChild } from "./plot2dChild";
-import { PlotChild } from "./plotChild";
-import { SandboxChild } from "./sandboxChild";
-import { TemplateChild } from "./templateChild";
+import { FastVizHostedRenderChild } from "./fastvizRendererHost";
 
 export { TEMPLATE_BLOCK_ALIASES, type TemplateBlockAlias };
 
 export function registerProcessors(plugin: Plugin, services: Services): void {
-  plugin.registerMarkdownCodeBlockProcessor("plot", (source, element, context) => {
-    context.addChild(new Plot2DChild(element, {
-      source,
-      sourcePath: context.sourcePath,
-      app: plugin.app,
-      getSectionInfo: () => context.getSectionInfo(element),
-      parseYaml,
-      services,
-    }));
-  });
-  plugin.registerMarkdownCodeBlockProcessor("plot3d", (source, element, context) => {
-    context.addChild(new PlotChild(element, {
-      source,
-      sourcePath: context.sourcePath,
-      app: plugin.app,
-      getSectionInfo: () => context.getSectionInfo(element),
-      parseYaml,
-      services,
-    }));
-  });
-  plugin.registerMarkdownCodeBlockProcessor("fastviz-html", async (source, element, context) => {
-    const child = new SandboxChild(element, {
-      source,
-      sourcePath: context.sourcePath,
-      app: plugin.app,
-      parseYaml,
-      services,
-    });
-    context.addChild(child);
-    if (isPrintContext(element)) {
-      await child.waitForPrintReady();
-    }
-  });
-  plugin.registerMarkdownCodeBlockProcessor("fastviz", async (source, element, context) => {
-    const child = new TemplateChild(element, {
-      source,
-      sourcePath: context.sourcePath,
-      app: plugin.app,
-      getSectionInfo: () => context.getSectionInfo(element),
-      parseYaml,
-      services,
-      language: "fastviz",
-    });
-    context.addChild(child);
-    if (isPrintContext(element)) {
-      await child.waitForPrintReady();
-    }
-  });
-
-  for (const { language, defaultTemplateId } of TEMPLATE_BLOCK_ALIASES) {
+  const registerLegacy = (
+    language: string,
+    defaultTemplateId?: string,
+    awaitPrint = false,
+  ): void => {
     plugin.registerMarkdownCodeBlockProcessor(language, async (source, element, context) => {
-      const child = new TemplateChild(element, {
-        source,
-        sourcePath: context.sourcePath,
-        app: plugin.app,
-        getSectionInfo: () => context.getSectionInfo(element),
-        parseYaml,
-        services,
-        defaultTemplateId,
-        language,
-      });
+      const child = new FastVizHostedRenderChild(
+        element,
+        {
+          sourcePath: context.sourcePath,
+          app: plugin.app,
+          getSectionInfo: () => context.getSectionInfo(element),
+          parseYaml,
+          stringifyYaml,
+          services,
+          mode: "codeblock",
+        },
+        (host) => host.mountLegacyCodeBlock(language, source, defaultTemplateId),
+      );
       context.addChild(child);
-      if (isPrintContext(element)) {
+      if (awaitPrint && isPrintContext(element)) {
         await child.waitForPrintReady();
       }
     });
+  };
+
+  const current = services.settings();
+  if (current.enableLegacyGenericFences !== false) {
+    registerLegacy("plot");
+    registerLegacy("plot3d");
+  }
+  if (current.enableLegacyPrefixedFences !== false) {
+    registerLegacy("fastviz-html", undefined, true);
+    registerLegacy("fastviz", undefined, true);
+
+    for (const { language, defaultTemplateId } of TEMPLATE_BLOCK_ALIASES) {
+      registerLegacy(language, defaultTemplateId, true);
+    }
   }
 }

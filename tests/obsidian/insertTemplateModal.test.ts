@@ -26,15 +26,20 @@ vi.mock("obsidian", () => ({
     }
     open(): void {}
   },
+  parseYaml: undefined,
 }));
 
 import {
+  buildSnippetFastVizDocument,
   FASTVIZ_TEMPLATE_GALLERY,
   formatSnippetCodeBlock,
   InsertFastVizTemplateModal,
   insertSnippetIntoEditor,
+  resolveSnippetBody,
   type FastVizTemplateSnippet,
 } from "../../obsidian/insertTemplateModal";
+import { unpackFastVizDocument } from "../../src/core/config/document";
+import { createRealYamlHelpers } from "../../fixtures/s0/yamlHelper";
 
 /**
  * Minimal, dependency-free YAML parser supporting all YAML 1.2 constructs used
@@ -313,6 +318,9 @@ function createFullSvgMockDom() {
       right: 640,
       bottom: 360,
     });
+    if (el.tagName === "canvas") {
+      ext.getContext = () => null;
+    }
     return el;
   };
   const origCreate = doc.createElement.bind(doc);
@@ -326,26 +334,32 @@ function createFullSvgMockDom() {
 }
 
 describe("Command Palette Template Picker (InsertFastVizTemplateModal & FASTVIZ_TEMPLATE_GALLERY)", () => {
-  it("contains 24+ curated bilingual snippets covering all 8 block languages", () => {
-    expect(FASTVIZ_TEMPLATE_GALLERY.length).toBeGreaterThanOrEqual(24);
+  it("contains 31 curated bilingual snippets covering all 9 FastViz types and code block languages", () => {
+    expect(FASTVIZ_TEMPLATE_GALLERY.length).toBeGreaterThanOrEqual(31);
     const ids = new Set<string>();
     const langs = new Set<string>();
+    const types = new Set<string>();
 
     for (const item of FASTVIZ_TEMPLATE_GALLERY) {
       expect(ids.has(item.id), `duplicate id ${item.id}`).toBe(false);
       ids.add(item.id);
       langs.add(item.language);
+      types.add(item.fastvizType);
       expect(item.category.zh.length).toBeGreaterThan(0);
       expect(item.category.en.length).toBeGreaterThan(0);
       expect(item.title.zh.length).toBeGreaterThan(0);
       expect(item.title.en.length).toBeGreaterThan(0);
       expect(item.description.zh.length).toBeGreaterThan(0);
       expect(item.description.en.length).toBeGreaterThan(0);
-      expect(item.body.trim().length).toBeGreaterThan(0);
+      expect(item.body.zh.trim().length).toBeGreaterThan(0);
+      expect(item.body.en.trim().length).toBeGreaterThan(0);
     }
 
-    for (const lang of ["plot", "plot3d", "fv-venn", "fv-tree", "fv-ds", "fv-mem", "fv-matrix", "fastviz-html"]) {
+    for (const lang of ["plot", "plot3d", "fv-venn", "fv-tree", "fv-ds", "fv-mem", "fv-matrix", "fastviz", "fastviz-html"]) {
       expect(langs.has(lang), `missing gallery language ${lang}`).toBe(true);
+    }
+    for (const type of ["plot", "plot3d", "venn", "tree", "ds", "mem", "matrix", "pipeline", "html"]) {
+      expect(types.has(type), `missing gallery fastvizType ${type}`).toBe(true);
     }
   });
 
@@ -384,7 +398,7 @@ describe("Command Palette Template Picker (InsertFastVizTemplateModal & FASTVIZ_
     expect(insertedMid[0]?.startsWith("\n\n```plot\n")).toBe(true);
   });
 
-  it("parses, compiles, and mounts every single non-sandbox gallery snippet without throwing", async () => {
+  it("parses, compiles, and mounts every single gallery snippet in both zh and en (codeblock and .fastviz doc)", async () => {
     const templateLangMap: Record<string, string> = {
       "fv-venn": "venn",
       "fv-tree": "tree",
@@ -392,27 +406,74 @@ describe("Command Palette Template Picker (InsertFastVizTemplateModal & FASTVIZ_
       "fv-mem": "mem",
       "fv-matrix": "matrix",
     };
+    const { parseYaml, stringifyYaml } = await createRealYamlHelpers();
 
     for (const snippet of FASTVIZ_TEMPLATE_GALLERY) {
-      await verifySnippet(snippet, templateLangMap);
+      for (const locale of ["zh", "en"] as const) {
+        await verifySnippet(snippet, templateLangMap, locale);
+
+        // Also validate the structured .fastviz document form unpacks and parses cleanly
+        const doc = buildSnippetFastVizDocument(snippet, locale, parseYaml);
+        const unpacked = unpackFastVizDocument(doc, stringifyYaml);
+        if (snippet.fastvizType === "plot") {
+          parsePlot2D(unpacked.source, parseYaml);
+        } else if (snippet.fastvizType === "plot3d") {
+          parsePlot3D(unpacked.source, parseYaml);
+        } else if (snippet.fastvizType === "html") {
+          const cfg = parseSandboxConfig(unpacked.source, parseYaml, "none");
+          expect(cfg.html, `${snippet.id}:${locale}`).toBeTruthy();
+        } else {
+          expect(unpacked.kind).toBe("template");
+          if (unpacked.kind === "template") {
+            const parsed = parseTemplateSource(unpacked.source, parseYaml, unpacked.templateId);
+            expect(parsed.directive, `${snippet.id}:${locale} should have no @directive`).toBeNull();
+            expect(parsed.parsedYaml, `${snippet.id}:${locale} should be structured YAML`).not.toBeNull();
+          }
+        }
+      }
     }
   });
+});
+
+const MINIMAL_PIPELINE_JSON = JSON.stringify({
+  schemaVersion: 1,
+  template: "pipeline-schedule",
+  title: "1F1B Demo",
+  topology: {
+    stages: 2,
+    devicesPerStage: 1,
+    layout: "isometric",
+    stageLabels: ["Stage 1", "Stage 2"],
+  },
+  schedule: {
+    timeUnit: "ms",
+    events: [
+      { id: "F0", stage: 1, batch: 0, kind: "forward", start: 0, duration: 2 },
+      { id: "F1", stage: 2, batch: 0, kind: "forward", start: 2, duration: 2, dependsOn: ["F0"] },
+    ],
+    kinds: {
+      forward: { label: "Forward", color: "#4C78A8" },
+    },
+  },
+  narrative: [],
 });
 
 async function verifySnippet(
   snippet: FastVizTemplateSnippet,
   templateLangMap: Record<string, string>,
+  locale: "zh" | "en",
 ): Promise<void> {
   const env = createMockServices();
+  const body = resolveSnippetBody(snippet, locale);
 
   if (snippet.language === "fastviz-html") {
-    const cfg = parseSandboxConfig(snippet.body, parseTestYaml, "none");
-    expect(cfg.html, snippet.id).toBeTruthy();
+    const cfg = parseSandboxConfig(body, parseTestYaml, "none");
+    expect(cfg.html, `${snippet.id}:${locale}`).toBeTruthy();
     return;
   }
 
   if (snippet.language === "plot") {
-    const compiled = parsePlot2D(snippet.body, parseTestYaml);
+    const compiled = parsePlot2D(body, parseTestYaml);
     const paramValues = compiled.spec.params.map((p) => p.value);
     const provisionalX = compiled.spec.x;
     const provisionalY = compiled.spec.y ?? { min: -10, max: 10 };
@@ -467,30 +528,32 @@ async function verifySnippet(
   }
 
   if (snippet.language === "plot3d") {
-    const compiled = parsePlot3D(snippet.body, parseTestYaml);
+    const compiled = parsePlot3D(body, parseTestYaml);
     const paramValues = compiled.spec.params.map((p) => p.value);
     const surfaces = samplePlot3D(compiled, paramValues, compiled.spec.resolution);
-    expect(surfaces.length, snippet.id).toBeGreaterThan(0);
+    expect(surfaces.length, `${snippet.id}:${locale}`).toBeGreaterThan(0);
     return;
   }
 
   const defaultTemplateId = templateLangMap[snippet.language];
-  expect(defaultTemplateId, snippet.id).toBeDefined();
-  const parsed = parseTemplateSource(snippet.body, parseTestYaml, defaultTemplateId);
+  const parsed = parseTemplateSource(body, parseTestYaml, defaultTemplateId);
   const inst = await loadTemplateFromContext(parsed.templateId, {
     rawSource: parsed.rawSource,
     bodySource: parsed.bodySource,
     directive: parsed.directive,
     parsedYaml: parsed.parsedYaml,
     defaultTemplateId,
-    io: { readText: async () => "", services: env.services },
+    io: {
+      readText: async () => (parsed.templateId === "pipeline-schedule" ? MINIMAL_PIPELINE_JSON : ""),
+      services: env.services,
+    },
   });
 
   const { host } = createFullSvgMockDom();
   inst.mount(host);
   const svgs = (host as unknown as MockElement).findAll((el) => el.tagName === "svg");
-  expect(svgs.length, snippet.id).toBeGreaterThan(0);
+  expect(svgs.length, `${snippet.id}:${locale}`).toBeGreaterThan(0);
   inst.dispose();
-  expect(env.diagnostics.snapshot().listeners, snippet.id).toBe(0);
-  expect(env.diagnostics.snapshot().timers, snippet.id).toBe(0);
+  expect(env.diagnostics.snapshot().listeners, `${snippet.id}:${locale}`).toBe(0);
+  expect(env.diagnostics.snapshot().timers, `${snippet.id}:${locale}`).toBe(0);
 }

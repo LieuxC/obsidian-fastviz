@@ -1,6 +1,6 @@
 {
   "name": "obsidian-fastviz",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Interactive scientific visualization and technical teaching in Obsidian.",
@@ -21,6 +21,10 @@
   },
   "dependencies": {
     "three": "0.187.0"
+  },
+  "peerDependencies": {
+    "@codemirror/state": "^6.0.0",
+    "@codemirror/view": "^6.0.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

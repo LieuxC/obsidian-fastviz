@@ -27,6 +27,7 @@ import { TEMPLATE_BLOCK_ALIASES } from "../../src/core/config/templateCatalog";
 
 vi.mock("obsidian", () => ({
   FuzzySuggestModal: class {},
+  parseYaml: undefined,
 }));
 
 import { FASTVIZ_TEMPLATE_GALLERY, validateGallerySnippets } from "../../obsidian/insertTemplateModal";
@@ -176,16 +177,18 @@ describe("S10.8b bilingual README & gallery continuous verification", () => {
   it("parses all 30+ gallery snippets and reports exact file:line on deliberately broken fixtures", async () => {
     const { parseYaml } = await createRealYamlHelpers();
     expect(FASTVIZ_TEMPLATE_GALLERY.length).toBeGreaterThanOrEqual(30);
-    expect(validateGallerySnippets()).toEqual([]);
+    expect(validateGallerySnippets(FASTVIZ_TEMPLATE_GALLERY, parseYaml)).toEqual([]);
 
     const galleryErrors: string[] = [];
     for (const snippet of FASTVIZ_TEMPLATE_GALLERY) {
-      const res = validateBlock(
-        { file: `gallery:${snippet.id}`, line: 1, language: snippet.language, body: snippet.body },
-        parseYaml,
-      );
-      if (res.status === "error" && res.reason !== undefined) {
-        galleryErrors.push(res.reason);
+      for (const locale of ["zh", "en"] as const) {
+        const res = validateBlock(
+          { file: `gallery:${snippet.id}:${locale}`, line: 1, language: snippet.language, body: snippet.body[locale] },
+          parseYaml,
+        );
+        if (res.status === "error" && res.reason !== undefined) {
+          galleryErrors.push(res.reason);
+        }
       }
     }
     expect(galleryErrors, galleryErrors.join("\n")).toEqual([]);

@@ -10,9 +10,17 @@ import {
 import { PLOT3D_FINISHES, PLOT_STYLES, type Plot3DFinish, type PlotStyle } from "./core/types";
 import { PLOT3D_FINISH_LABELS, PLOT_STYLE_LABELS } from "./render/styles";
 
+export type AssetStorageMode = "folder" | "attachments";
+export type TemplateLocaleSetting = "auto" | "zh" | "en";
+
 export interface FastVizSettings {
   defaultPlotStyle: PlotStyle;
   defaultPlot3DFinish: Plot3DFinish;
+  assetStorageMode: AssetStorageMode;
+  assetsFolder: string;
+  defaultTemplateLocale: TemplateLocaleSetting;
+  enableLegacyGenericFences: boolean;
+  enableLegacyPrefixedFences: boolean;
   autoActivate: boolean;
   maxLiveContexts: number;
   maxLiveSandboxes: number;
@@ -27,6 +35,11 @@ export interface FastVizSettings {
 export const DEFAULT_SETTINGS: FastVizSettings = {
   defaultPlotStyle: "fresh",
   defaultPlot3DFinish: "standard",
+  assetStorageMode: "folder",
+  assetsFolder: "FastViz",
+  defaultTemplateLocale: "auto",
+  enableLegacyGenericFences: true,
+  enableLegacyPrefixedFences: true,
   autoActivate: true,
   maxLiveContexts: 4,
   maxLiveSandboxes: 3,
@@ -68,6 +81,24 @@ interface SettingsStrings {
   defaultStyleDesc: string;
   defaultFinishName: string;
   defaultFinishDesc: string;
+  assetsHeading: string;
+  assetStorageModeName: string;
+  assetStorageModeDesc: string;
+  storageModeFolder: string;
+  storageModeAttachments: string;
+  assetsFolderName: string;
+  assetsFolderDesc: string;
+  assetsFolderError: string;
+  defaultTemplateLocaleName: string;
+  defaultTemplateLocaleDesc: string;
+  templateLocaleAuto: string;
+  templateLocaleZh: string;
+  templateLocaleEn: string;
+  legacyHeading: string;
+  enableLegacyGenericFencesName: string;
+  enableLegacyGenericFencesDesc: string;
+  enableLegacyPrefixedFencesName: string;
+  enableLegacyPrefixedFencesDesc: string;
   behaviorHeading: string;
   autoActivateName: string;
   autoActivateDesc: string;
@@ -104,6 +135,24 @@ const STRINGS: Readonly<Record<SettingsLocale, SettingsStrings>> = {
     defaultStyleDesc: "未在代码块中指定 style 时使用的默认配色。",
     defaultFinishName: "默认 3D 质感",
     defaultFinishDesc: "未在 plot3d 代码块中指定 finish 时使用的默认表面材质。",
+    assetsHeading: "资产与模板",
+    assetStorageModeName: ".fastviz 存储位置",
+    assetStorageModeDesc: "新建 .fastviz 可视化资产文件时统一放入指定目录，或跟随 Obsidian 附件设置。",
+    storageModeFolder: "统一目录",
+    storageModeAttachments: "跟随附件设置",
+    assetsFolderName: "资产目录路径",
+    assetsFolderDesc: "仅在「统一目录」模式生效，支持子目录（例如 FastViz 或 Assets/FastViz）。",
+    assetsFolderError: "请输入有效的 Vault 相对目录路径，不能包含 ..、. 或非法字符。",
+    defaultTemplateLocaleName: "默认模板语言",
+    defaultTemplateLocaleDesc: "插入模板或新建可视化时使用的默认示例语言。",
+    templateLocaleAuto: "跟随界面语言",
+    templateLocaleZh: "中文",
+    templateLocaleEn: "English",
+    legacyHeading: "旧代码块兼容",
+    enableLegacyGenericFencesName: "启用泛用围栏（plot / plot3d）",
+    enableLegacyGenericFencesDesc: "关闭后不再注册无前缀的 plot 与 plot3d 代码块，避免与其他插件冲突；修改后需重载插件或重启 Obsidian 生效。",
+    enableLegacyPrefixedFencesName: "启用带前缀旧围栏（fv-* / fastviz / fastviz-html）",
+    enableLegacyPrefixedFencesDesc: "控制是否继续渲染旧版 fv-*、fastviz 与 fastviz-html 代码块；全部迁移为 .fastviz 后可关闭。修改后需重载插件或重启 Obsidian 生效。",
     behaviorHeading: "行为与沙箱",
     autoActivateName: "进入视野自动激活",
     autoActivateDesc: "滚动到图表或 HTML 演示时自动启动交互，滚出视野后自动回收以节省内存。",
@@ -138,6 +187,24 @@ const STRINGS: Readonly<Record<SettingsLocale, SettingsStrings>> = {
     defaultStyleDesc: "Default color palette when a code block omits style.",
     defaultFinishName: "Default 3D finish",
     defaultFinishDesc: "Default 3D surface material when a plot3d block omits finish.",
+    assetsHeading: "Assets & templates",
+    assetStorageModeName: ".fastviz storage location",
+    assetStorageModeDesc: "Store newly created .fastviz asset files in a dedicated folder or follow Obsidian attachment settings.",
+    storageModeFolder: "Dedicated folder",
+    storageModeAttachments: "Follow attachment settings",
+    assetsFolderName: "Assets folder path",
+    assetsFolderDesc: "Used only in Dedicated folder mode. Subfolders are supported (e.g. FastViz or Assets/FastViz).",
+    assetsFolderError: "Enter a valid vault-relative folder path without .., ., or illegal characters.",
+    defaultTemplateLocaleName: "Default template language",
+    defaultTemplateLocaleDesc: "Default language for inserted template snippets and new visualizations.",
+    templateLocaleAuto: "Follow Obsidian language",
+    templateLocaleZh: "中文",
+    templateLocaleEn: "English",
+    legacyHeading: "Legacy code blocks",
+    enableLegacyGenericFencesName: "Enable generic fences (plot / plot3d)",
+    enableLegacyGenericFencesDesc: "Disable to release unprefixed plot and plot3d fences for other plugins. Reload the plugin or restart Obsidian to apply.",
+    enableLegacyPrefixedFencesName: "Enable prefixed legacy fences (fv-* / fastviz / fastviz-html)",
+    enableLegacyPrefixedFencesDesc: "Controls legacy fv-*, fastviz, and fastviz-html code block rendering; can be disabled after migrating to .fastviz. Reload the plugin or restart Obsidian to apply.",
     behaviorHeading: "Behavior & sandbox",
     autoActivateName: "Auto-activate when visible",
     autoActivateDesc: "Activate 3D plots and HTML demos when scrolled into view and release them off-screen.",
@@ -227,6 +294,50 @@ function readPlot3DFinish(data: Record<string, unknown>): Plot3DFinish {
   return DEFAULT_SETTINGS.defaultPlot3DFinish;
 }
 
+const INVALID_FOLDER_CHARS_RE = /[:*?"<>|\0]/;
+
+export function normalizeAssetsFolder(raw: unknown): string {
+  if (typeof raw !== "string") return DEFAULT_SETTINGS.assetsFolder;
+  const cleaned = raw.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (cleaned.length === 0) return DEFAULT_SETTINGS.assetsFolder;
+  const segments = cleaned.split("/");
+  if (segments.some((seg) => seg.length === 0 || seg === "." || seg === ".." || INVALID_FOLDER_CHARS_RE.test(seg))) {
+    return DEFAULT_SETTINGS.assetsFolder;
+  }
+  return segments.join("/");
+}
+
+export function validateAssetsFolderInput(raw: string, locale: SettingsLocale = "zh"): string | undefined {
+  const t = STRINGS[locale];
+  const trimmed = raw.trim().replace(/\\/g, "/");
+  if (trimmed.length === 0 || trimmed.startsWith("/") || /^[a-zA-Z]:/.test(trimmed)) {
+    return t.assetsFolderError;
+  }
+  const stripped = trimmed.replace(/\/+$/g, "");
+  const segments = stripped.split("/");
+  if (segments.some((seg) => seg.length === 0 || seg === "." || seg === ".." || INVALID_FOLDER_CHARS_RE.test(seg))) {
+    return t.assetsFolderError;
+  }
+  return undefined;
+}
+
+export function resolveTemplateLocale(
+  setting: TemplateLocaleSetting,
+  uiLocale: SettingsLocale,
+): SettingsLocale {
+  return setting === "auto" ? uiLocale : setting;
+}
+
+function readAssetStorageMode(data: Record<string, unknown>): AssetStorageMode {
+  const raw = Object.hasOwn(data, "assetStorageMode") ? data.assetStorageMode : undefined;
+  return raw === "folder" || raw === "attachments" ? raw : DEFAULT_SETTINGS.assetStorageMode;
+}
+
+function readTemplateLocaleSetting(data: Record<string, unknown>): TemplateLocaleSetting {
+  const raw = Object.hasOwn(data, "defaultTemplateLocale") ? data.defaultTemplateLocale : undefined;
+  return raw === "auto" || raw === "zh" || raw === "en" ? raw : DEFAULT_SETTINGS.defaultTemplateLocale;
+}
+
 export function normalizeSettings(value: unknown): FastVizSettings {
   const data = isRecord(value) ? value : {};
   const network = Object.hasOwn(data, "sandboxDefaultNetwork") ? data.sandboxDefaultNetwork : undefined;
@@ -234,6 +345,11 @@ export function normalizeSettings(value: unknown): FastVizSettings {
   return {
     defaultPlotStyle: readPlotStyle(data),
     defaultPlot3DFinish: readPlot3DFinish(data),
+    assetStorageMode: readAssetStorageMode(data),
+    assetsFolder: normalizeAssetsFolder(Object.hasOwn(data, "assetsFolder") ? data.assetsFolder : undefined),
+    defaultTemplateLocale: readTemplateLocaleSetting(data),
+    enableLegacyGenericFences: readBoolean(data, "enableLegacyGenericFences", DEFAULT_SETTINGS.enableLegacyGenericFences),
+    enableLegacyPrefixedFences: readBoolean(data, "enableLegacyPrefixedFences", DEFAULT_SETTINGS.enableLegacyPrefixedFences),
     autoActivate: readBoolean(data, "autoActivate", DEFAULT_SETTINGS.autoActivate),
     maxLiveContexts: readClampedNumber(data, "maxLiveContexts", DEFAULT_SETTINGS.maxLiveContexts, 1, 12, true),
     maxLiveSandboxes: readClampedNumber(data, "maxLiveSandboxes", DEFAULT_SETTINGS.maxLiveSandboxes, 1, 8, true),
@@ -315,6 +431,74 @@ export class FastVizSettingTab extends PluginSettingTab {
               key: "defaultPlot3DFinish",
               defaultValue: DEFAULT_SETTINGS.defaultPlot3DFinish,
               options: finishOptions,
+            },
+          },
+        ],
+      },
+      {
+        type: "group",
+        heading: t.assetsHeading,
+        items: [
+          {
+            name: t.assetStorageModeName,
+            desc: t.assetStorageModeDesc,
+            control: {
+              type: "dropdown",
+              key: "assetStorageMode",
+              defaultValue: DEFAULT_SETTINGS.assetStorageMode,
+              options: {
+                folder: t.storageModeFolder,
+                attachments: t.storageModeAttachments,
+              },
+            },
+          },
+          {
+            name: t.assetsFolderName,
+            desc: t.assetsFolderDesc,
+            control: {
+              type: "text",
+              key: "assetsFolder",
+              defaultValue: DEFAULT_SETTINGS.assetsFolder,
+              placeholder: DEFAULT_SETTINGS.assetsFolder,
+              validate: (value: string) => validateAssetsFolderInput(value, locale),
+            },
+          },
+          {
+            name: t.defaultTemplateLocaleName,
+            desc: t.defaultTemplateLocaleDesc,
+            control: {
+              type: "dropdown",
+              key: "defaultTemplateLocale",
+              defaultValue: DEFAULT_SETTINGS.defaultTemplateLocale,
+              options: {
+                auto: t.templateLocaleAuto,
+                zh: t.templateLocaleZh,
+                en: t.templateLocaleEn,
+              },
+            },
+          },
+        ],
+      },
+      {
+        type: "group",
+        heading: t.legacyHeading,
+        items: [
+          {
+            name: t.enableLegacyGenericFencesName,
+            desc: t.enableLegacyGenericFencesDesc,
+            control: {
+              type: "toggle",
+              key: "enableLegacyGenericFences",
+              defaultValue: DEFAULT_SETTINGS.enableLegacyGenericFences,
+            },
+          },
+          {
+            name: t.enableLegacyPrefixedFencesName,
+            desc: t.enableLegacyPrefixedFencesDesc,
+            control: {
+              type: "toggle",
+              key: "enableLegacyPrefixedFences",
+              defaultValue: DEFAULT_SETTINGS.enableLegacyPrefixedFences,
             },
           },
         ],
@@ -460,6 +644,16 @@ export class FastVizSettingTab extends PluginSettingTab {
         return current.defaultPlotStyle;
       case "defaultPlot3DFinish":
         return current.defaultPlot3DFinish;
+      case "assetStorageMode":
+        return current.assetStorageMode;
+      case "assetsFolder":
+        return current.assetsFolder;
+      case "defaultTemplateLocale":
+        return current.defaultTemplateLocale;
+      case "enableLegacyGenericFences":
+        return current.enableLegacyGenericFences;
+      case "enableLegacyPrefixedFences":
+        return current.enableLegacyPrefixedFences;
       case "autoActivate":
         return current.autoActivate;
       case "sandboxDefaultNetwork":
@@ -493,6 +687,31 @@ export class FastVizSettingTab extends PluginSettingTab {
       case "defaultPlot3DFinish":
         if (typeof value === "string" && (PLOT3D_FINISHES as readonly string[]).includes(value)) {
           await this.host.updateSettings({ defaultPlot3DFinish: value as Plot3DFinish });
+        }
+        return;
+      case "assetStorageMode":
+        if (value === "folder" || value === "attachments") {
+          await this.host.updateSettings({ assetStorageMode: value });
+        }
+        return;
+      case "assetsFolder":
+        if (typeof value === "string") {
+          await this.host.updateSettings({ assetsFolder: normalizeAssetsFolder(value) });
+        }
+        return;
+      case "defaultTemplateLocale":
+        if (value === "auto" || value === "zh" || value === "en") {
+          await this.host.updateSettings({ defaultTemplateLocale: value });
+        }
+        return;
+      case "enableLegacyGenericFences":
+        if (typeof value === "boolean") {
+          await this.host.updateSettings({ enableLegacyGenericFences: value });
+        }
+        return;
+      case "enableLegacyPrefixedFences":
+        if (typeof value === "boolean") {
+          await this.host.updateSettings({ enableLegacyPrefixedFences: value });
         }
         return;
       case "autoActivate":

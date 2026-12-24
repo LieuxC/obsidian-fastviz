@@ -72,5 +72,32 @@ describe("S10.2 narrow template services & relocated pipeline factory", () => {
     expect(() => validatePipelineParams({ data: "../secret.json" })).toThrow(FastVizError);
     expect(() => validatePipelineParams({ data: "demos/pipe.txt" })).toThrow(FastVizError);
     expect(() => validatePipelineParams({ data: "demos/pipe.json", height: 50 })).toThrow(FastVizError);
+
+    // Inline pipeline mode
+    const inlineResult = validatePipelineParams({
+      height: 440,
+      topology: { stages: 2, devicesPerStage: 1, layout: "flat" },
+      schedule: {
+        timeUnit: "step",
+        events: [
+          { id: "f0", stage: 1, batch: 0, kind: "fwd", start: 0, duration: 1 },
+          { id: "f1", stage: 2, batch: 0, kind: "fwd", start: 1, duration: 1, dependsOn: ["f0"] },
+        ],
+      },
+    });
+    expect(inlineResult.dataPath).toBeNull();
+    expect(inlineResult.height).toBe(440);
+    expect(pipelineTemplateFactory.dataPath?.({
+      topology: { stages: 1, devicesPerStage: 1 },
+      schedule: { timeUnit: "step", events: [{ id: "e1", stage: 1, batch: 0, kind: "fwd", start: 0, duration: 1 }] },
+    })).toBeNull();
+
+    // Reject mixing data + inline fields
+    expect(() => validatePipelineParams({
+      data: "demos/pipe.json",
+      topology: { stages: 1, devicesPerStage: 1 },
+    })).toThrow(FastVizError);
+    // Reject empty params
+    expect(() => validatePipelineParams({})).toThrow(FastVizError);
   });
 });

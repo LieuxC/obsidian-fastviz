@@ -10,6 +10,8 @@ import { SvgViewportController, type SvgNaturalBox } from "./svgViewport";
 
 export type TemplateViewportMode = "svg-camera" | "custom";
 
+let templateSrDescCounter = 0;
+
 export interface TemplateFrameOptions {
   /** CSS modifier suffix for the template root, e.g. "venn", "tree", "ds", "mem", "matrix". */
   kind: string;
@@ -126,10 +128,20 @@ export function createTemplateFrame(
     summaryBar.hidden = true;
   }
 
+  const srDescriptionId = `fastviz-sr-tpl-${++templateSrDescCounter}`;
+  root.createSpan({
+    cls: "fastviz-sr-only",
+    text: options.ariaLabel,
+    attr: { id: srDescriptionId },
+  });
+
   const stage = root.createDiv({
     cls: "fastviz-stage fastviz-template-stage",
-    attr: { role: "region", "aria-label": options.ariaLabel },
+    attr: { role: "region", "aria-labelledby": srDescriptionId },
   });
+  if (stage.dataset !== undefined) {
+    stage.dataset.fvAriaDescId = srDescriptionId;
+  }
   stage.tabIndex = 0;
 
   const staticLayer = stage.createDiv({ cls: "fastviz-static" });

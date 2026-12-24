@@ -25,6 +25,10 @@ export interface SandboxChildOptions {
   app: App;
   parseYaml: YamlParser;
   services: Services;
+  hostMode?: "codeblock" | "embed" | "view" | "preview";
+  disableSaveToBlock?: boolean;
+  onEdit?: () => void;
+  stableBlockId?: string;
 }
 
 function buildInitialParamValues(config: SandboxConfig): Record<string, number | boolean> {
@@ -211,7 +215,10 @@ export class SandboxChild extends MarkdownRenderChild {
   }
 
   private modelKey(): string {
-    return `${this.options.sourcePath}::${hashString(normalizeSource(this.options.source))}`;
+    const prefix = this.options.stableBlockId !== undefined && this.options.stableBlockId.length > 0
+      ? `${this.options.stableBlockId}::${this.options.sourcePath}`
+      : this.options.sourcePath;
+    return `${prefix}::${hashString(normalizeSource(this.options.source))}`;
   }
 
   private effectiveTheme(): ThemeInfo {

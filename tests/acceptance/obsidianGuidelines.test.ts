@@ -180,6 +180,9 @@ describe("Obsidian Community Plugin Compliance & Mobile Readiness", () => {
 
     expect(cssText).not.toMatch(/!important\b/i);
     expect(cssText).not.toMatch(/(?:^|[^\w-])break-inside\s*:/i);
+    expect(cssText).toMatch(/\.fastviz-sandbox-loading\[hidden\]/);
+    expect(cssText).toMatch(/\.fastviz-param-play\[hidden\]/);
+    expect(cssText).toMatch(/\.fastviz-tool-button\[hidden\]/);
 
     const lintResult = await stylelint.lint({
       files: cssPath,

@@ -3,6 +3,7 @@ import type { BoxTransform } from "../../core/math";
 import { collectValidGridTriangles } from "../../core/sampling/surface";
 import type { Colormap, Curve3DData, Range, SurfaceData, Vector3DData } from "../../core/types";
 import { normalizeZToT, sampleColormap } from "../colormap";
+import { extractMeshFloorContourSegments } from "../floorContour";
 
 import type { BufferGeometry, ThreeNamespace } from "./threeSubset";
 
@@ -191,7 +192,8 @@ export function updateSurfaceGeometry(
   return geometry;
 }
 
-const FLOOR_PROJECTION_Z = -0.694;
+export const FLOOR_PROJECTION_Z = -0.694;
+export const FLOOR_CONTOUR_LINE_Z = -0.691;
 
 export function buildFloorProjectionGeometry(
   THREE: ThreeNamespace,
@@ -233,6 +235,98 @@ export function updateFloorProjectionGeometry(
   }
   writeGeometry(THREE, geometry, surface, box, zRange, colormap, solidRgb, FLOOR_PROJECTION_Z);
   return geometry;
+}
+
+export function buildMeshFloorContourGeometry(
+  THREE: ThreeNamespace,
+  surface: SurfaceData,
+  box: BoxTransform,
+  zRange: Range,
+  colormap: Colormap,
+  diagnostics?: Diagnostics,
+  solidRgb?: [number, number, number] | null,
+): BufferGeometry {
+  const vertexCount = surface.valid.length;
+  const normPos = new Float32Array(vertexCount * 3);
+  for (let v = 0; v < vertexCount; v += 1) {
+    if (surface.valid[v] !== 1) continue;
+    const o = v * 3;
+    const x = surface.positions[o];
+    const y = surface.positions[o + 1];
+    const z = surface.positions[o + 2];
+    if (x === undefined || y === undefined || z === undefined) continue;
+    box.apply(x, y, z, normPos, o);
+  }
+
+  const segments = surface.indices !== undefined
+    ? extractMeshFloorContourSegments(normPos, surface.valid, surface.indices, surface.positions, zRange)
+    : [];
+
+  const linePositions = new Float32Array(segments.length * 6);
+  const lineColors = new Float32Array(segments.length * 6);
+  const colorBuf = new Float32Array(3);
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i];
+    if (seg === undefined) continue;
+    const po = i * 6;
+    linePositions[po] = seg.x0;
+    linePositions[po + 1] = seg.y0;
+    linePositions[po + 2] = FLOOR_CONTOUR_LINE_Z;
+    linePositions[po + 3] = seg.x1;
+    linePositions[po + 4] = seg.y1;
+    linePositions[po + 5] = FLOOR_CONTOUR_LINE_Z;
+
+    let cr: number;
+    let cg: number;
+    let cb: number;
+    if (solidRgb !== undefined && solidRgb !== null) {
+      cr = solidRgb[0];
+      cg = solidRgb[1];
+      cb = solidRgb[2];
+    } else {
+      sampleColormap(colormap, seg.t, colorBuf, 0);
+      cr = colorBuf[0] ?? 0;
+      cg = colorBuf[1] ?? 0;
+      cb = colorBuf[2] ?? 0;
+    }
+    const shade = seg.major ? 1.0 : 0.78;
+    lineColors[po] = Math.min(1, cr * shade);
+    lineColors[po + 1] = Math.min(1, cg * shade);
+    lineColors[po + 2] = Math.min(1, cb * shade);
+    lineColors[po + 3] = Math.min(1, cr * shade);
+    lineColors[po + 4] = Math.min(1, cg * shade);
+    lineColors[po + 5] = Math.min(1, cb * shade);
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  try {
+    geometry.setAttribute("position", new THREE.BufferAttribute(linePositions, 3));
+    geometry.setAttribute("color", new THREE.BufferAttribute(lineColors, 3));
+    geometry.computeBoundingSphere();
+  } catch (error) {
+    geometry.dispose();
+    throw error;
+  }
+  if (diagnostics !== undefined) {
+    geometry.userData.fastVizCounted = true;
+    diagnostics.inc("geometries");
+  }
+  return geometry;
+}
+
+export function updateMeshFloorContourGeometry(
+  THREE: ThreeNamespace,
+  geometry: BufferGeometry,
+  surface: SurfaceData,
+  box: BoxTransform,
+  zRange: Range,
+  colormap: Colormap,
+  diagnostics?: Diagnostics,
+  solidRgb?: [number, number, number] | null,
+): BufferGeometry {
+  disposeSurfaceGeometry(geometry, diagnostics);
+  return buildMeshFloorContourGeometry(THREE, surface, box, zRange, colormap, diagnostics, solidRgb);
 }
 
 function selectIsolineIndices(totalVertices: number, targetDivisions: number): number[] {

@@ -210,7 +210,7 @@ describe("S9.3b incremental axes and curve path updates", () => {
     const pool = new CurvePathPool();
     const preset = getPlotStylePreset("academic", LIGHT_THEME);
 
-    pool.render(layers.curveLayer, doc as unknown as Document, model, geom, preset, LIGHT_THEME);
+    pool.render(layers.curveLayer, model, geom, preset, LIGHT_THEME);
     const initialCount = layers.curveLayer.children.length;
     const firstPath = layers.curveLayer.children[0];
     expect(initialCount).toBeGreaterThan(0);
@@ -223,7 +223,7 @@ describe("S9.3b incremental axes and curve path updates", () => {
           ? { points: new Float64Array([]), yFinite: null }
           : { points: new Float64Array([-1, 0.5, 1, 0.5]), yFinite: { min: 0.5, max: 0.5 } },
       ];
-      pool.render(layers.curveLayer, doc as unknown as Document, model, geom, preset, LIGHT_THEME);
+      pool.render(layers.curveLayer, model, geom, preset, LIGHT_THEME);
     }
     expect(layers.curveLayer.children.length).toBeLessThanOrEqual(initialCount);
     expect(layers.curveLayer.children[0]).toBe(firstPath);
@@ -231,7 +231,7 @@ describe("S9.3b incremental axes and curve path updates", () => {
     // Hide all curves -> excess paths cleaned out completely
     model.hiddenCurves.add(0);
     model.hiddenCurves.add(1);
-    pool.render(layers.curveLayer, doc as unknown as Document, model, geom, preset, LIGHT_THEME);
+    pool.render(layers.curveLayer, model, geom, preset, LIGHT_THEME);
     expect(layers.curveLayer.children.length).toBe(0);
   });
 });

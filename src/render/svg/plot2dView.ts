@@ -161,7 +161,10 @@ export class Plot2DView implements Renderable {
       this._s0 = createSvgElement(doc, "svg");
       this._s0.classList.add("fastviz-plot2d-svg");
       this._s0.setAttribute("role", "img");
-      this._s0.setAttribute("aria-label", options.stage.getAttribute("aria-label") ?? getUiStrings().chartNames.plot);
+      const descId = options.stage.dataset?.fvAriaDescId;
+      if (descId !== undefined && descId.length > 0) {
+        this._s0.setAttribute("aria-labelledby", descId);
+      }
       options.staticLayer.replaceChildren(this._s0);
 
       this._d = ensurePlot2DLayers(this._s0, options.clipId);
@@ -571,13 +574,12 @@ export class Plot2DView implements Renderable {
     this._l.current = geometry;
 
     const preset = getPlotStylePreset(this._C(), theme);
-    const doc = this._s0.ownerDocument;
-    renderFills(this._e, doc, model, geometry, preset);
-    renderRiemann(this._f, doc, model, geometry, preset, theme);
-    renderVectorField(this._g, doc, model, geometry, preset, theme);
-    this._k.render(this._h, doc, model, geometry, preset, theme, this._v);
-    renderVectors(this._i, doc, model, geometry, preset, theme);
-    renderPoints(this._j, doc, model, geometry, preset, theme);
+    renderFills(this._e, model, geometry, preset);
+    renderRiemann(this._f, model, geometry, preset, theme);
+    renderVectorField(this._g, model, geometry, preset, theme);
+    this._k.render(this._h, model, geometry, preset, theme, this._v);
+    renderVectors(this._i, model, geometry, preset, theme);
+    renderPoints(this._j, model, geometry, preset, theme);
   }
 
   private _K(): void {

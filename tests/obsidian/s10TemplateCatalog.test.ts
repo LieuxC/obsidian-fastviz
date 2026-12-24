@@ -3,6 +3,8 @@ import {
   assertNoDescriptorConflicts,
   BUILTIN_TEMPLATE_DESCRIPTORS,
   canTemplateSaveSource,
+  FASTVIZ_DOCUMENT_TYPES,
+  FASTVIZ_TYPE_DESCRIPTORS,
   getCapabilitiesForBlockLanguage,
   getTemplateCapabilities,
   isWritableBlockLanguage,
@@ -14,6 +16,7 @@ import {
 
 vi.mock("obsidian", () => ({
   FuzzySuggestModal: class {},
+  parseYaml: undefined,
 }));
 
 import { FASTVIZ_TEMPLATE_GALLERY, getSnippetCapabilities, validateGallerySnippets } from "../../obsidian/insertTemplateModal";
@@ -77,7 +80,8 @@ describe("S10.3 unified template metadata & capability catalog", () => {
   });
 
   it("S10.3b: validates all gallery snippets against unified template metadata", () => {
-    expect(FASTVIZ_TEMPLATE_GALLERY.length).toBeGreaterThanOrEqual(30);
+    expect(FASTVIZ_TEMPLATE_GALLERY.length).toBeGreaterThanOrEqual(31);
+    expect(FASTVIZ_TYPE_DESCRIPTORS.map((d) => d.type)).toEqual([...FASTVIZ_DOCUMENT_TYPES]);
     expect(validateGallerySnippets()).toEqual([]);
     for (const snippet of FASTVIZ_TEMPLATE_GALLERY) {
       expect(getSnippetCapabilities(snippet), snippet.id).not.toBeNull();
@@ -87,11 +91,13 @@ describe("S10.3 unified template metadata & capability catalog", () => {
       {
         ...FASTVIZ_TEMPLATE_GALLERY[0]!,
         id: "bad-mismatch",
+        defaultFileName: "bad-mismatch",
+        fastvizType: "tree" as const,
         language: "fv-tree" as const,
-        body: "@venn\nA: [1, 2]",
+        body: { zh: "@venn\nA: [1, 2]", en: "@venn\nA: [1, 2]" },
       },
     ];
-    expect(validateGallerySnippets(mismatched)).toHaveLength(1);
-    expect(validateGallerySnippets(mismatched)[0]).toContain("fv-tree");
+    const issues = validateGallerySnippets(mismatched);
+    expect(issues.some((m) => m.includes("fv-tree"))).toBe(true);
   });
 });

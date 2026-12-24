@@ -1,5 +1,6 @@
 import { MarkdownRenderChild, Notice, stringifyYaml, type App, type MarkdownSectionInformation } from "obsidian";
 import { FastVizError } from "../src/core/errors";
+import { buildPlot3DFormulaModel, formatRangeBoundText } from "../src/core/expr/toLatex";
 import { hashString } from "../src/core/hash";
 import { getActiveLocale, getUiStrings } from "../src/core/i18n";
 import { cloneView3D, resolveViewTarget } from "../src/core/math";
@@ -31,6 +32,7 @@ import { evaluatePlot3DFloorProjectionState, getPlotStylePreset } from "../src/r
 import { createPlotContainer, updateReadoutBar, type PlotContainerElements } from "../src/render/ui/container";
 import { renderErrorCard, toFastVizError } from "../src/render/ui/errorCard";
 import { canvasToPngBlob } from "../src/render/ui/exportPng";
+import { attachFormulaPopover } from "../src/render/ui/formulaPopover";
 import { createParamControls, type ParamControlsHandle, type ParamInputSource } from "../src/render/ui/paramControls";
 import { isPrintContext } from "../src/render/ui/printContext";
 import { createToolbar } from "../src/render/ui/toolbar";
@@ -67,9 +69,13 @@ export interface PlotChildOptions {
   source: string;
   sourcePath: string;
   app: App;
-  getSectionInfo: () => MarkdownSectionInformation | null;
+  getSectionInfo?: () => MarkdownSectionInformation | null;
   parseYaml: YamlParser;
   services: Services;
+  hostMode?: "codeblock" | "embed" | "view" | "preview";
+  disableSaveToBlock?: boolean;
+  onEdit?: () => void;
+  stableBlockId?: string;
 }
 
 export interface ResolvedPlot3DLockedData {
@@ -339,7 +345,8 @@ export class PlotChild extends MarkdownRenderChild {
         sourcePath: this._0.sourcePath,
         source: this._0.source,
         sourceHash,
-        sectionInfo: this._0.getSectionInfo(),
+        sectionInfo: this._0.getSectionInfo?.() ?? null,
+        stableBlockId: this._0.stableBlockId,
       });
       this._b = recoveryIdentity;
       const cachedModel = this._2.plotCache.take(recoveryIdentity.scopeKey, recoveryIdentity);
@@ -370,6 +377,16 @@ export class PlotChild extends MarkdownRenderChild {
       });
       this._k = elements;
 
+      if (!printMode) {
+        attachFormulaPopover({
+          stage: elements.stage,
+          model: buildPlot3DFormulaModel(spec),
+          resources: this._c,
+          renderMath: this._2.renderMath,
+          isMobile: Boolean(this._2.isMobile),
+        });
+      }
+
       const defaultStyle = (): PlotStyle => this._2.settings().defaultPlotStyle;
       const defaultFinish = (): Plot3DFinish => this._2.settings().defaultPlot3DFinish;
       elements.root.dataset.plotStyle = resolvePlot3DStyle(model, defaultStyle());
@@ -396,6 +413,7 @@ export class PlotChild extends MarkdownRenderChild {
         clearLiveSnapshot(model);
         this._s(this._2.theme.current);
       };
+      const allowSaveToBlock = this._0.disableSaveToBlock !== true && this._0.getSectionInfo !== undefined;
       const toolbar = createToolbar(elements.toolbar, {
         kind: "plot3d",
         diagnostics: this._2.diagnostics,
@@ -452,7 +470,8 @@ export class PlotChild extends MarkdownRenderChild {
         onCopyPng: () => { void this._y(); },
         onExportPng: () => { void this._z(false); },
         onExportAnnotatedPng: () => { void this._z(true); },
-        onSaveView: () => { void this._A(); },
+        ...(this._0.onEdit !== undefined ? { onEdit: this._0.onEdit } : {}),
+        ...(allowSaveToBlock ? { onSaveView: () => { void this._A(); } } : {}),
       });
       this._c.add(toolbar);
       const syncFloorAvailability = (): void => {
@@ -551,7 +570,8 @@ export class PlotChild extends MarkdownRenderChild {
           sourcePath: this._0.sourcePath,
           source: this._0.source,
           sourceHash: model.sourceHash,
-          sectionInfo: this._0.getSectionInfo(),
+          sectionInfo: this._0.getSectionInfo?.() ?? null,
+          stableBlockId: this._0.stableBlockId,
         });
         const cacheIdentity = latestIdentity.reliable
           ? latestIdentity
@@ -766,7 +786,7 @@ export class PlotChild extends MarkdownRenderChild {
           cls: "fastviz-snapshot",
           attr: {
             role: "img",
-            "aria-label": this._k.stage.getAttribute("aria-label") ?? "3D 曲面图",
+            "aria-labelledby": this._k.srDescriptionId,
           },
         });
         image.src = snapshot.url;
@@ -785,7 +805,7 @@ export class PlotChild extends MarkdownRenderChild {
         cls: "fastviz-canvas",
         attr: {
           role: "img",
-          "aria-label": this._k.stage.getAttribute("aria-label") ?? "3D 曲面图",
+          "aria-labelledby": this._k.srDescriptionId,
         },
       });
       const context = canvas.getContext("2d");
@@ -1147,11 +1167,13 @@ export class PlotChild extends MarkdownRenderChild {
         this._0.parseYaml,
         allowedChanges,
       );
+      const getSectionInfo = this._0.getSectionInfo;
+      if (this._0.disableSaveToBlock === true || getSectionInfo === undefined) return;
       if (plan.mode === "needs-preview") {
         await saveViewWithPreview(
           this._0.app,
           this._0.sourcePath,
-          this._0.getSectionInfo,
+          getSectionInfo,
           this._0.source,
           plan.candidateBody,
           "plot3d",
@@ -1162,7 +1184,7 @@ export class PlotChild extends MarkdownRenderChild {
       await saveViewToBlock(
         this._0.app,
         this._0.sourcePath,
-        this._0.getSectionInfo,
+        getSectionInfo,
         this._0.source,
         plan.candidateBody,
         "plot3d",
@@ -1195,7 +1217,7 @@ export class PlotChild extends MarkdownRenderChild {
       : surface.type === "implicit"
         ? (surface.expr.includes("=") ? surface.expr : `${surface.expr} = ${surface.iso ?? 0}`)
         : `x = ${surface.x}, y = ${surface.y}, z = ${surface.z}`);
-    const range = (value: { min: number; max: number }): string => `[${value.min}, ${value.max}]`;
+    const range = (value: { min: number; max: number }): string => `[${formatRangeBoundText(value.min)}, ${formatRangeBoundText(value.max)}]`;
     const body = formulas.length > 0 ? formulas.join("；") : this._B(spec);
     return `3D 空间图：${body}；x ∈ ${range(spec.x)}；y ∈ ${range(spec.y)}`;
   }

@@ -30,11 +30,13 @@ import {
 import { createStageBackdropTexture } from "../../src/render/three/studioEnv";
 import {
   buildFloorProjectionGeometry,
+  buildMeshFloorContourGeometry,
   buildSurfaceBorderGeometry,
   buildSurfaceGeometry,
   buildSurfaceGridGeometry,
   disposeSurfaceGeometry,
 } from "../../src/render/three/surfaceGeometry";
+import { extractMeshFloorContourSegments } from "../../src/render/floorContour";
 import { createToolbar } from "../../src/render/ui/toolbar";
 import { createMockDom, type MockElement } from "../sandbox/domStub";
 
@@ -734,14 +736,68 @@ describe("3D finishes, contours, floorProjection, and appearance popover", () =>
     expect(flatState.available).toBe(false);
     expect(flatState.reason).toBe("flat-surface");
 
-    // 2. Implicit mesh -> mesh-only
+    // 2. Implicit mesh with triangles -> now eligible! Empty/degenerate mesh -> mesh-only
     const meshCompiled = parsePlot3D("implicit: x^2+y^2+z^2=1", () => ({
       implicit: "x^2+y^2+z^2=1", x: [-1.5, 1.5], y: [-1.5, 1.5], zRange: [-1.5, 1.5], resolution: 14,
     }));
     const meshData = samplePlot3D(meshCompiled, [], 14, meshCompiled.spec.z);
     const meshState = evaluatePlot3DFloorProjectionState(meshCompiled.spec, meshData, new Set(), { min: -1.5, max: 1.5 }, preset);
-    expect(meshState.available).toBe(false);
-    expect(meshState.reason).toBe("mesh-only");
+    expect(meshState.available).toBe(true);
+    expect(meshState.reason).toBe("ok");
+    expect(meshState.eligibleIndices).toEqual([0]);
+
+    const emptyMeshState = evaluatePlot3DFloorProjectionState(
+      meshCompiled.spec,
+      [{ kind: "mesh", bounds: { z: { min: -1, max: 1 } }, indices: new Uint32Array(0) }],
+      new Set(),
+      { min: -1.5, max: 1.5 },
+      preset,
+    );
+    expect(emptyMeshState.available).toBe(false);
+    expect(emptyMeshState.reason).toBe("mesh-only");
+
+    // 2b. Verify contour slicing & WebGL contour geometry + clean diagnostics disposal
+    const sphereSurface = meshData[0]!;
+    const sphereBox = makeBoxTransform({
+      x: { min: -1.5, max: 1.5 },
+      y: { min: -1.5, max: 1.5 },
+      z: { min: -1.5, max: 1.5 },
+    });
+    const normPos = new Float32Array(sphereSurface.valid.length * 3);
+    for (let v = 0; v < sphereSurface.valid.length; v += 1) {
+      if (sphereSurface.valid[v] !== 1) continue;
+      const o = v * 3;
+      sphereBox.apply(sphereSurface.positions[o]!, sphereSurface.positions[o + 1]!, sphereSurface.positions[o + 2]!, normPos, o);
+    }
+    const segs = extractMeshFloorContourSegments(
+      normPos,
+      sphereSurface.valid,
+      sphereSurface.indices!,
+      sphereSurface.positions,
+      { min: -1.5, max: 1.5 },
+    );
+    expect(segs.length).toBeGreaterThan(0);
+
+    const flatSegs = extractMeshFloorContourSegments(
+      normPos,
+      sphereSurface.valid,
+      sphereSurface.indices!,
+      sphereSurface.positions,
+      { min: 1, max: 1 },
+    );
+    expect(flatSegs).toHaveLength(0);
+
+    const contourDiag = new Diagnostics();
+    const contourGeo = buildMeshFloorContourGeometry(THREE, sphereSurface, sphereBox, { min: -1.5, max: 1.5 }, "viridis", contourDiag);
+    expect(contourGeo.getAttribute("position")?.count).toBe(segs.length * 2);
+    expect(contourDiag.snapshot().geometries).toBe(1);
+    disposeSurfaceGeometry(contourGeo, contourDiag);
+    expect(contourDiag.snapshot().geometries).toBe(0);
+
+    // 2c. Mesh floor projection material omits noisy shader contours
+    const meshFloorMat = createFloorProjectionMaterial(THREE, preset, LIGHT_THEME, "glass", true);
+    expect((meshFloorMat.material as THREE.ShaderMaterial).fragmentShader).not.toMatch(/computeContourMask/);
+    meshFloorMat.dispose();
 
     // 3. Mixed surfaces: hiding surface 0 leaves only secondary solid surface -> secondary-solid-only; hiding both -> all-hidden; restoring 0 -> ok
     const mixedCompiled = parsePlot3D("z: [sin(x)*cos(y), x*0.2]", () => ({

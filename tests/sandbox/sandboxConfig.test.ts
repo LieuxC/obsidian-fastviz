@@ -317,4 +317,47 @@ describe("parseSandboxConfig", () => {
       "none",
     )).toThrowError(expect.objectContaining({ code: "CONFIG_INVALID" }));
   });
+
+  it("supports inline html field in YAML config and rejects missing or conflicting src/html", async () => {
+    const { parseYaml } = await createRealYamlHelpers();
+
+    const cfg = parseSandboxConfig(
+      [
+        "title: Inline Lab",
+        "style: ocean",
+        "height: auto",
+        "network: none",
+        "html: |",
+        "  <div>hello</div>",
+        "params:",
+        "  k: [1, 5, 2]",
+      ].join("\n"),
+      parseYaml,
+      "none",
+    );
+    expect(cfg.src).toBeNull();
+    expect(cfg.html).toContain("<div>hello</div>");
+    expect(cfg.title).toBe("Inline Lab");
+    expect(cfg.style).toBe("ocean");
+    expect(cfg.autoHeight).toBe(true);
+    expect(cfg.params).toHaveLength(1);
+
+    expect(() => parseSandboxConfig(
+      "src: demos/a.html\nhtml: <div>conflict</div>",
+      parseYaml,
+      "none",
+    )).toThrowError(expect.objectContaining({ code: "CONFIG_INVALID" }));
+
+    expect(() => parseSandboxConfig(
+      "title: Missing source",
+      parseYaml,
+      "none",
+    )).toThrowError(expect.objectContaining({ code: "CONFIG_INVALID" }));
+
+    expect(() => parseSandboxConfig(
+      'html: "   "',
+      parseYaml,
+      "none",
+    )).toThrowError(expect.objectContaining({ code: "CONFIG_INVALID" }));
+  });
 });

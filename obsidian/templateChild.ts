@@ -35,6 +35,10 @@ export interface TemplateChildOptions {
   defaultTemplateId?: string;
   language?: FastVizBlockLanguage;
   getSectionInfo?: () => MarkdownSectionInformation | null;
+  hostMode?: "codeblock" | "embed" | "view" | "preview";
+  disableSaveToBlock?: boolean;
+  onEdit?: () => void;
+  stableBlockId?: string;
 }
 
 export class TemplateChild extends MarkdownRenderChild {
@@ -148,7 +152,10 @@ export class TemplateChild extends MarkdownRenderChild {
       const normalized = normalizeSource(this.options.source);
       this.sourceHash = hashString(normalized);
       const language = this.options.language ?? "fastviz";
-      this.cacheKey = `${this.options.sourcePath}::${language}::${this.sourceHash}`;
+      const cachePrefix = this.options.stableBlockId !== undefined && this.options.stableBlockId.length > 0
+        ? `${this.options.stableBlockId}::${this.options.sourcePath}`
+        : this.options.sourcePath;
+      this.cacheKey = `${cachePrefix}::${language}::${this.sourceHash}`;
 
       const parsed = parseTemplateSource(
         this.options.source,
@@ -188,7 +195,9 @@ export class TemplateChild extends MarkdownRenderChild {
       theme: this.options.services.theme,
     };
     const caps = getTemplateCapabilities(parsed.templateId);
-    const canSave = canTemplateSaveSource(parsed.templateId) && this.options.getSectionInfo !== undefined;
+    const canSave = this.options.disableSaveToBlock !== true
+      && canTemplateSaveSource(parsed.templateId)
+      && this.options.getSectionInfo !== undefined;
     const io: TemplateIO = {
       readText: (path, maxBytes) => this.readText(path, maxBytes),
       services: narrowServices,
@@ -279,7 +288,7 @@ export class TemplateChild extends MarkdownRenderChild {
   }
 
   private async saveSource(newBody: string, options?: TemplateSaveOptions): Promise<boolean> {
-    if (this.options.getSectionInfo === undefined || !canTemplateSaveSource(this.parsed?.templateId)) return false;
+    if (this.options.disableSaveToBlock === true || this.options.getSectionInfo === undefined || !canTemplateSaveSource(this.parsed?.templateId)) return false;
     const mode = options?.mode ?? "in-place";
 
     if (mode === "needs-manual") {

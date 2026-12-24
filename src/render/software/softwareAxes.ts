@@ -223,7 +223,6 @@ export function buildAxis3DLabelSpecs(bounds: { x: Range; y: Range; z: Range }):
 
   const pushAxisTicks = (
     axis: "x" | "y" | "z",
-    range: Range,
     fmt: ReturnType<typeof formatAxisTicks>,
     toAnchor: (v: number) => Vec3,
     offset: Vec3,
@@ -244,9 +243,9 @@ export function buildAxis3DLabelSpecs(bounds: { x: Range; y: Range; z: Range }):
     });
   };
 
-  pushAxisTicks("x", bounds.x, xFormat, (v) => [fraction(v, bounds.x) * 2 - 1, -1, -0.7], [0, -0.11, -0.02]);
-  pushAxisTicks("y", bounds.y, yFormat, (v) => [1, fraction(v, bounds.y) * 2 - 1, -0.7], [0.11, 0, -0.02]);
-  pushAxisTicks("z", bounds.z, zFormat, (v) => [-1, -1, fraction(v, bounds.z) * 1.4 - 0.7], [-0.11, -0.11, 0]);
+  pushAxisTicks("x", xFormat, (v) => [fraction(v, bounds.x) * 2 - 1, -1, -0.7], [0, -0.11, -0.02]);
+  pushAxisTicks("y", yFormat, (v) => [1, fraction(v, bounds.y) * 2 - 1, -0.7], [0.11, 0, -0.02]);
+  pushAxisTicks("z", zFormat, (v) => [-1, -1, fraction(v, bounds.z) * 1.4 - 0.7], [-0.11, -0.11, 0]);
 
   return { xTicks, yTicks, zTicks, labels };
 }

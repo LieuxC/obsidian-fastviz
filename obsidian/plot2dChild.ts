@@ -4,6 +4,7 @@ import { normalizeSource } from "../src/core/config/normalizeSource";
 import { plot2dToYamlObject } from "../src/core/config/serialize";
 import { planPlot2DSave } from "../src/core/config/yamlPatch";
 import { validatePlot2DCandidate, type Plot2DAllowedChanges } from "../src/core/config/validateCandidate";
+import { buildPlot2DFormulaModel, formatRangeBoundText } from "../src/core/expr/toLatex";
 import { hashString } from "../src/core/hash";
 import { getUiStrings } from "../src/core/i18n";
 import {
@@ -16,6 +17,7 @@ import { ResourceBag } from "../src/core/runtime/resourceBag";
 import type { PlotStyle } from "../src/core/types";
 import { createPlotContainer, updateReadoutBar, type PlotContainerElements } from "../src/render/ui/container";
 import { renderErrorCard, toFastVizError } from "../src/render/ui/errorCard";
+import { attachFormulaPopover } from "../src/render/ui/formulaPopover";
 import { createParamControls } from "../src/render/ui/paramControls";
 import { isPrintContext } from "../src/render/ui/printContext";
 import { createToolbar } from "../src/render/ui/toolbar";
@@ -38,13 +40,19 @@ import { saveViewToBlock, saveViewWithPreview } from "./saveView";
 
 declare const __FASTVIZ_DEV__: boolean;
 
+export type FastVizChildHostMode = "codeblock" | "embed" | "view" | "preview";
+
 export interface Plot2DChildOptions {
   source: string;
   sourcePath: string;
   app: App;
-  getSectionInfo: () => MarkdownSectionInformation | null;
+  getSectionInfo?: () => MarkdownSectionInformation | null;
   parseYaml: YamlParser;
   services: Services;
+  hostMode?: FastVizChildHostMode;
+  disableSaveToBlock?: boolean;
+  onEdit?: () => void;
+  stableBlockId?: string;
 }
 
 function resolveLocked2D(model: Plot2DModel, t?: Plot2DLockedTarget) {
@@ -136,12 +144,14 @@ export class Plot2DChild extends MarkdownRenderChild {
     try {
       const normalizedSource = normalizeSource(this._0.source);
       const sourceHash = hashString(normalizedSource);
+      const sectionInfoFn = this._0.getSectionInfo ?? (() => null);
       const recoveryIdentity = resolveRecoveryIdentity({
         containerEl: this.containerEl,
         sourcePath: this._0.sourcePath,
         source: this._0.source,
         sourceHash,
-        sectionInfo: this._0.getSectionInfo(),
+        sectionInfo: sectionInfoFn(),
+        stableBlockId: this._0.stableBlockId,
       });
       this._a = recoveryIdentity;
       const key = recoveryIdentity.scopeKey;
@@ -189,13 +199,23 @@ export class Plot2DChild extends MarkdownRenderChild {
         height: spec.height,
         title: spec.title,
         subtitle,
-        ariaLabel: `2D 函数图：${ariaBody}；x ∈ [${model.xView.min}, ${model.xView.max}]`,
+        ariaLabel: `2D 函数图：${ariaBody}；x ∈ [${formatRangeBoundText(model.xView.min)}, ${formatRangeBoundText(model.xView.max)}]`,
         resources: this._b,
       });
       this._i = elements;
 
+      if (!isPrintContext(this.containerEl)) {
+        attachFormulaPopover({
+          stage: elements.stage,
+          model: buildPlot2DFormulaModel(spec),
+          resources: this._b,
+          renderMath: this._2.renderMath,
+          isMobile: Boolean(this._2.isMobile),
+        });
+      }
+
       const defaultStyle = (): PlotStyle => this._2.settings().defaultPlotStyle;
-      const lineStart = this._0.getSectionInfo()?.lineStart ?? 0;
+      const lineStart = this._0.getSectionInfo?.()?.lineStart ?? 0;
       const view = new Plot2DView({
         model,
         root: elements.root,
@@ -221,6 +241,7 @@ export class Plot2DChild extends MarkdownRenderChild {
       this._h = view;
       this._b.add(() => view.dispose());
 
+      const allowSaveToBlock = this._0.disableSaveToBlock !== true && this._0.getSectionInfo !== undefined;
       const toolbar = createToolbar(elements.toolbar, {
         kind: "plot",
         diagnostics: this._2.diagnostics,
@@ -231,7 +252,8 @@ export class Plot2DChild extends MarkdownRenderChild {
         onCopyPng: () => { void this._n(); },
         onExportPng: () => { void this._o(false); },
         onExportAnnotatedPng: () => { void this._o(true); },
-        onSaveView: () => { void this._p(); },
+        ...(this._0.onEdit !== undefined ? { onEdit: this._0.onEdit } : {}),
+        ...(allowSaveToBlock ? { onSaveView: () => { void this._p(); } } : {}),
       });
       this._b.add(toolbar);
 
@@ -291,7 +313,8 @@ export class Plot2DChild extends MarkdownRenderChild {
           sourcePath: this._0.sourcePath,
           source: this._0.source,
           sourceHash: model.sourceHash,
-          sectionInfo: this._0.getSectionInfo(),
+          sectionInfo: this._0.getSectionInfo?.() ?? null,
+          stableBlockId: this._0.stableBlockId,
         });
         const cacheIdentity = latestIdentity.reliable
           ? latestIdentity
@@ -489,7 +512,8 @@ export class Plot2DChild extends MarkdownRenderChild {
   private async _p(): Promise<void> {
     const model = this._g;
     const container = this._i;
-    if (model === null || this._f) return;
+    const getSectionInfo = this._0.getSectionInfo;
+    if (model === null || this._f || this._0.disableSaveToBlock === true || getSectionInfo === undefined) return;
     await this._c.run(async () => {
       let target: Plot2DLockedTarget;
       try {
@@ -526,7 +550,7 @@ export class Plot2DChild extends MarkdownRenderChild {
         await saveViewWithPreview(
           this._0.app,
           this._0.sourcePath,
-          this._0.getSectionInfo,
+          getSectionInfo,
           this._0.source,
           plan.candidateBody,
           "plot",
@@ -541,7 +565,7 @@ export class Plot2DChild extends MarkdownRenderChild {
       await saveViewToBlock(
         this._0.app,
         this._0.sourcePath,
-        this._0.getSectionInfo,
+        getSectionInfo,
         this._0.source,
         plan.candidateBody,
         "plot",

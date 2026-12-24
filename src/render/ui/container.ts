@@ -107,6 +107,13 @@ export function observeCardContainer(
   };
 }
 
+let srDescCounter = 0;
+
+function nextSrDescriptionId(): string {
+  srDescCounter += 1;
+  return `fastviz-sr-${srDescCounter}`;
+}
+
 export interface PlotContainerElements {
   root: HTMLDivElement;
   header: HTMLDivElement;
@@ -114,6 +121,7 @@ export interface PlotContainerElements {
   summaryBar: HTMLDivElement;
   toolbar: HTMLDivElement;
   stage: HTMLDivElement;
+  srDescriptionId: string;
   staticLayer: HTMLDivElement;
   liveLayer: HTMLDivElement;
   hint: HTMLDivElement;
@@ -170,10 +178,20 @@ export function createPlotContainer(parent: HTMLElement, options: PlotContainerO
   const summaryBar = root.createDiv({ cls: "fastviz-summary" });
   summaryBar.hidden = true;
 
+  const srDescriptionId = nextSrDescriptionId();
+  root.createSpan({
+    cls: "fastviz-sr-only",
+    text: options.ariaLabel,
+    attr: { id: srDescriptionId },
+  });
+
   const stage = root.createDiv({
     cls: "fastviz-stage",
-    attr: { "aria-label": options.ariaLabel },
+    attr: { "aria-labelledby": srDescriptionId },
   });
+  if (stage.dataset !== undefined) {
+    stage.dataset.fvAriaDescId = srDescriptionId;
+  }
   stage.tabIndex = 0;
   applyCssProps(stage, { "--fv-stage-height": `${options.height}px` });
 
@@ -212,6 +230,7 @@ export function createPlotContainer(parent: HTMLElement, options: PlotContainerO
     summaryBar,
     toolbar,
     stage,
+    srDescriptionId,
     staticLayer,
     liveLayer,
     hint,

@@ -12,6 +12,7 @@ import type {
   View3D,
 } from "../../core/types";
 import { linearChannelToSrgb, normalizeZToT, sampleColormap, srgbChannelToLinear } from "../colormap";
+import { extractMeshFloorContourSegments } from "../floorContour";
 import {
   DATA_CONTOUR_DIVISIONS,
   DATA_CONTOUR_MAJOR_EVERY,
@@ -472,13 +473,94 @@ function drawFloorProjection2D(
   contourColor: string,
   isDark: boolean,
 ): void {
+  const solidRgb = visual.useColormap ? null : visual.solidRgb;
+
+  if (surface.kind === "mesh") {
+    const indices = surface.indices;
+    if (indices === undefined || indices.length < 3) return;
+    const zAtMesh = (index: number): number => surface.positions[index * 3 + 2] ?? 0;
+    const hAtMesh = (index: number): number => normalizeZToT(zAtMesh(index), zRange);
+    const projectedMesh = new Array<ScreenPoint | null>(surface.valid.length);
+    const projectMeshVertex = (index: number): ScreenPoint | null => {
+      const cached = projectedMesh[index];
+      if (cached !== undefined) return cached;
+      if (surface.valid[index] !== 1) {
+        projectedMesh[index] = null;
+        return null;
+      }
+      const offset = index * 3;
+      const pt = project([vertices[offset] ?? 0, vertices[offset + 1] ?? 0, -0.695]);
+      projectedMesh[index] = pt;
+      return pt;
+    };
+
+    const footAlpha = isDark ? 0.035 : 0.025;
+    ctx.save();
+    ctx.globalAlpha = footAlpha;
+    for (let i = 0; i + 2 < indices.length; i += 3) {
+      const i0 = indices[i];
+      const i1 = indices[i + 1];
+      const i2 = indices[i + 2];
+      if (i0 === undefined || i1 === undefined || i2 === undefined) continue;
+      const p0 = projectMeshVertex(i0);
+      const p1 = projectMeshVertex(i1);
+      const p2 = projectMeshVertex(i2);
+      if (p0 === null || p1 === null || p2 === null) continue;
+      if (solidRgb !== null) {
+        ctx.fillStyle = rgbStr(solidRgb[0], solidRgb[1], solidRgb[2]);
+      } else {
+        const avgH = (hAtMesh(i0) + hAtMesh(i1) + hAtMesh(i2)) / 3;
+        sampleColormap(colormap, avgH, colorScratch, 0);
+        ctx.fillStyle = rgbStr(colorScratch[0] ?? 0, colorScratch[1] ?? 0, colorScratch[2] ?? 0);
+      }
+      tracePoly(ctx, p0, p1, p2, null);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    const segments = extractMeshFloorContourSegments(vertices, surface.valid, indices, surface.positions, zRange);
+    if (segments.length === 0) return;
+
+    ctx.save();
+    ctx.lineCap = "round";
+    for (let i = 0; i < segments.length; i += 1) {
+      const seg = segments[i];
+      if (seg === undefined) continue;
+      const p0 = project([seg.x0, seg.y0, -0.693]);
+      const p1 = project([seg.x1, seg.y1, -0.693]);
+      if (p0 === null || p1 === null) continue;
+      let rgbR: number;
+      let rgbG: number;
+      let rgbB: number;
+      if (solidRgb !== null) {
+        rgbR = solidRgb[0];
+        rgbG = solidRgb[1];
+        rgbB = solidRgb[2];
+      } else {
+        sampleColormap(colormap, seg.t, colorScratch, 0);
+        rgbR = colorScratch[0] ?? 0;
+        rgbG = colorScratch[1] ?? 0;
+        rgbB = colorScratch[2] ?? 0;
+      }
+      const lineScale = isDark ? 1.15 : 0.78;
+      ctx.strokeStyle = rgbStr(rgbR * lineScale, rgbG * lineScale, rgbB * lineScale) || contourColor;
+      ctx.globalAlpha = seg.major ? (isDark ? 0.85 : 0.78) : (isDark ? 0.56 : 0.48);
+      ctx.lineWidth = seg.major ? 1.25 : 0.75;
+      ctx.beginPath();
+      ctx.moveTo(p0.x, p0.y);
+      ctx.lineTo(p1.x, p1.y);
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+
   const normSpan = surfaceNormalizedSpan(vertices, surface.valid);
   const maxCells = Math.max(4, Math.round(28 * Math.min(1, Math.max(0.22, normSpan / 1.8))));
   const stride = Math.max(1, Math.ceil((surface.nu - 1) / maxCells));
   const projected = new Array<ScreenPoint | null>(surface.nu * surface.nv);
   const zAt = (index: number): number => surface.positions[index * 3 + 2] ?? 0;
   const hAt = (index: number): number => normalizeZToT(zAt(index), zRange);
-  const solidRgb = visual.useColormap ? null : visual.solidRgb;
 
   const projectVertex = (index: number): ScreenPoint | null => {
     if (projected[index] !== undefined) return projected[index] ?? null;

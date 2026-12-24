@@ -38,6 +38,8 @@ export interface UiStrings {
     exportAnnotatedPngAria(chartLabel: string): string;
     readonly save: string;
     readonly saveAria: string;
+    readonly edit: string;
+    editAria(chartLabel: string): string;
     readonly more: string;
     moreAria(chartLabel: string): string;
     moreMenuAria(chartLabel: string): string;
@@ -109,6 +111,288 @@ export interface UiStrings {
   readonly commands: {
     readonly showDiagnostics: string;
     readonly insertVisualization: string;
+    readonly createFastViz: string;
+    readonly openInspector: string;
+    readonly openAssets: string;
+    readonly migrateNote: string;
+    readonly migrateVault: string;
+  };
+  readonly assetManager: {
+    readonly viewTitle: string;
+    readonly ribbonTooltip: string;
+    readonly searchPlaceholder: string;
+    readonly newBtn: string;
+    readonly refreshBtn: string;
+    readonly cleanOrphansBtn: string;
+    statTotal(count: number): string;
+    statOrphans(count: number): string;
+    statInvalid(count: number): string;
+    readonly filterAll: string;
+    readonly filterCurrentNote: string;
+    readonly filterOrphans: string;
+    readonly filterInvalid: string;
+    readonly scopeLabel: string;
+    readonly typeLabel: string;
+    readonly groupLabel: string;
+    readonly groupFolder: string;
+    readonly groupType: string;
+    readonly groupNone: string;
+    readonly groupRoot: string;
+    readonly sortLabel: string;
+    readonly sortModified: string;
+    readonly sortName: string;
+    readonly sortRefs: string;
+    readonly typeAll: string;
+    readonly emptyVault: string;
+    readonly emptyFiltered: string;
+    readonly emptyCurrentNote: string;
+    readonly orphanBadge: string;
+    readonly invalidBadge: string;
+    refCount(count: number): string;
+    readonly loadMore: (remaining: number) => string;
+    readonly btnMore: string;
+    readonly btnMoreAria: string;
+    readonly btnCanvas: string;
+    readonly btnCopy: string;
+    readonly btnRefs: string;
+    readonly btnRename: string;
+    readonly btnDelete: string;
+    readonly copiedEmbed: string;
+    readonly copyFailed: string;
+    readonly renameTitle: string;
+    readonly renamePlaceholder: string;
+    readonly renameConfirm: string;
+    renamedNotice(path: string): string;
+    renameFailed(message: string): string;
+    readonly deleteTitle: string;
+    deleteBody(path: string): string;
+    deleteReferencedWarning(count: number): string;
+    readonly deleteConfirm: string;
+    deletedNotice(path: string): string;
+    readonly orphanCleanTitle: string;
+    orphanCleanDesc(count: number): string;
+    orphanCleanConfirm(count: number): string;
+    orphanCleanedNotice(count: number): string;
+    readonly cancelBtn: string;
+    readonly noRefs: string;
+  };
+  readonly migration: {
+    modalTitleNote(name: string): string;
+    readonly modalTitleVault: string;
+    summary(okCount: number, errCount: number, noteCount: number): string;
+    readonly emptyNotice: string;
+    readonly selectAll: string;
+    readonly deselectAll: string;
+    readonly statusReady: string;
+    statusError(message: string): string;
+    migrateBtn(count: number): string;
+    readonly cancelBtn: string;
+    doneNotice(migrated: number, skipped: number): string;
+    failedNotice(message: string): string;
+  };
+  readonly inspector: {
+    readonly viewTitle: string;
+    readonly tabForm: string;
+    readonly tabSource: string;
+    readonly tabInfo: string;
+    readonly emptyTitle: string;
+    readonly emptyDesc: string;
+    readonly emptyCreateBtn: string;
+    readonly openCanvasBtn: string;
+    readonly undoAria: string;
+    readonly redoAria: string;
+    readonly saveBtn: string;
+    readonly revertBtn: string;
+    readonly statusSaved: string;
+    readonly statusDirty: string;
+    readonly statusError: string;
+    readonly savedNotice: string;
+    readonly sectionBasics: string;
+    readonly sectionAppearance: string;
+    readonly sectionQuickSpec: string;
+    readonly sectionFile: string;
+    readonly sectionBacklinks: string;
+    readonly fieldTitle: string;
+    readonly fieldTitlePlaceholder: string;
+    readonly fieldHeight: string;
+    readonly fieldHeightAuto: string;
+    readonly fieldTags: string;
+    readonly fieldTagsPlaceholder: string;
+    readonly tagRemoveAria: (tag: string) => string;
+    readonly fieldStyle: string;
+    readonly fieldFinish: string;
+    readonly fieldContours: string;
+    readonly fieldFloorProjection: string;
+    readonly fieldWireframe: string;
+    readonly fieldPolarGrid: string;
+    readonly fieldResolution: string;
+    readonly fieldOpacity: string;
+    readonly fieldVennLayout: string;
+    readonly fieldVennHighlight: string;
+    readonly fieldTreeKind: string;
+    readonly fieldTreeTraverse: string;
+    readonly fieldTreeNullLeaves: string;
+    readonly fieldDsType: string;
+    readonly fieldMemMode: string;
+    readonly fieldMatrixMode: string;
+    readonly fieldMatrixHeatmap: string;
+    readonly fieldHtmlNetwork: string;
+    readonly fieldHtmlUi: string;
+    readonly optionDefault: string;
+    readonly advancedHint: string;
+    readonly sourcePlaceholder: string;
+    readonly sourceValid: string;
+    readonly copyEmbed: string;
+    readonly copyEmbedWidth: string;
+    readonly copiedEmbed: string;
+    readonly copyEmbedFailed: string;
+    readonly renameLabel: string;
+    readonly renameBtn: string;
+    renamedNotice(path: string): string;
+    renameFailedNotice(message: string): string;
+    readonly noBacklinks: string;
+    backlinkCount(count: number): string;
+    readonly unsavedTitle: string;
+    unsavedBody(fileName: string): string;
+    readonly unsavedSaveBtn: string;
+    readonly unsavedDiscardBtn: string;
+    readonly unsavedCancelBtn: string;
+    readonly conflictTitle: string;
+    conflictBody(fileName: string): string;
+    readonly conflictOverwriteBtn: string;
+    readonly conflictReloadBtn: string;
+    readonly conflictCancelBtn: string;
+    readonly draftTitle: string;
+    readonly draftBadge: string;
+    readonly draftPreviewTitle: string;
+    readonly draftPreviewCollapse: string;
+    readonly draftPreviewExpand: string;
+    readonly draftPreviewCompact: string;
+    readonly draftPreviewTall: string;
+    readonly draftFloatingShow: string;
+    readonly draftFloatingHide: string;
+    readonly draftFloatingDragHint: string;
+    readonly draftFloatingStandard: string;
+    readonly draftFloatingLarge: string;
+    readonly draftStarterSection: string;
+    readonly draftPresetLabel: string;
+    readonly draftPresetDefault: string;
+    readonly draftFileNameLabel: string;
+    readonly draftFileNamePlaceholder: string;
+    readonly draftPathPreview: (path: string) => string;
+    readonly draftCreateAndInsert: string;
+    readonly draftCreateOnly: string;
+    readonly draftTargetNote: (name: string) => string;
+    readonly draftCancelBtn: string;
+    readonly draftCreatedNotice: (path: string) => string;
+    readonly draftCreateFailed: (message: string) => string;
+    readonly guide: {
+      readonly modeLabel: string;
+      readonly plotModeFunction: string;
+      readonly plotModePolar: string;
+      readonly plotModeImplicit: string;
+      readonly plotModeParametric: string;
+      readonly plot3dModeExplicit: string;
+      readonly plot3dModeImplicit: string;
+      readonly plot3dModeParametric: string;
+      readonly exprLabel: string;
+      readonly exprHelp2d: string;
+      readonly exprHelp3d: string;
+      readonly implicitHelp2d: string;
+      readonly implicitHelp3d: string;
+      readonly polarHelp: string;
+      readonly parametricHelp2d: string;
+      readonly parametricHelp3d: string;
+      readonly addCurve: string;
+      readonly removeItem: string;
+      readonly xRangeLabel: string;
+      readonly xRangeHelp: string;
+      readonly yRangeLabel: string;
+      readonly yRangeHelp2d: string;
+      readonly yRangeHelp3d: string;
+      readonly zRangeLabel: string;
+      readonly zRangeHelp: string;
+      readonly autoScalePlaceholder: string;
+      readonly clearRange: string;
+      readonly paramsLabel: string;
+      readonly paramsHelp: string;
+      readonly addParam: string;
+      readonly setsLabel: string;
+      readonly addSet: string;
+      readonly setElementsPlaceholder: string;
+      readonly highlightHelp: string;
+      readonly treeNodesLabel: string;
+      readonly treeNodesHelp: string;
+      readonly treeWordsLabel: string;
+      readonly treeWordsHelp: string;
+      readonly treeComplexHint: string;
+      readonly dsItemsLabel: string;
+      readonly dsItemsHelp: string;
+      readonly dsDoubly: string;
+      readonly dsDirected: string;
+      readonly dsNodesLabel: string;
+      readonly dsEdgesLabel: string;
+      readonly dsEdgesHelp: string;
+      readonly dsFsmInput: string;
+      readonly dsFsmStart: string;
+      readonly dsFsmAccept: string;
+      readonly dsFsmTransitions: string;
+      readonly dsFsmHelp: string;
+      readonly dsHashMode: string;
+      readonly dsHashSize: string;
+      readonly memPreset: string;
+      readonly memFloatValue: string;
+      readonly memStructLabel: string;
+      readonly memStructHelp: string;
+      readonly memArch: string;
+      readonly memPack: string;
+      readonly memCompareOptimal: string;
+      readonly memRegionsHint: string;
+      readonly matrixRowsLabel: string;
+      readonly matrixRowsHelp: string;
+      readonly matrixTransformLabel: string;
+      readonly matrixInitialT: string;
+      readonly matrixEigenvectors: string;
+      readonly matrixUnitCircle: string;
+      readonly pipelineModeInline: string;
+      readonly pipelineModeFile: string;
+      readonly pipelineFileLabel: string;
+      readonly pipelineFileHelp: string;
+      readonly pipelineFilePickerEmpty: string;
+      readonly pipelineLayout: string;
+      readonly pipelineTimeUnit: string;
+      readonly pipelineInlineHint: string;
+      readonly htmlSourceInline: string;
+      readonly htmlSourceFile: string;
+      readonly htmlFilePickerLabel: string;
+      readonly htmlFilePickerEmpty: string;
+      readonly htmlCdnTemplates: string;
+      readonly htmlCdnHelp: string;
+      readonly htmlNetworkHelp: string;
+      readonly htmlNetworkOffline: string;
+      readonly htmlNetworkCdn: string;
+      readonly editInSourceBtn: string;
+    };
+  };
+  readonly fileView: {
+    readonly viewTitle: string;
+    readonly canvasMode: string;
+    readonly sourceMode: string;
+    readonly save: string;
+    readonly revert: string;
+    readonly copyEmbed: string;
+    readonly copiedEmbed: string;
+    readonly copyEmbedFailed: string;
+    readonly saved: string;
+    readonly dirtyBadge: string;
+    readonly validYaml: string;
+    invalidYaml(message: string): string;
+    readonly sourcePlaceholder: string;
+  };
+  readonly embed: {
+    readonly edit: string;
+    editAria(path: string): string;
+    missing(linkpath: string): string;
   };
   readonly pipelineDiagnostics: {
     bannerPrefix(issueCount: number): string;
@@ -246,6 +530,8 @@ const ZH_STRINGS: UiStrings = {
     exportAnnotatedPngAria: (chartLabel) => `导出含标题与图例说明的${chartLabel} PNG`,
     save: "保存",
     saveAria: "将当前视图和参数写回代码块",
+    edit: "编辑",
+    editAria: (chartLabel) => `编辑${chartLabel}`,
     more: "更多",
     moreAria: (chartLabel) => `${chartLabel}更多操作`,
     moreMenuAria: (chartLabel) => `${chartLabel}更多操作菜单`,
@@ -349,7 +635,289 @@ const ZH_STRINGS: UiStrings = {
   },
   commands: {
     showDiagnostics: "显示诊断信息",
-    insertVisualization: "插入可视化模板…",
+    insertVisualization: "插入旧版代码块模板（兼容）…",
+    createFastViz: "新建 FastViz 可视化…",
+    openInspector: "打开 FastViz 检查器",
+    openAssets: "打开 FastViz 资产管理器",
+    migrateNote: "迁移当前笔记的旧代码块为 .fastviz…",
+    migrateVault: "扫描并批量迁移全库旧代码块…",
+  },
+  assetManager: {
+    viewTitle: "FastViz 资产",
+    ribbonTooltip: "FastViz 资产管理器",
+    searchPlaceholder: "搜索文件名、路径、标题或标签…",
+    newBtn: "新建",
+    refreshBtn: "刷新",
+    cleanOrphansBtn: "清理孤立资产",
+    statTotal: (n) => `共 ${n} 项`,
+    statOrphans: (n) => `孤立 ${n}`,
+    statInvalid: (n) => `异常 ${n}`,
+    filterAll: "全部",
+    filterCurrentNote: "当前笔记",
+    filterOrphans: "仅孤立",
+    filterInvalid: "仅异常",
+    scopeLabel: "范围",
+    typeLabel: "类型",
+    groupLabel: "分组",
+    groupFolder: "按目录",
+    groupType: "按类型",
+    groupNone: "平铺",
+    groupRoot: "根目录",
+    sortLabel: "排序",
+    sortModified: "最近修改",
+    sortName: "按名称",
+    sortRefs: "按引用数",
+    typeAll: "全部类型",
+    emptyVault: "库中尚无 .fastviz 资产文件，点击「新建」开始创建。",
+    emptyFiltered: "没有符合当前筛选条件的资产。",
+    emptyCurrentNote: "当前笔记尚未引用任何 .fastviz 资产。",
+    orphanBadge: "未引用",
+    invalidBadge: "校验异常",
+    refCount: (n) => `${n} 处引用`,
+    loadMore: (remaining) => `显示更多（剩余 ${remaining} 项）`,
+    btnMore: "⋯",
+    btnMoreAria: "更多操作",
+    btnCanvas: "画布",
+    btnCopy: "复制",
+    btnRefs: "引用",
+    btnRename: "重命名",
+    btnDelete: "删除",
+    copiedEmbed: "已复制嵌入链接",
+    copyFailed: "复制嵌入链接失败",
+    renameTitle: "重命名资产文件",
+    renamePlaceholder: "输入新文件名（无需后缀）",
+    renameConfirm: "重命名",
+    renamedNotice: (path) => `已重命名为：${path}`,
+    renameFailed: (msg) => `重命名失败：${msg}`,
+    deleteTitle: "移入回收站",
+    deleteBody: (path) => `确定要将 “${path}” 移入系统回收站吗？`,
+    deleteReferencedWarning: (n) => `注意：当前仍有 ${n} 处笔记引用此文件，删除后相关嵌入将失效。`,
+    deleteConfirm: "移入回收站",
+    deletedNotice: (path) => `已移入回收站：${path}`,
+    orphanCleanTitle: "清理孤立 .fastviz 资产",
+    orphanCleanDesc: (n) => `以下 ${n} 个文件当前未被任何笔记引用，勾选后将移入系统回收站（可恢复）：`,
+    orphanCleanConfirm: (n) => `清理 ${n} 个文件`,
+    orphanCleanedNotice: (n) => `已将 ${n} 个孤立资产移入回收站`,
+    cancelBtn: "取消",
+    noRefs: "暂无笔记引用此文件",
+  },
+  migration: {
+    modalTitleNote: (name) => `迁移「${name}」中的旧代码块`,
+    modalTitleVault: "批量迁移全库旧代码块",
+    summary: (ok, err, notes) => `涉及 ${notes} 篇笔记：${ok} 个可迁移，${err} 个有错误将跳过。`,
+    emptyNotice: "未检测到可迁移的旧版 FastViz 代码块。",
+    selectAll: "全选",
+    deselectAll: "全不选",
+    statusReady: "可迁移",
+    statusError: (msg) => `跳过：${msg}`,
+    migrateBtn: (n) => `迁移 ${n} 个代码块`,
+    cancelBtn: "取消",
+    doneNotice: (migrated, skipped) => `迁移完成：成功 ${migrated} 个，跳过/失败 ${skipped} 个。`,
+    failedNotice: (msg) => `迁移失败：${msg}`,
+  },
+  inspector: {
+    viewTitle: "FastViz 检查器",
+    tabForm: "表单",
+    tabSource: "源码",
+    tabInfo: "文件与引用",
+    emptyTitle: "未选择可视化",
+    emptyDesc: "点击任意嵌入图上的「编辑」，或打开一个 .fastviz 文件即可实时调整参数与外观。",
+    emptyCreateBtn: "新建 FastViz 可视化",
+    openCanvasBtn: "打开独立画布",
+    undoAria: "撤销 (Cmd/Ctrl+Z)",
+    redoAria: "重做 (Cmd/Ctrl+Shift+Z)",
+    saveBtn: "保存",
+    revertBtn: "放弃修改",
+    statusSaved: "已同步",
+    statusDirty: "有未保存修改",
+    statusError: "存在校验错误",
+    savedNotice: "已保存 .fastviz 文件",
+    sectionBasics: "基本信息",
+    sectionAppearance: "外观与材质",
+    sectionQuickSpec: "快捷参数",
+    sectionFile: "文件操作",
+    sectionBacklinks: "引用此资产的笔记",
+    fieldTitle: "标题",
+    fieldTitlePlaceholder: "留空则隐藏标题",
+    fieldHeight: "高度 (px)",
+    fieldHeightAuto: "自动",
+    fieldTags: "标签",
+    fieldTagsPlaceholder: "输入后按回车或逗号添加",
+    tagRemoveAria: (tag) => `移除标签 ${tag}`,
+    fieldStyle: "主题配色",
+    fieldFinish: "3D 质感",
+    fieldContours: "等高线",
+    fieldFloorProjection: "底面投影",
+    fieldWireframe: "参数网格",
+    fieldPolarGrid: "极坐标网格",
+    fieldResolution: "网格精度",
+    fieldOpacity: "不透明度",
+    fieldVennLayout: "布局模式",
+    fieldVennHighlight: "高亮表达式",
+    fieldTreeKind: "树类型",
+    fieldTreeTraverse: "遍历方式",
+    fieldTreeNullLeaves: "显示空叶节点",
+    fieldDsType: "结构类型",
+    fieldMemMode: "视图模式",
+    fieldMatrixMode: "矩阵模式",
+    fieldMatrixHeatmap: "热力图",
+    fieldHtmlNetwork: "网络策略",
+    fieldHtmlUi: "内置控制栏",
+    optionDefault: "默认",
+    advancedHint: "更多高级字段可在「源码」标签页直接编辑，保存时保留所有未改动字段。",
+    sourcePlaceholder: "编辑 .fastviz YAML 配置…",
+    sourceValid: "YAML 校验通过",
+    copyEmbed: "复制 ![[路径]]",
+    copyEmbedWidth: "复制 |600 宽度",
+    copiedEmbed: "已复制嵌入链接",
+    copyEmbedFailed: "复制嵌入链接失败",
+    renameLabel: "重命名文件",
+    renameBtn: "重命名",
+    renamedNotice: (path) => `已重命名为：${path}`,
+    renameFailedNotice: (message) => `重命名失败：${message}`,
+    noBacklinks: "暂无笔记引用此 .fastviz 文件",
+    backlinkCount: (count) => `${count} 处`,
+    unsavedTitle: "存在未保存的修改",
+    unsavedBody: (fileName) => `“${fileName}” 有尚未保存的草稿更改。切换前如何处理？`,
+    unsavedSaveBtn: "保存并切换",
+    unsavedDiscardBtn: "放弃修改",
+    unsavedCancelBtn: "取消",
+    conflictTitle: "检测到外部修改冲突",
+    conflictBody: (fileName) => `“${fileName}” 在磁盘上已被其他程序修改。要如何处理当前草稿？`,
+    conflictOverwriteBtn: "覆盖磁盘文件",
+    conflictReloadBtn: "重新加载磁盘版本",
+    conflictCancelBtn: "取消",
+    draftTitle: "新建可视化",
+    draftBadge: "新建",
+    draftPreviewTitle: "实时预览",
+    draftPreviewCollapse: "收起",
+    draftPreviewExpand: "展开",
+    draftPreviewCompact: "紧凑",
+    draftPreviewTall: "大视图",
+    draftFloatingShow: "显示预览",
+    draftFloatingHide: "收起预览",
+    draftFloatingDragHint: "按住拖动，双击复位",
+    draftFloatingStandard: "标准",
+    draftFloatingLarge: "大图",
+    draftStarterSection: "选择起步类型",
+    draftPresetLabel: "参考示例（可选）",
+    draftPresetDefault: "空白起步模板（默认）",
+    draftFileNameLabel: "文件名",
+    draftFileNamePlaceholder: "例如：fermi-surface",
+    draftPathPreview: (path) => `保存到：${path}`,
+    draftCreateAndInsert: "创建并插入笔记",
+    draftCreateOnly: "仅创建文件",
+    draftTargetNote: (name) => `插入目标：${name}`,
+    draftCancelBtn: "取消",
+    draftCreatedNotice: (path) => `已创建并保存：${path}`,
+    draftCreateFailed: (msg) => `创建失败：${msg}`,
+    guide: {
+      modeLabel: "模式",
+      plotModeFunction: "显式函数",
+      plotModePolar: "极坐标",
+      plotModeImplicit: "隐式方程",
+      plotModeParametric: "参数曲线",
+      plot3dModeExplicit: "显式曲面",
+      plot3dModeImplicit: "隐式曲面",
+      plot3dModeParametric: "参数曲面",
+      exprLabel: "公式表达式",
+      exprHelp2d: "输入关于 x 的函数，如 sin(x)、x^2 - 1",
+      exprHelp3d: "输入 z = f(x, y)，如 sin(x) * cos(y)",
+      implicitHelp2d: "输入等式 F(x, y) = c，如 x^2 + y^2 = 4",
+      implicitHelp3d: "输入等式 F(x, y, z) = c，如 x^2 + y^2 + z^2 = 4",
+      polarHelp: "输入极径 r(theta)，如 2 * cos(3 * theta)",
+      parametricHelp2d: "输入 x(t)、y(t) 与参数 t 范围",
+      parametricHelp3d: "输入 x(u,v)、y(u,v)、z(u,v) 与 u/v 范围",
+      addCurve: "+ 添加公式",
+      removeItem: "删除",
+      xRangeLabel: "X 轴范围 (x)",
+      xRangeHelp: "横向采样区间，支持数字或 pi 等常量",
+      yRangeLabel: "Y 轴范围 (yRange)",
+      yRangeHelp2d: "可选：固定纵轴上下限，留空则自动缩放",
+      yRangeHelp3d: "纵向采样区间，支持数字或 pi 等常量",
+      zRangeLabel: "Z 轴显示范围 (zRange)",
+      zRangeHelp: "可选：固定竖轴显示上下限；留空自动缩放，隐式曲面用于限定采样盒",
+      autoScalePlaceholder: "自动",
+      clearRange: "清空",
+      paramsLabel: "交互滑块参数 (params)",
+      paramsHelp: "可在公式里使用参数名（如 a、k），画布底部自动生成滑块",
+      addParam: "+ 添加滑块",
+      setsLabel: "集合列表",
+      addSet: "+ 添加集合",
+      setElementsPlaceholder: "逗号分隔元素，如 1, 2, 3",
+      highlightHelp: "点击快捷按钮或输入集合布尔表达式（& 交 | 并 - 差）",
+      treeNodesLabel: "节点序列 (nodes)",
+      treeNodesHelp: "层序逗号分隔，支持 null 空节点；红黑树可用 13:B / 8:R",
+      treeWordsLabel: "词表 (words)",
+      treeWordsHelp: "逗号分隔单词，自动构建 Trie 前缀树",
+      treeComplexHint: "当前树型为嵌套结构，请点击下方按钮前往「源码」Tab 精细编辑。",
+      dsItemsLabel: "元素列表",
+      dsItemsHelp: "逗号分隔的元素，如 3, 7, 1, 9",
+      dsDoubly: "双向链表",
+      dsDirected: "有向图",
+      dsNodesLabel: "节点",
+      dsEdgesLabel: "边列表",
+      dsEdgesHelp: "每行一条：S -> A : 2（冒号后权重可选）",
+      dsFsmInput: "测试输入串",
+      dsFsmStart: "初始状态",
+      dsFsmAccept: "接受状态（逗号分隔）",
+      dsFsmTransitions: "转移规则",
+      dsFsmHelp: "每行一条：q0 -> q1 : a",
+      dsHashMode: "冲突策略",
+      dsHashSize: "桶数量",
+      memPreset: "位域预设",
+      memFloatValue: "初始浮点值",
+      memStructLabel: "结构体定义 (struct)",
+      memStructHelp: "直接编写 C/Rust struct 字段声明，自动计算对齐与 Padding",
+      memArch: "架构",
+      memPack: "对齐 pack",
+      memCompareOptimal: "对比最优重排",
+      memRegionsHint: "栈/堆内存区域含指针拓扑，请前往「源码」Tab 精细编辑。",
+      matrixRowsLabel: "矩阵数值",
+      matrixRowsHelp: "每行用逗号分隔，例如 1, 0.5, 0.2",
+      matrixTransformLabel: "2×2 变换矩阵",
+      matrixInitialT: "动画进度 t",
+      matrixEigenvectors: "特征向量",
+      matrixUnitCircle: "单位圆",
+      pipelineModeInline: "内联调度",
+      pipelineModeFile: "外部 .json",
+      pipelineFileLabel: "调度 JSON 文件",
+      pipelineFileHelp: "选择 Vault 内的 .json 调度文件或手填相对路径",
+      pipelineFilePickerEmpty: "（Vault 内暂无 .json 文件）",
+      pipelineLayout: "拓扑布局",
+      pipelineTimeUnit: "时间单位",
+      pipelineInlineHint: "内联调度已内置 1F1B 示例，可在「源码」Tab 增删事件。",
+      htmlSourceInline: "内联 HTML",
+      htmlSourceFile: "本地 .html 文件",
+      htmlFilePickerLabel: "选择本地 HTML",
+      htmlFilePickerEmpty: "（Vault 内暂无 .html 文件，可直接输入路径）",
+      htmlCdnTemplates: "快捷库模板",
+      htmlCdnHelp: "点选即可生成示例代码并自动切换网络权限",
+      htmlNetworkHelp: "默认离线隔离；使用 Plotly/ECharts/Three.js 等 CDN 库时需允许 CDN",
+      htmlNetworkOffline: "离线隔离",
+      htmlNetworkCdn: "允许 CDN",
+      editInSourceBtn: "在源码 Tab 中编辑",
+    },
+  },
+  fileView: {
+    viewTitle: "FastViz 视图",
+    canvasMode: "画布",
+    sourceMode: "源码",
+    save: "保存",
+    revert: "撤销更改",
+    copyEmbed: "复制嵌入",
+    copiedEmbed: "已复制嵌入链接",
+    copyEmbedFailed: "复制嵌入链接失败",
+    saved: "已保存 .fastviz 文件",
+    dirtyBadge: "未保存",
+    validYaml: "YAML 校验通过",
+    invalidYaml: (message) => `校验错误：${message}`,
+    sourcePlaceholder: "编辑 .fastviz YAML 配置…",
+  },
+  embed: {
+    edit: "编辑",
+    editAria: (path) => `打开并编辑 ${path}`,
+    missing: (linkpath) => `找不到 FastViz 文件：${linkpath}`,
   },
   pipelineDiagnostics: {
     bannerPrefix: (count) => `⚠ 调度存在 ${count} 项冲突（保留原始教学数据）：`,
@@ -492,6 +1060,8 @@ const EN_STRINGS: UiStrings = {
     exportAnnotatedPngAria: (chartLabel) => `Export ${chartLabel} PNG with title, legend, and notes`,
     save: "Save",
     saveAria: "Save current view and parameters to code block",
+    edit: "Edit",
+    editAria: (chartLabel) => `Edit ${chartLabel}`,
     more: "More",
     moreAria: (chartLabel) => `More ${chartLabel} actions`,
     moreMenuAria: (chartLabel) => `More ${chartLabel} actions menu`,
@@ -595,7 +1165,289 @@ const EN_STRINGS: UiStrings = {
   },
   commands: {
     showDiagnostics: "Show diagnostics",
-    insertVisualization: "Insert visualization template...",
+    insertVisualization: "Insert legacy code block template...",
+    createFastViz: "Create new FastViz visualization...",
+    openInspector: "Open FastViz inspector",
+    openAssets: "Open FastViz asset manager",
+    migrateNote: "Migrate legacy code blocks in current note to .fastviz...",
+    migrateVault: "Scan & migrate legacy code blocks across vault...",
+  },
+  assetManager: {
+    viewTitle: "FastViz Assets",
+    ribbonTooltip: "FastViz asset manager",
+    searchPlaceholder: "Search name, path, title, or tag...",
+    newBtn: "New",
+    refreshBtn: "Refresh",
+    cleanOrphansBtn: "Clean orphans",
+    statTotal: (n) => `${n} total`,
+    statOrphans: (n) => `${n} orphan`,
+    statInvalid: (n) => `${n} invalid`,
+    filterAll: "All",
+    filterCurrentNote: "Current note",
+    filterOrphans: "Orphans",
+    filterInvalid: "Invalid",
+    scopeLabel: "Scope",
+    typeLabel: "Type",
+    groupLabel: "Group",
+    groupFolder: "Folder",
+    groupType: "Type",
+    groupNone: "Flat",
+    groupRoot: "Root",
+    sortLabel: "Sort",
+    sortModified: "Modified",
+    sortName: "Name",
+    sortRefs: "Refs",
+    typeAll: "All types",
+    emptyVault: "No .fastviz asset files found yet. Click New to create one.",
+    emptyFiltered: "No assets match the current filter.",
+    emptyCurrentNote: "The current note does not embed any .fastviz assets yet.",
+    orphanBadge: "Orphan",
+    invalidBadge: "Invalid",
+    refCount: (n) => `${n} ref${n === 1 ? "" : "s"}`,
+    loadMore: (remaining) => `Show more (${remaining} remaining)`,
+    btnMore: "⋯",
+    btnMoreAria: "More actions",
+    btnCanvas: "Canvas",
+    btnCopy: "Copy",
+    btnRefs: "Refs",
+    btnRename: "Rename",
+    btnDelete: "Delete",
+    copiedEmbed: "Embed link copied",
+    copyFailed: "Failed to copy embed link",
+    renameTitle: "Rename asset file",
+    renamePlaceholder: "New file name (without extension)",
+    renameConfirm: "Rename",
+    renamedNotice: (path) => `Renamed to: ${path}`,
+    renameFailed: (msg) => `Rename failed: ${msg}`,
+    deleteTitle: "Move to trash",
+    deleteBody: (path) => `Move "${path}" to the system trash?`,
+    deleteReferencedWarning: (n) => `Warning: ${n} reference(s) still point to this file. Deleting it will leave broken embeds.`,
+    deleteConfirm: "Move to trash",
+    deletedNotice: (path) => `Moved to trash: ${path}`,
+    orphanCleanTitle: "Clean orphan .fastviz assets",
+    orphanCleanDesc: (n) => `The following ${n} file(s) are not referenced by any note. Selected items will be moved to trash (recoverable):`,
+    orphanCleanConfirm: (n) => `Trash ${n} file(s)`,
+    orphanCleanedNotice: (n) => `Moved ${n} orphan asset(s) to trash`,
+    cancelBtn: "Cancel",
+    noRefs: "No notes reference this file yet",
+  },
+  migration: {
+    modalTitleNote: (name) => `Migrate legacy code blocks in "${name}"`,
+    modalTitleVault: "Batch migrate legacy code blocks across vault",
+    summary: (ok, err, notes) => `${notes} note(s): ${ok} ready to migrate, ${err} skipped with errors.`,
+    emptyNotice: "No legacy FastViz code blocks found to migrate.",
+    selectAll: "Select all",
+    deselectAll: "Deselect all",
+    statusReady: "Ready",
+    statusError: (msg) => `Skipped: ${msg}`,
+    migrateBtn: (n) => `Migrate ${n} block(s)`,
+    cancelBtn: "Cancel",
+    doneNotice: (migrated, skipped) => `Migration complete: ${migrated} migrated, ${skipped} skipped/failed.`,
+    failedNotice: (msg) => `Migration failed: ${msg}`,
+  },
+  inspector: {
+    viewTitle: "FastViz Inspector",
+    tabForm: "Form",
+    tabSource: "Source",
+    tabInfo: "File & Refs",
+    emptyTitle: "No visualization selected",
+    emptyDesc: "Click Edit on any embed or open a .fastviz file to adjust parameters and appearance live.",
+    emptyCreateBtn: "New FastViz visualization",
+    openCanvasBtn: "Open canvas",
+    undoAria: "Undo (Cmd/Ctrl+Z)",
+    redoAria: "Redo (Cmd/Ctrl+Shift+Z)",
+    saveBtn: "Save",
+    revertBtn: "Discard",
+    statusSaved: "Saved",
+    statusDirty: "Unsaved changes",
+    statusError: "Validation error",
+    savedNotice: "Saved .fastviz file",
+    sectionBasics: "Basics",
+    sectionAppearance: "Appearance",
+    sectionQuickSpec: "Quick controls",
+    sectionFile: "File actions",
+    sectionBacklinks: "Notes referencing this asset",
+    fieldTitle: "Title",
+    fieldTitlePlaceholder: "Leave blank to hide title",
+    fieldHeight: "Height (px)",
+    fieldHeightAuto: "Auto",
+    fieldTags: "Tags",
+    fieldTagsPlaceholder: "Type and press Enter or comma",
+    tagRemoveAria: (tag) => `Remove tag ${tag}`,
+    fieldStyle: "Palette",
+    fieldFinish: "3D Finish",
+    fieldContours: "Contours",
+    fieldFloorProjection: "Floor projection",
+    fieldWireframe: "Wireframe",
+    fieldPolarGrid: "Polar grid",
+    fieldResolution: "Resolution",
+    fieldOpacity: "Opacity",
+    fieldVennLayout: "Layout",
+    fieldVennHighlight: "Highlight expr",
+    fieldTreeKind: "Tree kind",
+    fieldTreeTraverse: "Traversal",
+    fieldTreeNullLeaves: "Show null leaves",
+    fieldDsType: "Structure type",
+    fieldMemMode: "View mode",
+    fieldMatrixMode: "Matrix mode",
+    fieldMatrixHeatmap: "Heatmap",
+    fieldHtmlNetwork: "Network policy",
+    fieldHtmlUi: "Built-in UI",
+    optionDefault: "Default",
+    advancedHint: "Edit advanced fields directly in Source; untouched spec keys are always preserved.",
+    sourcePlaceholder: "Edit .fastviz YAML configuration...",
+    sourceValid: "Valid FastViz YAML",
+    copyEmbed: "Copy ![[path]]",
+    copyEmbedWidth: "Copy |600 width",
+    copiedEmbed: "Embed link copied",
+    copyEmbedFailed: "Failed to copy embed link",
+    renameLabel: "Rename file",
+    renameBtn: "Rename",
+    renamedNotice: (path) => `Renamed to: ${path}`,
+    renameFailedNotice: (message) => `Rename failed: ${message}`,
+    noBacklinks: "No notes reference this .fastviz file yet",
+    backlinkCount: (count) => `${count}×`,
+    unsavedTitle: "Unsaved changes",
+    unsavedBody: (fileName) => `"${fileName}" has unsaved draft changes. What would you like to do?`,
+    unsavedSaveBtn: "Save & switch",
+    unsavedDiscardBtn: "Discard",
+    unsavedCancelBtn: "Cancel",
+    conflictTitle: "External change conflict",
+    conflictBody: (fileName) => `"${fileName}" was modified on disk outside this inspector. How would you like to proceed?`,
+    conflictOverwriteBtn: "Overwrite disk file",
+    conflictReloadBtn: "Reload disk version",
+    conflictCancelBtn: "Cancel",
+    draftTitle: "New Visualization",
+    draftBadge: "NEW",
+    draftPreviewTitle: "Live preview",
+    draftPreviewCollapse: "Hide",
+    draftPreviewExpand: "Show",
+    draftPreviewCompact: "Compact",
+    draftPreviewTall: "Tall",
+    draftFloatingShow: "Show preview",
+    draftFloatingHide: "Hide preview",
+    draftFloatingDragHint: "Drag to move · double-click to reset",
+    draftFloatingStandard: "Standard",
+    draftFloatingLarge: "Large",
+    draftStarterSection: "Choose a starter",
+    draftPresetLabel: "Reference example (optional)",
+    draftPresetDefault: "Minimal starter (default)",
+    draftFileNameLabel: "File name",
+    draftFileNamePlaceholder: "e.g. fermi-surface",
+    draftPathPreview: (path) => `Save to: ${path}`,
+    draftCreateAndInsert: "Create & insert",
+    draftCreateOnly: "Create file only",
+    draftTargetNote: (name) => `Target note: ${name}`,
+    draftCancelBtn: "Cancel",
+    draftCreatedNotice: (path) => `Created: ${path}`,
+    draftCreateFailed: (msg) => `Create failed: ${msg}`,
+    guide: {
+      modeLabel: "Mode",
+      plotModeFunction: "Functions",
+      plotModePolar: "Polar",
+      plotModeImplicit: "Implicit",
+      plotModeParametric: "Parametric",
+      plot3dModeExplicit: "Explicit",
+      plot3dModeImplicit: "Implicit",
+      plot3dModeParametric: "Parametric",
+      exprLabel: "Expression",
+      exprHelp2d: "Function of x, e.g. sin(x), x^2 - 1",
+      exprHelp3d: "Surface z = f(x, y), e.g. sin(x) * cos(y)",
+      implicitHelp2d: "Equation F(x, y) = c, e.g. x^2 + y^2 = 4",
+      implicitHelp3d: "Equation F(x, y, z) = c, e.g. x^2 + y^2 + z^2 = 4",
+      polarHelp: "Radius r(theta), e.g. 2 * cos(3 * theta)",
+      parametricHelp2d: "Define x(t), y(t), and t range",
+      parametricHelp3d: "Define x(u,v), y(u,v), z(u,v), and u/v ranges",
+      addCurve: "+ Add formula",
+      removeItem: "Remove",
+      xRangeLabel: "X range (x)",
+      xRangeHelp: "Horizontal sampling interval (numbers or pi)",
+      yRangeLabel: "Y range (yRange)",
+      yRangeHelp2d: "Optional vertical bounds; leave blank for auto-scale",
+      yRangeHelp3d: "Depth sampling interval (numbers or pi)",
+      zRangeLabel: "Z range (zRange)",
+      zRangeHelp: "Optional vertical bounds; blank auto-scales, required for implicit bounding box",
+      autoScalePlaceholder: "Auto",
+      clearRange: "Clear",
+      paramsLabel: "Interactive sliders (params)",
+      paramsHelp: "Use variable names (a, k, ...) in formulas to expose live sliders",
+      addParam: "+ Add slider",
+      setsLabel: "Sets",
+      addSet: "+ Add set",
+      setElementsPlaceholder: "Comma-separated items, e.g. 1, 2, 3",
+      highlightHelp: "Pick a preset or enter a boolean expression (& | -)",
+      treeNodesLabel: "Nodes (nodes)",
+      treeNodesHelp: "Level-order comma list (supports null, 13:B, 8:R)",
+      treeWordsLabel: "Words (words)",
+      treeWordsHelp: "Comma-separated words for Trie construction",
+      treeComplexHint: "This tree kind uses nested keys; open Source tab to edit nodes precisely.",
+      dsItemsLabel: "Items",
+      dsItemsHelp: "Comma-separated values, e.g. 3, 7, 1, 9",
+      dsDoubly: "Doubly linked",
+      dsDirected: "Directed",
+      dsNodesLabel: "Nodes",
+      dsEdgesLabel: "Edges",
+      dsEdgesHelp: "One per line: S -> A : 2 (weight optional)",
+      dsFsmInput: "Test input",
+      dsFsmStart: "Start state",
+      dsFsmAccept: "Accept states (comma-separated)",
+      dsFsmTransitions: "Transitions",
+      dsFsmHelp: "One per line: q0 -> q1 : a",
+      dsHashMode: "Collision mode",
+      dsHashSize: "Buckets",
+      memPreset: "Bitfield preset",
+      memFloatValue: "Initial float",
+      memStructLabel: "Struct definition",
+      memStructHelp: "C/Rust struct fields; alignment & padding are computed automatically",
+      memArch: "Arch",
+      memPack: "Pack",
+      memCompareOptimal: "Compare optimal",
+      memRegionsHint: "Stack/Heap pointer layouts can be edited in detail inside Source tab.",
+      matrixRowsLabel: "Matrix values",
+      matrixRowsHelp: "Comma-separated rows, e.g. 1, 0.5, 0.2",
+      matrixTransformLabel: "2×2 transform matrix",
+      matrixInitialT: "Morph t",
+      matrixEigenvectors: "Eigenvectors",
+      matrixUnitCircle: "Unit circle",
+      pipelineModeInline: "Inline",
+      pipelineModeFile: "External .json",
+      pipelineFileLabel: "Schedule JSON file",
+      pipelineFileHelp: "Pick a Vault .json file or type a relative path",
+      pipelineFilePickerEmpty: "(No .json files in Vault)",
+      pipelineLayout: "Layout",
+      pipelineTimeUnit: "Time unit",
+      pipelineInlineHint: "Built-in 1F1B inline schedule ready; edit events in Source tab.",
+      htmlSourceInline: "Inline HTML",
+      htmlSourceFile: "Local .html file",
+      htmlFilePickerLabel: "Vault HTML file",
+      htmlFilePickerEmpty: "(No .html files in Vault; enter a path)",
+      htmlCdnTemplates: "Quick library starters",
+      htmlCdnHelp: "Click to insert starter code and auto-set network policy",
+      htmlNetworkHelp: "Offline by default; enable CDN for Plotly/ECharts/Three.js/D3/Chart.js",
+      htmlNetworkOffline: "Offline",
+      htmlNetworkCdn: "Allow CDN",
+      editInSourceBtn: "Edit in Source tab",
+    },
+  },
+  fileView: {
+    viewTitle: "FastViz view",
+    canvasMode: "Canvas",
+    sourceMode: "Source",
+    save: "Save",
+    revert: "Revert",
+    copyEmbed: "Copy embed",
+    copiedEmbed: "Embed link copied",
+    copyEmbedFailed: "Failed to copy embed link",
+    saved: "Saved .fastviz file",
+    dirtyBadge: "Unsaved",
+    validYaml: "Valid FastViz YAML",
+    invalidYaml: (message) => `Validation error: ${message}`,
+    sourcePlaceholder: "Edit .fastviz YAML configuration...",
+  },
+  embed: {
+    edit: "Edit",
+    editAria: (path) => `Open and edit ${path}`,
+    missing: (linkpath) => `FastViz file not found: ${linkpath}`,
   },
   pipelineDiagnostics: {
     bannerPrefix: (count) => `⚠ Schedule has ${count} conflict(s) (original teaching data preserved): `,
