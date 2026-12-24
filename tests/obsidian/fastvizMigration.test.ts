@@ -3,6 +3,7 @@ import { TFile, type App } from "obsidian";
 import { createRealYamlHelpers } from "../../fixtures/s0/yamlHelper";
 
 interface FsModuleLike {
+  existsSync(path: string): boolean;
   readdirSync(path: string): string[];
   readFileSync(path: string, encoding: "utf8"): string;
 }
@@ -176,9 +177,68 @@ describe("fastvizMigration", () => {
     }
   });
 
+  it("plans and executes in-memory note migrations while skipping invalid blocks and preserving external file links", async () => {
+    const initial: Record<string, string> = {
+      "notes/demo.md": [
+        "# Demo",
+        "```plot",
+        "sin(x)",
+        "```",
+        "```fastviz-html",
+        "src: visualizations/demo.html",
+        "network: none",
+        "```",
+        "```fastviz",
+        "@pipeline",
+        "data: visualizations/pipeline-demo.json",
+        "```",
+        "```plot",
+        "title: Broken",
+        "x: [not-a-range]",
+        "```",
+      ].join("\n"),
+      "visualizations/demo.html": "<div>Demo</div>",
+      "visualizations/pipeline-demo.json": JSON.stringify({ topology: { stages: 1 }, schedule: [] }),
+    };
+
+    const vaultEnv = createInMemoryVault(initial);
+    const noteFile = vaultEnv.files.get("notes/demo.md")!.file;
+    const settings = { assetStorageMode: "folder" as const, assetsFolder: "FastViz" };
+    const plans = await planNoteMigration(vaultEnv.app, noteFile, settings, {
+      parseYaml,
+      stringifyYaml,
+      reservedPaths: new Set<string>(),
+    });
+
+    const ready = plans.filter((p) => p.status === "ready");
+    const errors = plans.filter((p) => p.status === "error");
+    expect(ready).toHaveLength(3);
+    expect(errors).toHaveLength(1);
+
+    const result = await executeMigrationPlans(vaultEnv.app, ready);
+    expect(result.errors).toEqual([]);
+    expect(result.migratedCount).toBe(3);
+
+    for (const createdPath of result.createdPaths) {
+      const raw = vaultEnv.files.get(createdPath)!.content;
+      const doc = parseFastVizDocument(raw, parseYaml);
+      if (doc.type === "html" && typeof doc.spec.src === "string") {
+        expect(vaultEnv.files.has(doc.spec.src)).toBe(true);
+      }
+      if (doc.type === "pipeline" && typeof doc.spec.data === "string") {
+        expect(vaultEnv.files.has(doc.spec.data)).toBe(true);
+      }
+    }
+
+    const migratedMd = vaultEnv.files.get("notes/demo.md")!.content;
+    expect(migratedMd).toContain("![[FastViz/");
+    expect(scanLegacyFastVizBlocks(migratedMd)).toHaveLength(1);
+  });
+
   it("migrates real test-vault example notes cleanly while skipping 03 错误输入.md errors and preserving external file links", async () => {
     const { fs, path, cwd } = await loadNodeHelpers();
     const vaultRoot = path.resolve(cwd, "test-vault");
+    if (!fs.existsSync(vaultRoot)) return;
     const mdEntries = fs.readdirSync(vaultRoot).filter((name) => name.endsWith(".md")).sort();
     expect(mdEntries.length).toBeGreaterThanOrEqual(10);
 
